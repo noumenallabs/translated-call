@@ -62,6 +62,7 @@ export type ServerEvent =
     }
   | {
       type: "state";
+      callId?: string;
       callActive: boolean;
       paused: boolean;
       shopperOpen: boolean;
@@ -132,6 +133,7 @@ export type ClientMessage =
   | { type: "ping"; ts?: number }
   | {
       type: "call.start";
+      parentCallId?: string;
       shopperName?: string;
       shopperGender?: Gender;
       stylistGender?: Gender;
@@ -199,6 +201,7 @@ export class CallSession {
   private readonly loopGuard = createLoopGuard();
 
   private callId = "";
+  private parentCallId: string | undefined = undefined;
   private callGen = 0;
   private voiceGen = 0;
   private metricsPersistedForCall = false;
@@ -271,6 +274,7 @@ export class CallSession {
 
   public getState() {
     return {
+      callId: this.callId || undefined,
       callActive: this.callActive,
       paused: this.paused,
       shopperOpen: this.shopperOpen,
@@ -350,6 +354,10 @@ export class CallSession {
         this.loopGuard.reset();
 
         this.callId = `call-${randomUUID().slice(0, 8)}`;
+        this.parentCallId =
+          typeof msg.parentCallId === "string" && msg.parentCallId.trim()
+            ? msg.parentCallId.trim()
+            : undefined;
         this.metricsPersistedForCall = false;
         this.startMs = this.now();
         this.callActive = true;
@@ -366,6 +374,7 @@ export class CallSession {
         this.lastTeluguText = null;
         this.shopperSpeaking = false;
         this.pendingQueue = { shopper: [], stylist: [] };
+        this.flushingDirection = { shopper: false, stylist: false };
 
         this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
         this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
@@ -571,6 +580,7 @@ export class CallSession {
         endMs,
         pairLabel,
         turnsSnapshot,
+        this.parentCallId,
       );
       this.persistCallMetrics(metrics, turnsSnapshot);
     }
@@ -647,6 +657,7 @@ export class CallSession {
       endMs,
       pairLabel,
       turnsSnapshot,
+      this.parentCallId,
     );
 
     const metricsSaved = this.metricsDir
@@ -664,6 +675,7 @@ export class CallSession {
 
     this.callGen += 1;
     this.callActive = false;
+    this.parentCallId = undefined;
     this.paused = false;
     this.shopperOpen = false;
     this.greetingDone = false;
@@ -803,7 +815,9 @@ export class CallSession {
         await this.processFinalTurn(direction, mergedText, gen);
       }
     } finally {
-      this.flushingDirection[direction] = false;
+      if (this.callGen === gen) {
+        this.flushingDirection[direction] = false;
+      }
     }
   }
 

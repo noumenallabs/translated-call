@@ -358,14 +358,14 @@ describe("Gateway HTTP + WebSocket server", () => {
     );
   });
 
-  it("rate-limits repeated failed /api/auth attempts from the same client", async () => {
-    const ip = "203.0.113.42";
+  it("rate-limits repeated failed /api/auth attempts even when X-Forwarded-For is spoofed", async () => {
     for (let i = 0; i < 10; i++) {
       const res = await fetch(`${baseUrl}/api/auth`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Forwarded-For": ip,
+          // Rotating spoofed header must not bypass limit when TRUST_PROXY / K_SERVICE is unset
+          "X-Forwarded-For": `198.51.100.${i + 1}`,
         },
         body: JSON.stringify({ token: TEST_TOKEN, pin: "000000" }),
       });
@@ -375,7 +375,7 @@ describe("Gateway HTTP + WebSocket server", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Forwarded-For": ip,
+        "X-Forwarded-For": "198.51.100.250",
       },
       body: JSON.stringify({ token: TEST_TOKEN, pin: TEST_PIN }),
     });

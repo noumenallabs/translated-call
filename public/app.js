@@ -81,6 +81,7 @@ const appState = {
   pendingReconnectFlush: false,
   intentionalWsClose: false,
 
+  callId: null,
   callActive: false,
   callStartedAtMs: 0,
   elapsedTimer: null,
@@ -669,7 +670,7 @@ function connectWebSocket({ isPlannedReconnect = false } = {}) {
 
     if (isPlannedReconnect || appState.callActive) {
       // Re-sync call context (last 3 turns only, held in memory)
-      sendWs({
+      const startPayload = {
         type: 'call.start',
         shopperName: appState.shopperName,
         shopperGender: appState.shopperGender,
@@ -679,7 +680,9 @@ function connectWebSocket({ isPlannedReconnect = false } = {}) {
           stylist: appState.store?.pair?.stylist?.language || 'hi',
         },
         context: appState.contextTurns.slice(-3),
-      });
+      };
+      if (appState.callId) startPayload.parentCallId = appState.callId;
+      sendWs(startPayload);
       if (appState.greetingDone) {
         sendWs({ type: 'call.greeting_done' });
       }
@@ -769,6 +772,9 @@ function handleServerMessage(msg) {
     }
 
     case 'state': {
+      if (typeof msg.callId === 'string' && msg.callId) {
+        appState.callId = msg.callId;
+      }
       if (typeof msg.paused === 'boolean') {
         appState.paused = msg.paused;
         const pauseBtn = $('btn-pause');
@@ -1115,6 +1121,7 @@ async function startLiveCall() {
   appState.greetingDone = false;
   appState.paused = false;
   appState.lastSummary = null;
+  appState.callId = null;
   appState.callActive = true;
   appState.callStartedAtMs = Date.now();
 
@@ -1266,6 +1273,7 @@ function buildFallbackMetrics() {
 
 async function handleCallSummary(msg) {
   appState.callActive = false;
+  appState.callId = null;
   appState.lastSummary = msg;
   disconnectWebSocket();
 

@@ -32,6 +32,7 @@ export type TurnMetrics = {
 export type CallMetrics = {
   type: "call";
   callId: string;
+  parentCallId?: string;
   storeId: string;
   startMs: number;
   endMs: number;
@@ -78,12 +79,13 @@ export function summarizeCall(
   endMs: number,
   pair: string,
   turns: TurnMetrics[],
+  parentCallId?: string,
 ): CallMetrics {
   const delays = turns
     .map((t) => t.timings?.totalMs)
     .filter((d): d is number => typeof d === "number" && Number.isFinite(d) && d >= 0);
 
-  return {
+  const out: CallMetrics = {
     type: "call",
     callId: String(callId),
     storeId: String(storeId),
@@ -97,6 +99,10 @@ export function summarizeCall(
     failedTurns: turns.filter((t) => t.failed === true).length,
     loopDrops: turns.filter((t) => t.loopDropped === true).length,
   };
+  if (typeof parentCallId === "string" && parentCallId.trim()) {
+    out.parentCallId = parentCallId.trim();
+  }
+  return out;
 }
 
 function sanitizeTimings(raw: TurnStageTimings): TurnStageTimings {
@@ -117,7 +123,7 @@ function sanitizeTimings(raw: TurnStageTimings): TurnStageTimings {
 function sanitizeRecord(record: MetricsRecord): CallMetrics | (TurnMetrics & { type: "turn" }) {
   if (record.type === "call" || "storeId" in record) {
     const r = record as CallMetrics;
-    return {
+    const out: CallMetrics = {
       type: "call",
       callId: String(r.callId),
       storeId: String(r.storeId),
@@ -131,6 +137,10 @@ function sanitizeRecord(record: MetricsRecord): CallMetrics | (TurnMetrics & { t
       failedTurns: finiteNum(r.failedTurns),
       loopDrops: finiteNum(r.loopDrops),
     };
+    if (typeof r.parentCallId === "string" && r.parentCallId.trim()) {
+      out.parentCallId = r.parentCallId.trim();
+    }
+    return out;
   }
 
   const t = record as TurnMetrics;

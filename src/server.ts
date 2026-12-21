@@ -67,6 +67,7 @@ const CallMetricsBodySchema = z
   .object({
     type: z.literal("call").default("call"),
     callId: z.string().min(1).max(64),
+    parentCallId: z.string().min(1).max(64).optional(),
     storeId: z.string().min(1).max(64),
     startMs: z.number().nonnegative(),
     endMs: z.number().nonnegative(),
@@ -84,6 +85,7 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ping"), ts: z.number().optional() }),
   z.object({
     type: z.literal("call.start"),
+    parentCallId: z.string().min(1).max(64).optional(),
     shopperName: z.string().max(80).optional(),
     shopperGender: z.enum(["female", "male"]).optional(),
     stylistGender: z.enum(["female", "male"]).optional(),
@@ -324,7 +326,9 @@ export function createGatewayServer(
 
   const AUTH_MAX_FAILURES = 10;
   const AUTH_WINDOW_MS = 5 * 60 * 1000;
+  const MAX_AUTH_FAILURE_KEYS = 2000;
   const MAX_SAVED_CALL_IDS = 1000;
+  const trustProxy = Boolean(process.env.K_SERVICE) || process.env.TRUST_PROXY === "1";
 
   function markCallIdSaved(callId: string): void {
     if (!callId) return;
@@ -336,10 +340,25 @@ export function createGatewayServer(
     savedCallIds.add(callId);
   }
 
+  function pruneAuthFailures(now = Date.now()): void {
+    for (const [k, v] of authFailures.entries()) {
+      if (v.resetAt <= now) authFailures.delete(k);
+    }
+    while (authFailures.size >= MAX_AUTH_FAILURE_KEYS) {
+      const oldest = authFailures.keys().next().value;
+      if (!oldest) break;
+      authFailures.delete(oldest);
+    }
+  }
+
   function getClientKey(req: IncomingMessage): string {
-    const fwd = req.headers["x-forwarded-for"];
-    if (typeof fwd === "string" && fwd.trim()) {
-      return fwd.split(",")[0]!.trim();
+    if (trustProxy) {
+      const fwd = req.headers["x-forwarded-for"];
+      if (typeof fwd === "string" && fwd.trim()) {
+        // Cloud Run / proxy appends the real client IP last; ignore earlier client-controlled entries.
+        const parts = fwd.split(",").map((p) => p.trim()).filter(Boolean);
+        if (parts.length > 0) return parts[parts.length - 1]!;
+      }
     }
     return req.socket.remoteAddress || "unknown";
   }
@@ -348,6 +367,7 @@ export function createGatewayServer(
     const now = Date.now();
     const entry = authFailures.get(key);
     if (!entry || entry.resetAt <= now) {
+      if (entry) authFailures.delete(key);
       return { allowed: true, retryAfterSec: 0 };
     }
     if (entry.count >= AUTH_MAX_FAILURES) {
@@ -360,6 +380,7 @@ export function createGatewayServer(
     const now = Date.now();
     const entry = authFailures.get(key);
     if (!entry || entry.resetAt <= now) {
+      pruneAuthFailures(now);
       authFailures.set(key, { count: 1, resetAt: now + AUTH_WINDOW_MS });
       return;
     }

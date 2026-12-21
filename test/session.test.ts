@@ -608,5 +608,95 @@ describe("CallSession", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("drains the first turn of a new call even when the old call's translator ignores abort", async () => {
+    let releaseOld!: () => void;
+    let calls = 0;
+    const translator: TranslatorService = {
+      async translate(req) {
+        calls += 1;
+        if (calls === 1) {
+          // Deliberately ignore req.signal (mirrors async vertexToken() before fetch).
+          await new Promise<void>((r) => {
+            releaseOld = r;
+          });
+          return {
+            sourceText: req.text,
+            translatedText: "OLD_IGNORED_ABORT",
+            displayText: "OLD_IGNORED_ABORT",
+            numbers: [],
+            flags: [],
+            durationMs: 10,
+            fallbackUsed: false,
+          };
+        }
+        return {
+          sourceText: req.text,
+          translatedText: "NEW_CALL_FIRST_TURN",
+          displayText: "NEW_CALL_FIRST_TURN",
+          numbers: [],
+          flags: [],
+          durationMs: 10,
+          fallbackUsed: false,
+        };
+      },
+    };
+
+    const { session, events } = makeSession({ translator });
+    await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greeting_done" });
+
+    const oldTurn = session.handleMessage({
+      type: "demo.inject",
+      direction: "stylist",
+      text: "old call line",
+    });
+
+    // Restart while old turn is still blocked inside translate()
+    await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greeting_done" });
+
+    await session.handleMessage({
+      type: "demo.inject",
+      direction: "stylist",
+      text: "new call first line",
+    });
+
+    assert.equal(
+      events.some((e) => e.type === "turn.final" && e.translatedText === "NEW_CALL_FIRST_TURN"),
+      true,
+      "first turn of new call must not be stranded by stale flushingDirection",
+    );
+
+    releaseOld();
+    await oldTurn;
+    assert.equal(
+      events.some((e) => e.type === "turn.final" && e.translatedText === "OLD_IGNORED_ABORT"),
+      false,
+    );
+    await session.dispose();
+  });
+
+  it("links reconnected call metrics to the original call via parentCallId", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "tc-parent-id-"));
+    try {
+      const { session, events } = makeSession({ metricsDir: tmpDir });
+      await session.handleMessage({ type: "call.start", parentCallId: "call-orig1234" });
+      await session.handleMessage({ type: "call.greeting_done" });
+      await session.handleMessage({ type: "call.end" });
+
+      const summary = events.find((e) => e.type === "call.summary");
+      assert.ok(summary && summary.type === "call.summary");
+      assert.equal(summary.metrics.parentCallId, "call-orig1234");
+      assert.notEqual(summary.metrics.callId, "call-orig1234");
+
+      const jsonl = readFileSync(join(tmpDir, "metrics.jsonl"), "utf8");
+      const record = JSON.parse(jsonl.trim().split("\n")[0]!) as { parentCallId?: string };
+      assert.equal(record.parentCallId, "call-orig1234");
+      await session.dispose();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
