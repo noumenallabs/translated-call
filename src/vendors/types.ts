@@ -1,0 +1,76 @@
+import type { LockedNumber } from "../numbers.ts";
+import type { Gender, Lang, Turn } from "../prompt.ts";
+
+export type Direction = "shopper" | "stylist";
+
+export type SttEventType =
+  | "partial"
+  | "final"
+  | "speech_start"
+  | "speech_end"
+  | "reconnecting"
+  | "error";
+
+export type SttEvent = {
+  type: SttEventType;
+  direction: Direction;
+  text?: string;
+  error?: string;
+};
+
+export type SttStream = {
+  sendAudio(pcm16: Buffer | Int16Array): void;
+  flush(): void;
+  close(): void;
+};
+
+export type SttProvider = {
+  openStream(opts: {
+    direction: Direction;
+    languageCode: string;
+    onEvent: (e: SttEvent) => void;
+  }): SttStream;
+};
+
+export type TtsChunk = {
+  pcm16: Buffer;
+  sampleRate: number;
+  isFinal: boolean;
+};
+
+export type TtsProvider = {
+  synthesize(opts: {
+    text: string;
+    languageCode: string;
+    voice: string;
+    pace: number;
+    signal?: AbortSignal;
+  }): AsyncIterable<TtsChunk>;
+  ping?(): Promise<number>;
+};
+
+export type TranslationFlag = "check_number" | "fallback" | "failed";
+
+export type TranslationResult = {
+  sourceText: string;
+  translatedText: string;
+  displayText: string;
+  numbers: LockedNumber[];
+  flags: TranslationFlag[];
+  durationMs: number;
+  fallbackUsed: boolean;
+  error?: string;
+};
+
+export type TranslatorService = {
+  translate(opts: {
+    direction: Direction;
+    src: Lang;
+    dst: Lang;
+    speakerGender: Gender;
+    listenerGender: Gender;
+    text: string;
+    context: Turn[];
+    signal?: AbortSignal;
+  }): Promise<TranslationResult>;
+};

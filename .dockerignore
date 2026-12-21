@@ -1,0 +1,23 @@
+# Secrets and local environment
+.env
+.env.*
+
+# Runtime outputs and local data
+results/
+metrics/
+*.log
+npm-debug.log*
+
+# Version control and OS files
+.git/
+.gitignore
+.DS_Store
+
+# Non-runtime directories and files
+test/
+docs/
+scripts/
+node_modules/
+README.md
+tsconfig.json
+bakeoff.config.json

@@ -3,10 +3,17 @@ import { execFileSync } from "node:child_process";
 import { systemPrompt, userPrompt, parseReply } from "../prompt.ts";
 import { httpJson, type Candidate } from "./types.ts";
 
+const VERTEX_TOKEN_TTL_MS = 50 * 60 * 1000; // Refresh before GCP's 60-minute expiry.
+
 let cachedToken = "";
-function vertexToken(): string {
+let cachedTokenAt = 0;
+
+function vertexToken(nowMs = Date.now()): string {
   if (process.env.GOOGLE_ACCESS_TOKEN) return process.env.GOOGLE_ACCESS_TOKEN;
-  if (!cachedToken) cachedToken = execFileSync("gcloud", ["auth", "print-access-token"], { encoding: "utf8" }).trim();
+  if (!cachedToken || nowMs - cachedTokenAt >= VERTEX_TOKEN_TTL_MS) {
+    cachedToken = execFileSync("gcloud", ["auth", "print-access-token"], { encoding: "utf8" }).trim();
+    cachedTokenAt = nowMs;
+  }
   return cachedToken;
 }
 
