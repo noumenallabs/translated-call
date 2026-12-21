@@ -150,6 +150,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         "STORE_LINK_TOKEN is required when MOCK_MODE is not enabled (set MOCK_MODE=1 for local offline dev).",
       );
     }
+  } else if (!mockMode && storeLinkToken.length < 32) {
+    throw new Error(
+      "STORE_LINK_TOKEN must be at least 32 characters when MOCK_MODE is not enabled.",
+    );
   }
 
   if (!storePin) {

@@ -21,6 +21,8 @@ const WINDOW_MS = 10_000;
 const PLAYING_TAIL_MS = 1_000;
 const NORMAL_THRESHOLD = 0.8;
 const PLAYING_THRESHOLD = 0.6;
+// Short 1-2 word acknowledgements (e.g. "ठीक है", "సరే") frequently mirror what was just played.
+const MIN_DROP_TOKENS = 3;
 
 type PlayedEntry = {
   norm: string;
@@ -103,10 +105,10 @@ export function createLoopGuard(): LoopGuard {
     checkTranscript(direction: LoopDirection, text: string, nowMs = Date.now()): LoopGuardCheck {
       prune(direction, nowMs);
       const entries = history[direction];
-      const isPlaying = entries.some(
+      const anyPlaying = entries.some(
         (entry) => nowMs >= entry.playedAtMs && nowMs <= entry.endsAtMs + PLAYING_TAIL_MS,
       );
-      const threshold = isPlaying ? PLAYING_THRESHOLD : NORMAL_THRESHOLD;
+      const threshold = anyPlaying ? PLAYING_THRESHOLD : NORMAL_THRESHOLD;
 
       const norm = normalize(text);
       if (!norm || entries.length === 0) {
@@ -115,17 +117,37 @@ export function createLoopGuard(): LoopGuard {
       const tokens = new Set(norm.split(" "));
 
       let maxSim = 0;
+      let matchedDrop = false;
+      let matchedSim = -1;
+      let hitPlaying = false;
+      let matchedThreshold = threshold;
+
       for (const entry of entries) {
+        const entryIsPlaying =
+          nowMs >= entry.playedAtMs && nowMs <= entry.endsAtMs + PLAYING_TAIL_MS;
+        const entryThreshold = entryIsPlaying ? PLAYING_THRESHOLD : NORMAL_THRESHOLD;
         const sim = Math.max(charSimilarity(norm, entry.norm), tokenJaccard(tokens, entry.tokens));
         if (sim > maxSim) maxSim = sim;
+
+        // Require at least MIN_DROP_TOKENS to avoid dropping brief acknowledgements ("ठीक है", "సరే").
+        // Use strict > for PLAYING_THRESHOLD so an exact 3/5 (0.6) price echo is not dropped.
+        const exceedsThreshold = entryIsPlaying ? sim > entryThreshold : sim >= entryThreshold;
+        if (tokens.size >= MIN_DROP_TOKENS && exceedsThreshold) {
+          if (!matchedDrop || sim > matchedSim || (sim === matchedSim && entryIsPlaying && !hitPlaying)) {
+            matchedDrop = true;
+            matchedSim = sim;
+            hitPlaying = entryIsPlaying;
+            matchedThreshold = entryThreshold;
+          }
+        }
       }
 
-      if (maxSim >= threshold) {
+      if (matchedDrop) {
         return {
           drop: true,
           similarity: maxSim,
-          threshold,
-          reason: isPlaying ? "loop_detected_while_playing" : "loop_detected",
+          threshold: matchedThreshold,
+          reason: hitPlaying ? "loop_detected_while_playing" : "loop_detected",
         };
       }
       return { drop: false, similarity: maxSim, threshold };

@@ -142,17 +142,19 @@ gcloud run deploy "$SERVICE" \
   --port=8080 \
   --timeout=3600 \
   --min-instances=1 \
-  --max-instances=2 \
+  --max-instances=1 \
   --cpu=1 \
   --memory=512Mi \
-  --set-env-vars="MOCK_MODE=0,STORE_CONFIG=config/store.example.json,METRICS_DIR=/app/metrics,GCS_BUCKET=${BUCKET},VERTEX_LOCATION=${REGION}" \
+  --set-env-vars="MOCK_MODE=0,STORE_CONFIG=config/store.example.json,METRICS_DIR=/app/metrics,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},VERTEX_LOCATION=${REGION}" \
   --set-secrets="SARVAM_API_KEY=tc-sarvam-api-key:latest,STORE_LINK_TOKEN=tc-store-link-token:latest,STORE_PIN=tc-store-pin:latest"
 ```
 
 Notes:
-- `--allow-unauthenticated` lets the store laptop reach `/s/<token>` directly without IAM login prompts; the application enforces per-store link token + 6-digit PIN auth on API endpoints and `/ws` upgrades (SPEC section 5).
+- `--max-instances=1` is required for the pilot because auth sessions are stored in an in-memory `Map` per instance (`src/server.ts`). Before scaling beyond 1 instance, enable Cloud Run `--session-affinity` or move to stateless signed session tokens.
+- `--allow-unauthenticated` lets the store laptop reach `/s/<token>` directly without IAM login prompts; the application enforces a per-store link token (minimum 32 characters outside `MOCK_MODE=1`) + 6-digit PIN auth with failed-attempt rate limiting on API endpoints and `/ws` upgrades (SPEC section 5).
+- **Vertex AI auth:** When `GEMINI_API_KEY` is unset and `GOOGLE_CLOUD_PROJECT` is set, `src/candidates/gemini.ts` fetches access tokens asynchronously from the Cloud Run metadata server (no `gcloud` CLI required in the container image).
 - For a real store, replace `config/store.example.json` with the store's own JSON config file (included at build time or mounted via Secret Manager / volume mount). Never put API keys or PINs in the store JSON.
-- **GCS metrics persistence:** Verify whether your gateway revision writes directly to `gs://$BUCKET` or writes local JSONL files under `METRICS_DIR`. If writing locally only, mount the bucket to `/app/metrics` using Cloud Run GCS FUSE volume mounts (`--add-volume=name=metrics,type=cloud-storage,bucket=$BUCKET --add-volume-mount=volume=metrics,mount-path=/app/metrics`) with execution environment `gen2`, so metrics survive container restarts.
+- **GCS metrics persistence:** `GCS_BUCKET` is parsed in `src/config.ts` but **not written to directly by the app yet** — metrics are written as JSONL under `METRICS_DIR`. Mount the bucket to `/app/metrics` using Cloud Run GCS FUSE volume mounts (`--add-volume=name=metrics,type=cloud-storage,bucket=$BUCKET --add-volume-mount=volume=metrics,mount-path=/app/metrics`) with execution environment `gen2`, so metrics survive container restarts.
 
 ---
 

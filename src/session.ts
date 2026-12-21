@@ -125,6 +125,7 @@ export type ServerEvent =
       type: "call.summary";
       thankYouText: string;
       metrics: CallMetrics;
+      metricsSaved?: boolean;
     };
 
 export type ClientMessage =
@@ -167,6 +168,7 @@ export type SessionOptions = {
   translator: TranslatorService;
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
+  onMetricsSaved?: (callId: string) => void;
   /** Max wait (ms) for Telugu playback while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
   turnTakingCapMs?: number;
   /** Optional clock override for deterministic unit tests. */
@@ -191,11 +193,15 @@ export class CallSession {
   private readonly translator: TranslatorService;
   private readonly emit: (event: ServerEvent) => void;
   private readonly metricsDir?: string;
+  private readonly onMetricsSaved?: (callId: string) => void;
   private readonly turnTakingCapMs: number;
   private readonly now: () => number;
   private readonly loopGuard = createLoopGuard();
 
   private callId = "";
+  private callGen = 0;
+  private voiceGen = 0;
+  private metricsPersistedForCall = false;
   private startMs = 0;
   private callActive = false;
   private paused = false;
@@ -241,8 +247,8 @@ export class CallSession {
     stylist: false,
   };
 
-  private activeTtsAbort: AbortController | null = null;
-  private activeTranslateAbort: AbortController | null = null;
+  private readonly activeTtsAborts = new Set<AbortController>();
+  private readonly activeTranslateAborts = new Set<AbortController>();
   private disposed = false;
 
   constructor(opts: SessionOptions) {
@@ -253,6 +259,7 @@ export class CallSession {
     this.translator = opts.translator;
     this.emit = opts.emit;
     this.metricsDir = opts.metricsDir;
+    this.onMetricsSaved = opts.onMetricsSaved;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
     this.now = opts.now ?? (() => Date.now());
 
@@ -336,12 +343,14 @@ export class CallSession {
       }
 
       case "call.start": {
+        this.callGen += 1;
         this.closeSttStreams();
         this.clearPendingTimers();
         this.abortInFlight();
         this.loopGuard.reset();
 
         this.callId = `call-${randomUUID().slice(0, 8)}`;
+        this.metricsPersistedForCall = false;
         this.startMs = this.now();
         this.callActive = true;
         this.paused = false;
@@ -392,6 +401,8 @@ export class CallSession {
         if (typeof msg.shopperName === "string") {
           this.shopperName = msg.shopperName.trim();
         }
+        const gen = this.callGen;
+        const voiceGen = this.voiceGen;
         const greetingText = renderTemplate(this.store.greetingTemplate, {
           name: this.shopperName,
           store: this.store.name,
@@ -415,9 +426,15 @@ export class CallSession {
           text: greetingText,
           isGreeting: true,
           cacheAsLastTelugu: true,
+          callGen: gen,
+          voiceGen,
         });
 
-        if (!ok && this.callActive) {
+        if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+          return;
+        }
+
+        if (!ok) {
           this.emit({
             type: "notice",
             level: "error",
@@ -540,7 +557,26 @@ export class CallSession {
 
   public async dispose(): Promise<void> {
     if (this.disposed) return;
+    // Persist non-PII metrics if the socket closes mid-call (e.g. network blip or 55-min reconnect).
+    if (this.callActive && this.turnMetrics.length > 0 && !this.metricsPersistedForCall) {
+      const endMs = this.now();
+      const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
+      const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+      const startMs = this.startMs || endMs;
+      const turnsSnapshot = [...this.turnMetrics];
+      const metrics = summarizeCall(
+        callId,
+        this.store.storeId,
+        startMs,
+        endMs,
+        pairLabel,
+        turnsSnapshot,
+      );
+      this.persistCallMetrics(metrics, turnsSnapshot);
+    }
     this.disposed = true;
+    this.callGen += 1;
+    this.callActive = false;
     this.abortInFlight();
     this.clearPendingTimers();
     this.closeSttStreams();
@@ -558,13 +594,29 @@ export class CallSession {
   }
 
   private abortInFlight(): void {
-    if (this.activeTtsAbort) {
-      this.activeTtsAbort.abort();
-      this.activeTtsAbort = null;
+    this.voiceGen += 1;
+    for (const ctrl of this.activeTtsAborts) {
+      ctrl.abort();
     }
-    if (this.activeTranslateAbort) {
-      this.activeTranslateAbort.abort();
-      this.activeTranslateAbort = null;
+    this.activeTtsAborts.clear();
+    for (const ctrl of this.activeTranslateAborts) {
+      ctrl.abort();
+    }
+    this.activeTranslateAborts.clear();
+  }
+
+  private persistCallMetrics(metrics: CallMetrics, turns: TurnMetrics[]): boolean {
+    if (!this.metricsDir || this.metricsPersistedForCall) return this.metricsPersistedForCall;
+    try {
+      appendMetricsJsonl(this.metricsDir, metrics);
+      for (const tm of turns) {
+        appendMetricsJsonl(this.metricsDir, tm);
+      }
+      this.metricsPersistedForCall = true;
+      this.onMetricsSaved?.(metrics.callId);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -597,28 +649,20 @@ export class CallSession {
       turnsSnapshot,
     );
 
-    if (this.metricsDir) {
-      try {
-        appendMetricsJsonl(this.metricsDir, metrics);
-        for (const tm of turnsSnapshot) {
-          appendMetricsJsonl(this.metricsDir, tm);
-        }
-      } catch {
-        // Non-fatal: report warning without leaking any call data
-        this.emit({
-          type: "notice",
-          level: "warn",
-          code: "metrics_write_failed",
-          message: "Failed to persist metrics file.",
-        });
-      }
+    const metricsSaved = this.metricsDir
+      ? this.persistCallMetrics(metrics, turnsSnapshot)
+      : false;
+    if (this.metricsDir && !metricsSaved) {
+      // Non-fatal: report warning without leaking any call data
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "metrics_write_failed",
+        message: "Failed to persist metrics file.",
+      });
     }
 
-    this.abortInFlight();
-    this.clearPendingTimers();
-    this.closeSttStreams();
-    this.clearSensitiveMemory();
-
+    this.callGen += 1;
     this.callActive = false;
     this.paused = false;
     this.shopperOpen = false;
@@ -626,11 +670,17 @@ export class CallSession {
     this.shopperSpeaking = false;
     this.status = "ended";
 
+    this.abortInFlight();
+    this.clearPendingTimers();
+    this.closeSttStreams();
+    this.clearSensitiveMemory();
+
     this.emitState();
     this.emit({
       type: "call.summary",
       thankYouText,
       metrics,
+      metricsSaved,
     });
   }
 
@@ -738,20 +788,32 @@ export class CallSession {
   }
 
   private async drainDirectionQueue(direction: Direction): Promise<void> {
+    const gen = this.callGen;
     this.flushingDirection[direction] = true;
     try {
-      while (this.pendingQueue[direction].length > 0 && this.callActive && !this.disposed) {
+      while (
+        this.pendingQueue[direction].length > 0 &&
+        this.callActive &&
+        !this.disposed &&
+        this.callGen === gen
+      ) {
         // Merge any queued lines in the same direction (SPEC 7.5).
         const mergedText = this.pendingQueue[direction].splice(0).join(" ").trim();
         if (!mergedText) continue;
-        await this.processFinalTurn(direction, mergedText);
+        await this.processFinalTurn(direction, mergedText, gen);
       }
     } finally {
       this.flushingDirection[direction] = false;
     }
   }
 
-  private async processFinalTurn(direction: Direction, sourceText: string): Promise<void> {
+  private async processFinalTurn(
+    direction: Direction,
+    sourceText: string,
+    gen = this.callGen,
+  ): Promise<void> {
+    if (this.disposed || !this.callActive || this.callGen !== gen) return;
+    const voiceGen = this.voiceGen;
     const turnStartMs = this.now();
     const seq = ++this.seq;
     const turnId = `${this.callId || "call"}-t${seq}`;
@@ -857,7 +919,7 @@ export class CallSession {
 
     // 4. Translate with last 3 turns context.
     const translateAbort = new AbortController();
-    this.activeTranslateAbort = translateAbort;
+    this.activeTranslateAborts.add(translateAbort);
     const translateStart = this.now();
     let result;
     try {
@@ -872,6 +934,16 @@ export class CallSession {
         signal: translateAbort.signal,
       });
     } catch {
+      // Cancelled by Stop Voice, End, or a new call.start: drop silently.
+      if (
+        translateAbort.signal.aborted ||
+        this.disposed ||
+        !this.callActive ||
+        this.callGen !== gen ||
+        this.voiceGen !== voiceGen
+      ) {
+        return;
+      }
       const elapsed = this.now() - turnStartMs;
       this.turnMetrics.push({
         type: "turn",
@@ -913,9 +985,18 @@ export class CallSession {
       this.emitState();
       return;
     } finally {
-      if (this.activeTranslateAbort === translateAbort) {
-        this.activeTranslateAbort = null;
-      }
+      this.activeTranslateAborts.delete(translateAbort);
+    }
+
+    // Bail silently if Stop Voice, End, or a new call.start fired while translating.
+    if (
+      translateAbort.signal.aborted ||
+      this.disposed ||
+      !this.callActive ||
+      this.callGen !== gen ||
+      this.voiceGen !== voiceGen
+    ) {
+      return;
     }
 
     const translateMs = this.now() - translateStart;
@@ -1043,10 +1124,17 @@ export class CallSession {
       pace,
       text: result.translatedText,
       cacheAsLastTelugu: playbackDirection === "shopper",
+      callGen: gen,
+      voiceGen,
       onFirstChunk: () => {
         ttsFirstChunkMs = this.now() - ttsStart;
       },
     });
+
+    // Cancelled by Stop Voice, End, or a new call.start during synthesis: do not record failed metrics/notices.
+    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+      return;
+    }
 
     const totalMs = this.now() - turnStartMs;
     this.lastTurnMs = totalMs;
@@ -1067,7 +1155,7 @@ export class CallSession {
       fallbackUsed: result.fallbackUsed,
     });
 
-    if (!ok && this.callActive) {
+    if (!ok) {
       this.emit({
         type: "notice",
         level: "error",
@@ -1077,11 +1165,11 @@ export class CallSession {
       });
     }
 
-    if (playbackDirection === "shopper" && this.callActive && !this.paused) {
+    if (playbackDirection === "shopper" && !this.paused) {
       this.status = "your_turn";
       this.emit({ type: "tick", kind: "your_turn" });
       this.emitState();
-    } else if (this.callActive && !this.paused) {
+    } else if (!this.paused) {
       this.status = "listening";
       this.emitState();
     }
@@ -1130,6 +1218,8 @@ export class CallSession {
     this.pendingShopperWait = null;
 
     if (!this.callActive || this.disposed) return;
+    const gen = this.callGen;
+    const voiceGen = this.voiceGen;
 
     const mergedText = wait.texts.join(" ").trim();
     const turnId = wait.turnIds[wait.turnIds.length - 1] ?? `merged-${randomUUID().slice(0, 6)}`;
@@ -1145,9 +1235,15 @@ export class CallSession {
       pace,
       text: mergedText,
       cacheAsLastTelugu: true,
+      callGen: gen,
+      voiceGen,
     });
 
-    if (this.callActive && !this.paused) {
+    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+      return;
+    }
+
+    if (!this.paused) {
       this.status = "your_turn";
       this.emit({ type: "tick", kind: "your_turn" });
       this.emitState();
@@ -1169,6 +1265,8 @@ export class CallSession {
       return;
     }
 
+    const gen = this.callGen;
+    const voiceGen = this.voiceGen;
     const turnId = turnIdOverride ?? this.lastTeluguAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
     this.emit({ type: "chime", reason, turnId });
 
@@ -1185,7 +1283,9 @@ export class CallSession {
       this.loopGuard.recordPlayed("shopper", this.lastTeluguAudio.text, this.now(), durationMs);
 
       for (const chunk of this.lastTeluguAudio.chunks) {
-        if (!this.callActive || this.disposed) return;
+        if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+          return;
+        }
         this.emit({
           type: "tts.audio",
           turnId,
@@ -1199,7 +1299,7 @@ export class CallSession {
         });
       }
 
-      if (this.callActive && !this.paused) {
+      if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
         this.status = "your_turn";
         this.emit({ type: "tick", kind: "your_turn" });
         this.emitState();
@@ -1220,8 +1320,10 @@ export class CallSession {
         text: this.lastTeluguText,
         isRepeat: true,
         cacheAsLastTelugu: true,
+        callGen: gen,
+        voiceGen,
       });
-      if (this.callActive && !this.paused) {
+      if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
         this.status = "your_turn";
         this.emit({ type: "tick", kind: "your_turn" });
         this.emitState();
@@ -1239,14 +1341,22 @@ export class CallSession {
     isGreeting?: boolean;
     isRepeat?: boolean;
     cacheAsLastTelugu?: boolean;
+    callGen?: number;
+    voiceGen?: number;
     onFirstChunk?: () => void;
   }): Promise<boolean> {
+    const gen = opts.callGen ?? this.callGen;
+    const vGen = opts.voiceGen ?? this.voiceGen;
+    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== vGen) {
+      return false;
+    }
+
     if (opts.cacheAsLastTelugu) {
       this.lastTeluguText = opts.text;
     }
 
     const abort = new AbortController();
-    this.activeTtsAbort = abort;
+    this.activeTtsAborts.add(abort);
     const languageCode = SARVAM_CODE[opts.lang];
     const cachedChunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }> = [];
     let totalSamples = 0;
@@ -1275,7 +1385,15 @@ export class CallSession {
       });
 
       for await (const chunk of stream) {
-        if (abort.signal.aborted || this.disposed) return false;
+        if (
+          abort.signal.aborted ||
+          this.disposed ||
+          !this.callActive ||
+          this.callGen !== gen ||
+          this.voiceGen !== vGen
+        ) {
+          return false;
+        }
         if (!firstSeen) {
           firstSeen = true;
           opts.onFirstChunk?.();
@@ -1303,6 +1421,16 @@ export class CallSession {
         });
       }
 
+      if (
+        abort.signal.aborted ||
+        this.disposed ||
+        !this.callActive ||
+        this.callGen !== gen ||
+        this.voiceGen !== vGen
+      ) {
+        return false;
+      }
+
       if (opts.cacheAsLastTelugu && cachedChunks.length > 0) {
         this.lastTeluguAudio = {
           turnId: opts.turnId,
@@ -1321,9 +1449,7 @@ export class CallSession {
     } catch {
       return false;
     } finally {
-      if (this.activeTtsAbort === abort) {
-        this.activeTtsAbort = null;
-      }
+      this.activeTtsAborts.delete(abort);
     }
   }
 }

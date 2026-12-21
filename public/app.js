@@ -1290,9 +1290,15 @@ async function handleCallSummary(msg) {
   $('summary-call-id').textContent = m.callId || '—';
 
   $('thankyou-text').textContent = msg.thankYouText || appState.store?.thankYouTemplate || DEFAULT_THANK_YOU;
-  $('metrics-status-text').textContent = 'मेट्रिक्स केवल गुमनाम समय और फ़्लैग संख्या (call id, p50/p95, flags) सहेजते हैं।';
-  $('btn-save-metrics').disabled = false;
-  $('btn-save-metrics').textContent = 'मेट्रिक्स सहेजें';
+  if (msg.metricsSaved) {
+    $('metrics-status-text').textContent = 'गुमनाम कॉल मेट्रिक्स कॉल समाप्त होते ही सहेजे जा चुके हैं।';
+    $('btn-save-metrics').disabled = true;
+    $('btn-save-metrics').textContent = 'सहेजा गया ✓';
+  } else {
+    $('metrics-status-text').textContent = 'मेट्रिक्स केवल गुमनाम समय और फ़्लैग संख्या (call id, p50/p95, flags) सहेजते हैं।';
+    $('btn-save-metrics').disabled = false;
+    $('btn-save-metrics').textContent = 'मेट्रिक्स सहेजें';
+  }
 
   appState.showAllCards = appState.selectedProductIds.size === 0;
   showScreen('screen-after');

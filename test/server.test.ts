@@ -315,12 +315,72 @@ describe("Gateway HTTP + WebSocket server", () => {
       assert.equal(summary.type, "call.summary");
       assert.ok(summary.thankYouText.includes("సునీత"));
       assert.equal(summary.metrics.type, "call");
+      assert.equal(summary.metricsSaved, true);
 
       const jsonl = readFileSync(join(metricsDir, "metrics.jsonl"), "utf8");
       assert.equal(jsonl.includes("సునీత"), false);
       assert.equal(jsonl.includes("₹18,500"), false);
+
+      // Re-posting the same callId via /api/metrics must be deduplicated
+      const dupRes = await fetch(`${baseUrl}/api/metrics`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify(summary.metrics),
+      });
+      assert.equal(dupRes.status, 200);
+      const dupBody = (await dupRes.json()) as { ok: boolean; saved: boolean; duplicate?: boolean };
+      assert.equal(dupBody.duplicate, true);
+      const callLines = readFileSync(join(metricsDir, "metrics.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { type: string; callId: string })
+        .filter((r) => r.type === "call" && r.callId === summary.metrics.callId);
+      assert.equal(callLines.length, 1);
     } finally {
       ws.close();
     }
   });
+
+  it("enforces minimum 32-character STORE_LINK_TOKEN outside MOCK_MODE", () => {
+    assert.throws(
+      () =>
+        loadConfig({
+          PORT: "0",
+          MOCK_MODE: "0",
+          STORE_CONFIG: "config/store.example.json",
+          STORE_LINK_TOKEN: "too-short-token",
+          STORE_PIN: "654321",
+        }),
+      /32 characters/,
+    );
+  });
+
+  it("rate-limits repeated failed /api/auth attempts from the same client", async () => {
+    const ip = "203.0.113.42";
+    for (let i = 0; i < 10; i++) {
+      const res = await fetch(`${baseUrl}/api/auth`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": ip,
+        },
+        body: JSON.stringify({ token: TEST_TOKEN, pin: "000000" }),
+      });
+      assert.equal(res.status, 401);
+    }
+    const blocked = await fetch(`${baseUrl}/api/auth`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": ip,
+      },
+      body: JSON.stringify({ token: TEST_TOKEN, pin: TEST_PIN }),
+    });
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get("retry-after")) >= 1);
+  });
 });
+

@@ -79,3 +79,28 @@ test("keeps shopper and stylist directions isolated and supports reset()", () =>
   assert.equal(afterReset.drop, false);
   assert.equal(afterReset.similarity, 0);
 });
+
+test("does not drop short 1-2 word acknowledgements even at similarity 1.0", () => {
+  const guard = createLoopGuard();
+  const t0 = 2_000;
+  guard.recordPlayed("stylist", "ठीक है", t0, 800);
+
+  const reply = guard.checkTranscript("stylist", "ठीक है", t0 + 4_000);
+  assert.equal(reply.drop, false);
+  assert.equal(reply.similarity, 1);
+
+  guard.recordPlayed("shopper", "సరే", t0, 500);
+  assert.equal(guard.checkTranscript("shopper", "సరే", t0 + 300).drop, false);
+});
+
+test("does not drop exact 0.6 partial price repeat during playback tail", () => {
+  const guard = createLoopGuard();
+  const t0 = 5_000;
+  // Exact repro from PR review: shopper repeating the price scores exactly 0.6 during playback tail.
+  guard.recordPlayed("shopper", "దీని ధర పద్దెనిమిది వేల ఐదు వందల రూపాయలు", t0, 2_000);
+  const priceEcho = guard.checkTranscript("shopper", "పద్దెనిమిది వేల ఐదు వందల", t0 + 2_500);
+  assert.equal(priceEcho.threshold, 0.6);
+  assert.equal(priceEcho.similarity, 0.6);
+  assert.equal(priceEcho.drop, false);
+});
+

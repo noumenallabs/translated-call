@@ -214,6 +214,9 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           emit({ type: "partial", direction, text: msg.text });
         } else if (ev === "transcript.final" && typeof msg.text === "string") {
           resetTurnState();
+          // Avoid replaying audio that already produced a final transcript if the socket drops next.
+          replayBuffer.length = 0;
+          replayBytes = 0;
           emit({ type: "final", direction, text: msg.text });
         } else if (ev === "error") {
           // Expose only error code / fatal marker, never transcript text.

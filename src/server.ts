@@ -319,6 +319,56 @@ export function createGatewayServer(
   const sessions = new Map<string, number>(); // token -> expiresAtMs
   const activeCallSessions = new Set<CallSession>();
   const activeSockets = new Set<WebSocket>();
+  const savedCallIds = new Set<string>();
+  const authFailures = new Map<string, { count: number; resetAt: number }>();
+
+  const AUTH_MAX_FAILURES = 10;
+  const AUTH_WINDOW_MS = 5 * 60 * 1000;
+  const MAX_SAVED_CALL_IDS = 1000;
+
+  function markCallIdSaved(callId: string): void {
+    if (!callId) return;
+    if (savedCallIds.has(callId)) return;
+    if (savedCallIds.size >= MAX_SAVED_CALL_IDS) {
+      const oldest = savedCallIds.values().next().value;
+      if (oldest) savedCallIds.delete(oldest);
+    }
+    savedCallIds.add(callId);
+  }
+
+  function getClientKey(req: IncomingMessage): string {
+    const fwd = req.headers["x-forwarded-for"];
+    if (typeof fwd === "string" && fwd.trim()) {
+      return fwd.split(",")[0]!.trim();
+    }
+    return req.socket.remoteAddress || "unknown";
+  }
+
+  function checkAuthRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    const entry = authFailures.get(key);
+    if (!entry || entry.resetAt <= now) {
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (entry.count >= AUTH_MAX_FAILURES) {
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  function recordAuthFailure(key: string): void {
+    const now = Date.now();
+    const entry = authFailures.get(key);
+    if (!entry || entry.resetAt <= now) {
+      authFailures.set(key, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+      return;
+    }
+    entry.count += 1;
+  }
+
+  function clearAuthFailures(key: string): void {
+    authFailures.delete(key);
+  }
 
   function pruneExpiredSessions(): void {
     const now = Date.now();
@@ -397,6 +447,18 @@ export function createGatewayServer(
 
     // 2. Auth endpoint (per-store link token + 6-digit PIN)
     if (method === "POST" && url.pathname === "/api/auth") {
+      const clientKey = getClientKey(req);
+      const limit = checkAuthRateLimit(clientKey);
+      if (!limit.allowed) {
+        sendJson(
+          res,
+          429,
+          { ok: false, error: "Too many failed attempts. Please wait and try again." },
+          { "Retry-After": String(limit.retryAfterSec) },
+        );
+        return;
+      }
+
       let rawBody: unknown;
       try {
         rawBody = await readJsonBody(req);
@@ -425,10 +487,12 @@ export function createGatewayServer(
       );
 
       if (!tokenOk || !pinOk) {
+        recordAuthFailure(clientKey);
         sendJson(res, 401, { ok: false, error: "Invalid store link or PIN." });
         return;
       }
 
+      clearAuthFailures(clientKey);
       const sessionToken = createSession();
       const secureFlag = isSecureRequest(req) ? "; Secure" : "";
       const cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secureFlag}`;
@@ -529,8 +593,14 @@ export function createGatewayServer(
         return;
       }
 
+      if (savedCallIds.has(record.callId)) {
+        sendJson(res, 200, { ok: true, saved: true, duplicate: true });
+        return;
+      }
+
       try {
         appendMetricsJsonl(config.metricsDir, record);
+        markCallIdSaved(record.callId);
         sendJson(res, 200, { ok: true, saved: true });
       } catch {
         sendJson(res, 500, { ok: false, error: "Failed to save metrics." });
@@ -600,6 +670,7 @@ export function createGatewayServer(
       tts: vendors.tts,
       translator: vendors.translator,
       metricsDir: config.metricsDir || undefined,
+      onMetricsSaved: markCallIdSaved,
       emit: (event) => safeSendWs(ws, event),
     });
     activeCallSessions.add(session);

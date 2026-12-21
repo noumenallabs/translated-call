@@ -360,6 +360,58 @@ describe("createSarvamSttProvider", () => {
 
     stream.close();
   });
+
+  it("clears replay buffer on transcript.final so finalized audio is not replayed on reconnect", async () => {
+    let clock = 0;
+    const sockets: FakeWebSocket[] = [];
+
+    const stt = createSarvamSttProvider({
+      apiKey: "sk-test",
+      now: () => clock,
+      reconnectDelayMs: 25,
+      replayBufferMs: 3000,
+      createWebSocket: (url, protocols) => {
+        const ws = new FakeWebSocket(url, protocols);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const stream = stt.openStream({
+      direction: "shopper",
+      languageCode: "te-IN",
+      onEvent: () => {},
+    });
+
+    const ws1 = sockets[0];
+    ws1.open();
+
+    const beforeFinal = Buffer.from([1, 2, 3, 4]);
+    stream.sendAudio(beforeFinal);
+
+    clock = 500;
+    ws1.serverMessage({ event: "transcript.final", text: "నమస్కారం" });
+
+    clock = 800;
+    const afterFinal = Buffer.from([5, 6, 7, 8]);
+    stream.sendAudio(afterFinal);
+
+    clock = 1000;
+    ws1.serverClose(1011);
+
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(sockets.length, 2);
+    const ws2 = sockets[1];
+    ws2.open();
+
+    const replayed = ws2.sent
+      .map((s) => JSON.parse(s))
+      .filter((m) => m.event === "audio_input")
+      .map((m) => Buffer.from(m.audio, "base64"));
+
+    assert.deepEqual(replayed, [afterFinal]);
+    stream.close();
+  });
 });
 
 describe("createMockVendors end-to-end", () => {
