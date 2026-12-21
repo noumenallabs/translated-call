@@ -310,7 +310,7 @@ The chime now overlaps translation instead of adding 400 ms. The 400 ms end-of-s
 - **Q5.** Will older shoppers accept a computer voice; does the chime help; ducked original or Telugu only?
 - **Q6.** What happens when her daughter joins as a third person on a group video call?
 - **Q7.** Voice gender matching the stylist: is that right, or should the voice always be female?
-- **Q8.** WhatsApp Business app terms: anything against routing call audio through software?
+- **Q8.** WhatsApp Business app terms: anything against routing call audio through software? *Checked Dec 21, 2026 (terms effective Sep 23, 2026): nothing bans it directly. Store must use the Business app (regular app: personal use only). Grey area: §5(g) "develop or use any applications that interact with our Business App Services without our prior written consent"; the interpreter only supplies Windows audio devices and never touches the app. Lawyer's view before paid pilots.*
 - **Q9.** Translator vendor terms on retention and region.
 - **Q10.** Does Gemini 4 Live Translate list Telugu in Google's own documentation, run in or near Mumbai, offer zero data retention, and keep prices and store words intact without a text step to lock them?
 - Answered by the review: Q1 (cable licensing: buy licences), Q2 (Sarvam realtime works on pay-as-you-go).
