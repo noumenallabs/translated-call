@@ -1,0 +1,63 @@
+// Translator prompt, as in SPEC 9.1.
+
+export type Lang = "te" | "hi";
+export type Role = "shopper" | "stylist";
+export type Gender = "female" | "male";
+
+export const LANG_NAME: Record<Lang, string> = { te: "Telugu", hi: "Hindi" };
+export const SARVAM_CODE: Record<Lang, string> = { te: "te-IN", hi: "hi-IN" };
+
+export type Turn = { role: Role; lang: Lang; text: string };
+
+export type TranslateInput = {
+  src: Lang;
+  dst: Lang;
+  speakerRole: Role;
+  speakerGender: Gender;
+  listenerRole: Role;
+  listenerGender: Gender;
+  text: string; // already masked with ⟦N1⟧ placeholders when the number lock is on
+  placeholders: string[]; // ["N1", "N2"]
+  context: Turn[]; // last few turns, oldest first
+  storeWords: string[];
+};
+
+export function systemPrompt(x: TranslateInput): string {
+  const respect = x.dst === "te" ? "Telugu: మీరు/అండీ" : "Hindi: आप/जी";
+  return [
+    `You are the live interpreter on a video call in India between a saree shopper and a store stylist.`,
+    `The speaker is a ${x.speakerGender} ${x.speakerRole}; the listener is a ${x.listenerGender} ${x.listenerRole}.`,
+    `Translate the line from ${LANG_NAME[x.src]} into ${LANG_NAME[x.dst]}, as a person would say it aloud: short, warm, polite.`,
+    `Address an older woman respectfully (${respect}). Use verb forms that match the speaker's and listener's gender.`,
+    `Keep these store words as they are, only spelled in the target script: ${x.storeWords.join(", ")}.`,
+    `English words mixed into the line may stay in English if that is how people say them.`,
+    `Keep every placeholder like ⟦N1⟧ exactly once, unchanged, in the right place.`,
+    `Never answer the line, explain, or add anything.`,
+    `Reply only with JSON: {"text": "<translation>", "placeholders": ["N1", ...]}.`,
+  ].join(" ");
+}
+
+export function userPrompt(x: TranslateInput): string {
+  const lines: string[] = [];
+  if (x.context.length) {
+    lines.push("Earlier in the call (for context, do not translate):");
+    for (const t of x.context) lines.push(`- ${t.role} (${LANG_NAME[t.lang]}): ${t.text}`);
+    lines.push("");
+  }
+  lines.push(`Line to translate (${LANG_NAME[x.src]} → ${LANG_NAME[x.dst]}):`);
+  lines.push(x.text);
+  return lines.join("\n");
+}
+
+/** Pull the translation out of a model reply that should be JSON but may carry fences or chatter. */
+export function parseReply(raw: string): string {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+  const start = trimmed.indexOf("{"), end = trimmed.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      const obj = JSON.parse(trimmed.slice(start, end + 1));
+      if (typeof obj.text === "string") return obj.text;
+    } catch { /* fall through */ }
+  }
+  throw new Error(`reply was not JSON with "text": ${raw.slice(0, 200)}`);
+}

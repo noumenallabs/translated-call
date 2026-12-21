@@ -1,0 +1,9 @@
+{
+  "shopper": { "gender": "female", "language": "te" },
+  "stylist": { "gender": "female", "language": "hi" },
+  "storeWords": ["Kanjeevaram", "pallu", "zari", "tested zari", "blouse piece", "fall-pico", "silk mark", "dry clean", "cash on delivery", "rani pink", "maroon", "Padma Silks"],
+  "contextTurns": 3,
+  "timeoutMs": 10000,
+  "budgetMs": 1200,
+  "shuffleSeed": 42
+}
