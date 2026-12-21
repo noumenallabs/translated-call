@@ -2,62 +2,122 @@
 
 A shopper answers a normal WhatsApp video call from a saree store. She speaks Telugu, the stylist speaks Hindi, and an interpreter running on the store's laptop translates both ways. Nothing is installed on the shopper's phone.
 
-The full design is in `docs/SPEC.md` (v1.2); the earlier plan is `docs/ENGINEERING-PLAN.md`. This repo starts with **week 0**: the translator bake-off, which picks the translation model before any call code is written.
+- **Design spec:** [`docs/SPEC.md`](docs/SPEC.md) (v1.2)
+- **Earlier plan:** [`docs/ENGINEERING-PLAN.md`](docs/ENGINEERING-PLAN.md)
+- **Cloud Run deployment guide (`asia-south1`):** [`docs/DEPLOY.md`](docs/DEPLOY.md)
+- **Week 0 wiring & Week 4 pilot pack (Hindi sheet + DPDP note + gates):** [`docs/PILOT-PACK.md`](docs/PILOT-PACK.md)
 
-## What's here
+## Repository layout
 
 | Path | What it does |
 |---|---|
-| `test-set/telugu-hindi-60.csv` | 30 Telugu shopper lines and 30 Hindi stylist lines from a real-style saree call, with reference translations. The references were written by Claude: have a native speaker check them first. |
-| `src/numbers.ts` | Number lock (SPEC 7.4). Finds prices, sizes, dates and ranges in Telugu, Hindi and English (digits, number words, साढ़े/सवा/पौने/डेढ़/ढाई, ఐదున్నర, వేలకి, పదో), swaps them for `⟦N1⟧` before translation, checks each one comes back exactly once, and puts the digits back. |
-| `src/prompt.ts` | The translator prompt from SPEC 9.1 (gender, respect forms, store words, JSON reply). |
-| `src/candidates/` | One file per translator: Sarvam Translate, Sarvam Mayura, Sarvam chat model, Gemini Flash (Gemini API or Vertex in Mumbai), Claude Haiku 5.5. |
-| `scripts/bakeoff.ts` | Runs the test set through each candidate and writes the results, a summary and a blind scoring sheet. |
-| `scripts/score.ts` | Reveals and averages the scores once native speakers fill in the sheet. |
-| `scripts/models.ts` | Lists the model ids your keys can use. |
+| `config/store.example.json` | Sample store config ("Padma Silks"): greeting template, voices/paces, store words, 6 silk saree products |
+| `src/server.ts` | Single Node 22 HTTP + WebSocket gateway (serves `public/`, auth, `/api/*`, `/ws`) |
+| `src/session.ts` | Per-call session state machine (greeting gate, 3-turn memory context, say-again, loop guards, turn-taking, metrics) |
+| `src/config.ts` | Zod-validated loader for `STORE_CONFIG` and runtime env vars |
+| `src/numbers.ts` | Deterministic number lock (SPEC 7.4): digits, ₹/Rs, decimals, ranges, Hindi/Telugu/English number words & fractions |
+| `src/say-again.ts` | Shopper "say again" fuzzy matcher (SPEC 7.3) |
+| `src/loop-guard.ts` | Both-direction audio loop guard (SPEC 6.4) |
+| `src/metrics.ts` | Privacy-safe non-PII `CallMetrics` / `TurnMetrics` JSONL writer (SPEC 10) |
+| `src/prompt.ts` | Translator prompt builder (SPEC 9.1: gender, respect forms, store words, JSON output) |
+| `src/vendors/` | Vendor interfaces, translator wrapper (2.0 s timeout + fallback + number check), Sarvam STT/TTS adapters, and offline mock vendors |
+| `src/candidates/` | Week-0 bake-off candidates: Sarvam Translate, Sarvam Mayura, Sarvam chat, Gemini Flash (API or Vertex Mumbai), Claude Haiku, mock |
+| `public/` | Zero-build Hindi stylist console UI (PIN gate, setup self-test, live call view, AudioWorklet, device routing, 1080×1350 PNG product cards) |
+| `test-set/telugu-hindi-60.csv` | 30 Telugu shopper + 30 Hindi stylist lines with reference translations (written by Claude — requires native speaker review) |
+| `scripts/` | Week-0 bake-off runner (`bakeoff.ts`), blind scorer (`score.ts`), and model lister (`models.ts`) |
+| `test/` | Automated `node:test` suites covering number lock, CSV, say-again, loop guard, metrics, translator, mock vendors, session, and server |
+| `Dockerfile`, `.dockerignore` | Node 22 slim non-root production container with `/api/health` healthcheck |
 
-## Run it
+## Requirements
 
-Needs Node 22.18 or newer (runs TypeScript directly, no build step).
+- **Node.js >= 22.18** (runs TypeScript directly, no build step)
+- **Google Chrome 110+** on Windows for the live store setup (`AudioContext.setSinkId` output device routing)
 
 ```bash
 npm install
-npm test                 # number lock and CSV tests, no keys needed
-npm run bakeoff:dry      # whole pipeline with a stand-in translator, no keys, no network
 ```
 
-Then with keys:
+## Run the v1 live interpreter locally (offline mock mode)
+
+Zero API keys or network calls needed:
 
 ```bash
-cp .env.example .env     # fill in the keys you have; candidates without a key are skipped
-npm run models           # check the Gemini and Sarvam model ids in .env exist
-npm run bakeoff -- --limit 5          # a cheap first look
-npm run bakeoff                       # all 60 lines, every candidate with a key
+npm run dev:mock
+```
+
+This runs the gateway with `MOCK_MODE=1` on `http://localhost:8080` (override with `PORT=`). In mock mode:
+- Default dev link: `http://localhost:8080/s/demo-padma-silks` with dev-only PIN `123456` (applied only when `MOCK_MODE=1` and `STORE_LINK_TOKEN` / `STORE_PIN` are unset; never used in production).
+- STT, translator, and TTS use deterministic offline mocks (`src/vendors/mock.ts`).
+- The console displays a compact demo simulator strip to inject Telugu shopper or Hindi stylist utterances over `/ws`.
+- Metrics are written to `./metrics` as non-PII JSONL.
+
+## Audio setup without virtual cables (WhatsApp Web)
+
+Run the call in WhatsApp Web in Chrome and load the bridge extension in `extension/`. WhatsApp's mic then carries only the Telugu voice, and the shopper's voice goes straight to the interpreter. No VB-CABLE, drivers or licences are needed, and the stylist's mic and headset are whatever is plugged in, with the system default as the fallback. Setup and first-call checks: [`extension/README.md`](extension/README.md). The VB-CABLE setup still works when the extension isn't loaded.
+
+## Run in production
+
+```bash
+cp .env.example .env     # fill in SARVAM_API_KEY, STORE_LINK_TOKEN, STORE_PIN, etc.
+npm start                # runs: node --env-file-if-exists=.env src/server.ts
+```
+
+For Cloud Run `asia-south1` (Mumbai) deployment (`--timeout=3600`, `--min-instances=1`, Secret Manager, Cloud Storage metrics), see [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+## Run with Docker
+
+```bash
+docker build -t translated-call .
+docker run --rm -p 8080:8080 \
+  -e MOCK_MODE=1 \
+  -e PORT=8080 \
+  translated-call
+```
+
+For real API keys, pass them via `--env-file .env` (never bake `.env` into the image) and mount a persistent directory or bucket for `/app/metrics`. Check container health via `GET /api/health`.
+
+## Tests & checks
+
+```bash
+npm run typecheck        # tsc --noEmit
+npm test                 # node --test test/*.test.ts
+npm run bakeoff:dry      # full Week-0 bake-off pipeline with mock translator
+```
+
+## Week 0: Translator bake-off
+
+```bash
+npm run bakeoff:dry                           # offline dry run, no keys needed
+
+cp .env.example .env                          # fill in the keys you have; unset keys are skipped
+npm run models                                # check Sarvam and Gemini model ids
+npm run bakeoff -- --limit 5                  # quick smoke run
+npm run bakeoff                               # all 60 lines across configured candidates
 npm run bakeoff -- --only claude-haiku,sarvam-translate
-npm run bakeoff -- --raw              # numbers left as words, compared after translation
+npm run bakeoff -- --raw                      # leave numbers as words, compare post-translation
 ```
 
-For Claude you can run `ant auth login` instead of setting `ANTHROPIC_API_KEY`. For Gemini on Vertex, leave `GEMINI_API_KEY` empty, set `GOOGLE_CLOUD_PROJECT`, and be signed in with `gcloud`.
+For Claude you can run `ant auth login` instead of setting `ANTHROPIC_API_KEY`. For Gemini on Vertex AI, leave `GEMINI_API_KEY` empty, set `GOOGLE_CLOUD_PROJECT`, and sign in with `gcloud`.
 
-Each run writes `results/<time>/` (git-ignored):
-
-- `summary.md`: per candidate, lines done, errors, numbers kept, p50 and p95 delay, lines over the 1.2 s budget.
-- `results.jsonl`: every output, raw and with numbers restored.
-- `blind-sheet.csv`: all outputs per line in shuffled order with codes only. Give this to native speakers to fill in "facts kept", "meaning 0-2" and "sounds natural 0-2".
-- `key.json`: which code is which candidate. Don't open it before scoring.
+Each run writes `results/<time>/` (git-ignored): `summary.md`, `results.jsonl`, `blind-sheet.csv` (shuffled, coded outputs for native speakers), and `key.json` (do not open before scoring).
 
 ```bash
-npm run score -- results/<time>                       # after the sheet is filled in
-npm run score -- results/<time> path/to/filled.csv    # if it was edited elsewhere
+npm run score -- results/<time>
+npm run score -- results/<time> path/to/filled.csv
 ```
 
-## Before the first real run
+## What is verified in code vs. pending external gates
 
-- **Sarvam:** set data retention to 0 days in the dashboard (the default keeps data indefinitely).
-- **Gemini free tier:** Google may use the data. Only team members' lines go through it, never a real shopper's.
-- **Delay:** numbers measured from a laptop include home Wi-Fi. SPEC asks for delay measured from Mumbai (asia-south1); run it once from a VM or Cloud Run job there for the final comparison.
-- **Pass/fail (SPEC 7.4):** zero data retention in writing, India region or an accepted transfer basis, numbers 60/60, p95 ≤ 1.2 s. Score meaning and naturalness blind.
+| Area | Automated / verified in code | Still requires real keys, hardware, or human testing |
+|---|---|---|
+| Number lock, placeholder check, say-again, loop guard, metrics privacy | Unit tests (`npm test`) | 200-item **spoken-number** end-to-end test with native speakers (SPEC 13.3) |
+| Gateway auth, greeting gate, WS protocol, session state machine, mock pipeline | Integration tests & `MOCK_MODE=1` smoke test | Real Sarvam Saaras v4 / Bulbul v4 Flash streaming behaviour, reconnect under cellular jitter, 55-minute reconnect in live call |
+| Stylist console UI (Hindi, PIN gate, self-test UI, 1080×1350 PNG cards) | JS syntax checks & local browser test | Windows Chrome `setSinkId` persistence across reboots, real headset + draping usability test (3 calls, SPEC 13.5) |
+| Translator bake-off pipeline | `npm run bakeoff:dry` | Real API run from **`asia-south1` (Mumbai)**, native speaker review of CSV & greeting, blind scoring, written ZDR confirmation |
+| Audio routing & WhatsApp desktop | Wiring checklist documented (`docs/PILOT-PACK.md`) | Windows laptop + VB-CABLE A+B paid licences (~€10), WhatsApp / WhatsApp Business WebView2 mic picker check, clap latency test, phone loudness check |
+| Privacy & compliance | No transcripts/names/audio logged or saved in code | Sarvam dashboard retention set to **0 days**, written translator ZDR, WhatsApp Business terms review (Q8), signed DPDP processing note |
+| Alternative options & human trial | Documented in `docs/SPEC.md` & `docs/PILOT-PACK.md` | Transync AI / JioTranslate check, Gemini 4 Live Translate test (Q10), ElevenLabs Eleven v4 voice blind test, **8-shopper trial** (SPEC 13.6) |
 
-## Keys
+## Keys & privacy
 
-Keys live only in `.env`, which git ignores. Never put a key in code, in the browser page, or in a commit.
+Keys live only in `.env` (local, git-ignored) or Secret Manager (Cloud Run). Never put API keys or PINs in code, store JSON configs, the browser page, or commits.

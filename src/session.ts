@@ -1,0 +1,1469 @@
+import { randomUUID } from "node:crypto";
+import {
+  getPaceForLang,
+  getVoiceForLang,
+  renderTemplate,
+  type StoreConfig,
+} from "./config.ts";
+import { createLoopGuard } from "./loop-guard.ts";
+import {
+  appendMetricsJsonl,
+  summarizeCall,
+  type CallMetrics,
+  type TurnMetrics,
+} from "./metrics.ts";
+import type { LockedNumber } from "./numbers.ts";
+import {
+  SARVAM_CODE,
+  type Gender,
+  type Lang,
+  type Turn,
+} from "./prompt.ts";
+import { isSayAgain } from "./say-again.ts";
+import type {
+  Direction,
+  SttEvent,
+  SttProvider,
+  SttStream,
+  TranslatorService,
+  TtsChunk,
+  TtsProvider,
+} from "./vendors/types.ts";
+
+export type SessionStatus =
+  | "idle"
+  | "greeting"
+  | "listening"
+  | "shopper_speaking"
+  | "translating"
+  | "speaking_to_shopper"
+  | "speaking_to_stylist"
+  | "your_turn"
+  | "paused"
+  | "ended";
+
+export type TurnFlag =
+  | "check_number"
+  | "fallback"
+  | "failed"
+  | "say_again"
+  | "loop_dropped"
+  | "voice_failed";
+
+export type ServerEvent =
+  | { type: "pong"; ts?: number; serverTs: number }
+  | {
+      type: "session.ready";
+      mockMode: boolean;
+      storeId: string;
+      storeName: string;
+      version: string;
+      pair: StoreConfig["pair"];
+    }
+  | {
+      type: "state";
+      callId?: string;
+      callActive: boolean;
+      paused: boolean;
+      shopperOpen: boolean;
+      greetingDone: boolean;
+      status: SessionStatus;
+      duckOriginal: boolean;
+      elapsedMs: number;
+      lastTurnMs: number | null;
+      reconnecting?: boolean;
+    }
+  | {
+      type: "chime";
+      reason: "stylist_turn_end" | "say_again" | "repeat";
+      turnId?: string;
+    }
+  | {
+      type: "transcript.partial";
+      direction: Direction;
+      text: string;
+    }
+  | {
+      type: "turn.final";
+      turnId: string;
+      seq: number;
+      direction: Direction;
+      srcLang: Lang;
+      dstLang: Lang;
+      sourceText: string;
+      translatedText: string;
+      displayText: string;
+      numbers: LockedNumber[];
+      flags: TurnFlag[];
+      durationMs: number;
+      fallbackUsed: boolean;
+      ts: number;
+    }
+  | {
+      type: "tts.audio";
+      turnId: string;
+      direction: Direction;
+      languageCode: string;
+      sampleRate: number;
+      pcmBase64: string;
+      isFinal: boolean;
+      isGreeting?: boolean;
+      isRepeat?: boolean;
+      text?: string;
+    }
+  | {
+      type: "tick";
+      kind: "your_turn" | "check_number" | "alert";
+    }
+  | {
+      type: "notice";
+      level: "info" | "warn" | "error";
+      code: string;
+      message: string;
+      direction?: Direction;
+    }
+  | {
+      type: "call.summary";
+      thankYouText: string;
+      metrics: CallMetrics;
+      metricsSaved?: boolean;
+    };
+
+export type ClientMessage =
+  | { type: "ping"; ts?: number }
+  | {
+      type: "call.start";
+      parentCallId?: string;
+      shopperName?: string;
+      shopperGender?: Gender;
+      stylistGender?: Gender;
+      pair?: { shopper?: Lang; stylist?: Lang };
+      context?: Turn[];
+    }
+  | { type: "call.greet"; shopperName?: string }
+  | { type: "call.greeting_done" }
+  | { type: "call.repeat" }
+  | { type: "call.pause"; paused?: boolean }
+  | { type: "call.stop_voice" }
+  | { type: "call.end" }
+  | { type: "call.duck_original"; enabled: boolean }
+  | {
+      type: "audio.chunk";
+      direction: Direction;
+      seq: number;
+      sampleRate: number;
+      pcmBase64: string;
+      codec?: string;
+    }
+  | {
+      type: "demo.inject";
+      direction: Direction;
+      text: string;
+      final?: boolean;
+    };
+
+export type SessionOptions = {
+  store: StoreConfig;
+  mockMode: boolean;
+  stt: SttProvider;
+  tts: TtsProvider;
+  translator: TranslatorService;
+  emit: (event: ServerEvent) => void;
+  metricsDir?: string;
+  onMetricsSaved?: (callId: string) => void;
+  /** Max wait (ms) for Telugu playback while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
+  turnTakingCapMs?: number;
+  /** Optional clock override for deterministic unit tests. */
+  now?: () => number;
+};
+
+type CachedAudio = {
+  turnId: string;
+  text: string;
+  languageCode: string;
+  chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
+};
+
+const MAX_CONTEXT_TURNS = 3;
+const DEFAULT_TURN_TAKING_CAP_MS = 1500;
+
+export class CallSession {
+  private readonly store: StoreConfig;
+  private readonly mockMode: boolean;
+  private readonly stt: SttProvider;
+  private readonly tts: TtsProvider;
+  private readonly translator: TranslatorService;
+  private readonly emit: (event: ServerEvent) => void;
+  private readonly metricsDir?: string;
+  private readonly onMetricsSaved?: (callId: string) => void;
+  private readonly turnTakingCapMs: number;
+  private readonly now: () => number;
+  private readonly loopGuard = createLoopGuard();
+
+  private callId = "";
+  private parentCallId: string | undefined = undefined;
+  private callGen = 0;
+  private voiceGen = 0;
+  private metricsPersistedForCall = false;
+  private startMs = 0;
+  private callActive = false;
+  private paused = false;
+  private shopperOpen = false;
+  private greetingDone = false;
+  private duckOriginal = false;
+  private status: SessionStatus = "idle";
+  private lastTurnMs: number | null = null;
+  private reconnecting = false;
+
+  private shopperLang: Lang;
+  private stylistLang: Lang;
+  private shopperGender: Gender;
+  private stylistGender: Gender;
+  /** Held strictly in memory for the duration of the call; dropped on call.end. */
+  private shopperName = "";
+  /** Last 3 turns held in memory only; never logged or saved; dropped on call.end. */
+  private context: Turn[] = [];
+
+  private shopperStream: SttStream | null = null;
+  private stylistStream: SttStream | null = null;
+
+  private seq = 0;
+  private turnMetrics: TurnMetrics[] = [];
+  private lastTeluguAudio: CachedAudio | null = null;
+  private lastTeluguText: string | null = null;
+
+  private shopperSpeaking = false;
+  private pendingShopperWait: {
+    texts: string[];
+    timer: NodeJS.Timeout | null;
+    turnIds: string[];
+    lastShopperTextAt: number;
+    startedWaitingAt: number;
+  } | null = null;
+
+  private pendingQueue: Record<Direction, string[]> = {
+    shopper: [],
+    stylist: [],
+  };
+  private flushingDirection: Record<Direction, boolean> = {
+    shopper: false,
+    stylist: false,
+  };
+
+  private readonly activeTtsAborts = new Set<AbortController>();
+  private readonly activeTranslateAborts = new Set<AbortController>();
+  private disposed = false;
+
+  constructor(opts: SessionOptions) {
+    this.store = opts.store;
+    this.mockMode = opts.mockMode;
+    this.stt = opts.stt;
+    this.tts = opts.tts;
+    this.translator = opts.translator;
+    this.emit = opts.emit;
+    this.metricsDir = opts.metricsDir;
+    this.onMetricsSaved = opts.onMetricsSaved;
+    this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
+    this.now = opts.now ?? (() => Date.now());
+
+    this.shopperLang = opts.store.pair.shopper.language;
+    this.stylistLang = opts.store.pair.stylist.language;
+    this.shopperGender = opts.store.pair.shopper.gender;
+    this.stylistGender = opts.store.pair.stylist.gender;
+  }
+
+  public getState() {
+    return {
+      callId: this.callId || undefined,
+      callActive: this.callActive,
+      paused: this.paused,
+      shopperOpen: this.shopperOpen,
+      greetingDone: this.greetingDone,
+      status: this.status,
+      duckOriginal: this.duckOriginal,
+      elapsedMs: this.callActive ? Math.max(0, this.now() - this.startMs) : 0,
+      lastTurnMs: this.lastTurnMs,
+      reconnecting: this.reconnecting,
+    };
+  }
+
+  private emitState(): void {
+    this.emit({
+      type: "state",
+      ...this.getState(),
+    });
+  }
+
+  private pushContext(turn: Turn): void {
+    this.context.push(turn);
+    if (this.context.length > MAX_CONTEXT_TURNS) {
+      this.context.splice(0, this.context.length - MAX_CONTEXT_TURNS);
+    }
+  }
+
+  private openSttStream(direction: Direction): void {
+    const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const languageCode = SARVAM_CODE[lang];
+    const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
+    if (existing) return;
+
+    const stream = this.stt.openStream({
+      direction,
+      languageCode,
+      onEvent: (ev: SttEvent) => {
+        void this.handleSttEvent(ev);
+      },
+    });
+
+    if (direction === "shopper") {
+      this.shopperStream = stream;
+    } else {
+      this.stylistStream = stream;
+    }
+  }
+
+  private closeSttStreams(): void {
+    try {
+      this.shopperStream?.close();
+    } catch {
+      // ignore close errors
+    }
+    try {
+      this.stylistStream?.close();
+    } catch {
+      // ignore close errors
+    }
+    this.shopperStream = null;
+    this.stylistStream = null;
+  }
+
+  public async handleMessage(msg: ClientMessage): Promise<void> {
+    if (this.disposed) return;
+
+    switch (msg.type) {
+      case "ping": {
+        this.emit({ type: "pong", ts: msg.ts, serverTs: this.now() });
+        return;
+      }
+
+      case "call.start": {
+        this.callGen += 1;
+        this.closeSttStreams();
+        this.clearPendingTimers();
+        this.abortInFlight();
+        this.loopGuard.reset();
+
+        this.callId = `call-${randomUUID().slice(0, 8)}`;
+        this.parentCallId =
+          typeof msg.parentCallId === "string" && msg.parentCallId.trim()
+            ? msg.parentCallId.trim()
+            : undefined;
+        this.metricsPersistedForCall = false;
+        this.startMs = this.now();
+        this.callActive = true;
+        this.paused = false;
+        // SPEC 11 & 4.5: shopper direction stays closed until greeting completes.
+        this.shopperOpen = false;
+        this.greetingDone = false;
+        this.status = "idle";
+        this.lastTurnMs = null;
+        this.reconnecting = false;
+        this.seq = 0;
+        this.turnMetrics = [];
+        this.lastTeluguAudio = null;
+        this.lastTeluguText = null;
+        this.shopperSpeaking = false;
+        this.pendingQueue = { shopper: [], stylist: [] };
+        this.flushingDirection = { shopper: false, stylist: false };
+
+        this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
+        this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
+        this.shopperGender = msg.shopperGender ?? this.store.pair.shopper.gender;
+        this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
+        this.shopperName = (msg.shopperName ?? "").trim();
+
+        // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
+        this.context = Array.isArray(msg.context)
+          ? msg.context.slice(-MAX_CONTEXT_TURNS).map((t) => ({
+              role: t.role,
+              lang: t.lang,
+              text: t.text,
+            }))
+          : [];
+
+        // Open ONLY stylist STT stream initially. Shopper stream opens on call.greeting_done.
+        this.openSttStream("stylist");
+        this.emitState();
+        return;
+      }
+
+      case "call.greet": {
+        if (!this.callActive) {
+          this.emit({
+            type: "notice",
+            level: "warn",
+            code: "call_not_active",
+            message: "Start the call before greeting.",
+          });
+          return;
+        }
+        if (typeof msg.shopperName === "string") {
+          this.shopperName = msg.shopperName.trim();
+        }
+        const gen = this.callGen;
+        const voiceGen = this.voiceGen;
+        const greetingText = renderTemplate(this.store.greetingTemplate, {
+          name: this.shopperName,
+          store: this.store.name,
+        });
+        const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
+        this.status = "greeting";
+        this.emitState();
+
+        const voice = getVoiceForLang(
+          this.store,
+          this.shopperLang,
+          this.stylistGender,
+        );
+        const pace = this.store.paces.greeting ?? 0.85;
+        const ok = await this.synthesizeAndEmit({
+          turnId: greetingTurnId,
+          direction: "shopper",
+          lang: this.shopperLang,
+          voice,
+          pace,
+          text: greetingText,
+          isGreeting: true,
+          cacheAsLastTelugu: true,
+          callGen: gen,
+          voiceGen,
+        });
+
+        if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+          return;
+        }
+
+        if (!ok) {
+          this.emit({
+            type: "notice",
+            level: "error",
+            code: "greeting_tts_failed",
+            message: "Greeting audio failed. You can retry Greet.",
+            direction: "shopper",
+          });
+        }
+        return;
+      }
+
+      case "call.greeting_done": {
+        if (!this.callActive) return;
+        this.greetingDone = true;
+        this.shopperOpen = true;
+        this.status = this.paused ? "paused" : "listening";
+        // Open shopper STT stream ONLY after greeting finishes (SPEC 4.5, 11).
+        this.openSttStream("shopper");
+        this.emitState();
+        return;
+      }
+
+      case "call.repeat": {
+        if (!this.callActive) return;
+        await this.replayLastTelugu("repeat");
+        return;
+      }
+
+      case "call.pause": {
+        if (!this.callActive) return;
+        this.paused = typeof msg.paused === "boolean" ? msg.paused : !this.paused;
+        this.status = this.paused
+          ? "paused"
+          : this.greetingDone
+            ? "listening"
+            : "idle";
+        this.emitState();
+        return;
+      }
+
+      case "call.stop_voice": {
+        this.abortInFlight();
+        this.clearPendingTimers();
+        if (this.callActive) {
+          this.status = this.paused
+            ? "paused"
+            : this.greetingDone
+              ? "your_turn"
+              : "idle";
+          this.emitState();
+        }
+        return;
+      }
+
+      case "call.duck_original": {
+        this.duckOriginal = Boolean(msg.enabled);
+        this.emitState();
+        return;
+      }
+
+      case "audio.chunk": {
+        if (!this.callActive || this.paused) return;
+        // Greeting gate: never forward shopper audio before greeting completes.
+        if (msg.direction === "shopper" && !this.shopperOpen) return;
+        if (!msg.pcmBase64) return;
+        const pcmBuf = Buffer.from(msg.pcmBase64, "base64");
+        if (pcmBuf.length === 0) return;
+
+        const stream =
+          msg.direction === "shopper" ? this.shopperStream : this.stylistStream;
+        stream?.sendAudio(pcmBuf);
+        return;
+      }
+
+      case "demo.inject": {
+        if (!this.mockMode) {
+          this.emit({
+            type: "notice",
+            level: "warn",
+            code: "demo_disabled",
+            message: "demo.inject is only enabled in MOCK_MODE=1.",
+          });
+          return;
+        }
+        if (!this.callActive) {
+          this.emit({
+            type: "notice",
+            level: "warn",
+            code: "call_not_active",
+            message: "Start the call before injecting text.",
+          });
+          return;
+        }
+        if (this.paused) return;
+        const text = (msg.text ?? "").trim();
+        if (!text) return;
+
+        if (msg.final === false) {
+          await this.handleSttEvent({
+            type: "partial",
+            direction: msg.direction,
+            text,
+          });
+        } else {
+          await this.handleSttEvent({
+            type: "final",
+            direction: msg.direction,
+            text,
+          });
+        }
+        return;
+      }
+
+      case "call.end": {
+        await this.endCall();
+        return;
+      }
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    if (this.disposed) return;
+    // Persist non-PII metrics if the socket closes mid-call (e.g. network blip or 55-min reconnect).
+    if (this.callActive && this.turnMetrics.length > 0 && !this.metricsPersistedForCall) {
+      const endMs = this.now();
+      const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
+      const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+      const startMs = this.startMs || endMs;
+      const turnsSnapshot = [...this.turnMetrics];
+      const metrics = summarizeCall(
+        callId,
+        this.store.storeId,
+        startMs,
+        endMs,
+        pairLabel,
+        turnsSnapshot,
+        this.parentCallId,
+      );
+      this.persistCallMetrics(metrics, turnsSnapshot);
+    }
+    this.disposed = true;
+    this.callGen += 1;
+    this.callActive = false;
+    this.abortInFlight();
+    this.clearPendingTimers();
+    this.closeSttStreams();
+    this.clearSensitiveMemory();
+  }
+
+  private clearSensitiveMemory(): void {
+    // SPEC 11: context, names, and cached audio are held in memory only and dropped on end.
+    this.context = [];
+    this.shopperName = "";
+    this.lastTeluguAudio = null;
+    this.lastTeluguText = null;
+    this.pendingQueue = { shopper: [], stylist: [] };
+    this.loopGuard.reset();
+  }
+
+  private abortInFlight(): void {
+    this.voiceGen += 1;
+    for (const ctrl of this.activeTtsAborts) {
+      ctrl.abort();
+    }
+    this.activeTtsAborts.clear();
+    for (const ctrl of this.activeTranslateAborts) {
+      ctrl.abort();
+    }
+    this.activeTranslateAborts.clear();
+  }
+
+  private persistCallMetrics(metrics: CallMetrics, turns: TurnMetrics[]): boolean {
+    if (!this.metricsDir || this.metricsPersistedForCall) return this.metricsPersistedForCall;
+    try {
+      appendMetricsJsonl(this.metricsDir, metrics);
+      for (const tm of turns) {
+        appendMetricsJsonl(this.metricsDir, tm);
+      }
+      this.metricsPersistedForCall = true;
+      this.onMetricsSaved?.(metrics.callId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private clearPendingTimers(): void {
+    if (this.pendingShopperWait?.timer) {
+      clearTimeout(this.pendingShopperWait.timer);
+    }
+    this.pendingShopperWait = null;
+  }
+
+  private async endCall(): Promise<void> {
+    if (!this.callActive && this.status === "ended") return;
+
+    const endMs = this.now();
+    const thankYouText = renderTemplate(this.store.thankYouTemplate, {
+      name: this.shopperName,
+      store: this.store.name,
+    });
+    const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
+    const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+    const startMs = this.startMs || endMs;
+    const turnsSnapshot = [...this.turnMetrics];
+
+    const metrics = summarizeCall(
+      callId,
+      this.store.storeId,
+      startMs,
+      endMs,
+      pairLabel,
+      turnsSnapshot,
+      this.parentCallId,
+    );
+
+    const metricsSaved = this.metricsDir
+      ? this.persistCallMetrics(metrics, turnsSnapshot)
+      : false;
+    if (this.metricsDir && !metricsSaved) {
+      // Non-fatal: report warning without leaking any call data
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "metrics_write_failed",
+        message: "Failed to persist metrics file.",
+      });
+    }
+
+    this.callGen += 1;
+    this.callActive = false;
+    this.parentCallId = undefined;
+    this.paused = false;
+    this.shopperOpen = false;
+    this.greetingDone = false;
+    this.shopperSpeaking = false;
+    this.status = "ended";
+
+    this.abortInFlight();
+    this.clearPendingTimers();
+    this.closeSttStreams();
+    this.clearSensitiveMemory();
+
+    this.emitState();
+    this.emit({
+      type: "call.summary",
+      thankYouText,
+      metrics,
+      metricsSaved,
+    });
+  }
+
+  private async handleSttEvent(ev: SttEvent): Promise<void> {
+    if (this.disposed || !this.callActive || this.paused) return;
+
+    // Greeting gate: drop/block shopper events until greeting finishes!
+    if (ev.direction === "shopper" && !this.shopperOpen) {
+      if (ev.type === "final" || ev.type === "partial") {
+        this.emit({
+          type: "notice",
+          level: "info",
+          code: "greeting_gate_blocked",
+          message: "Shopper audio is held until greeting finishes.",
+          direction: "shopper",
+        });
+      }
+      return;
+    }
+
+    switch (ev.type) {
+      case "reconnecting": {
+        this.reconnecting = true;
+        this.emit({
+          type: "notice",
+          level: "warn",
+          code: "stt_reconnecting",
+          message: "Reconnecting speech stream...",
+          direction: ev.direction,
+        });
+        this.emitState();
+        return;
+      }
+
+      case "error": {
+        this.emit({
+          type: "notice",
+          level: "error",
+          code: "stt_error",
+          message: ev.error ?? "Speech recognition error.",
+          direction: ev.direction,
+        });
+        return;
+      }
+
+      case "speech_start": {
+        if (ev.direction === "shopper") {
+          this.shopperSpeaking = true;
+          this.status = "shopper_speaking";
+          this.emitState();
+        }
+        return;
+      }
+
+      case "speech_end": {
+        if (ev.direction === "shopper") {
+          this.shopperSpeaking = false;
+          if (this.pendingShopperWait) {
+            void this.flushPendingShopperAudio();
+          } else if (this.status === "shopper_speaking") {
+            this.status = "listening";
+            this.emitState();
+          }
+        }
+        return;
+      }
+
+      case "partial": {
+        if (!ev.text) return;
+        this.reconnecting = false;
+        if (ev.direction === "shopper") {
+          this.shopperSpeaking = true;
+          if (this.pendingShopperWait) {
+            this.pendingShopperWait.lastShopperTextAt = this.now();
+            this.schedulePendingShopperFlush();
+          }
+        }
+        this.emit({
+          type: "transcript.partial",
+          direction: ev.direction,
+          text: ev.text,
+        });
+        return;
+      }
+
+      case "final": {
+        const text = (ev.text ?? "").trim();
+        if (!text) return;
+        this.reconnecting = false;
+        if (ev.direction === "shopper") {
+          this.shopperSpeaking = false;
+          if (this.pendingShopperWait) {
+            this.pendingShopperWait.lastShopperTextAt = this.now();
+          }
+        }
+
+        // Queue lines in the same direction and merge if another arrives while processing.
+        this.pendingQueue[ev.direction].push(text);
+        if (!this.flushingDirection[ev.direction]) {
+          await this.drainDirectionQueue(ev.direction);
+        }
+        return;
+      }
+    }
+  }
+
+  private async drainDirectionQueue(direction: Direction): Promise<void> {
+    const gen = this.callGen;
+    this.flushingDirection[direction] = true;
+    try {
+      while (
+        this.pendingQueue[direction].length > 0 &&
+        this.callActive &&
+        !this.disposed &&
+        this.callGen === gen
+      ) {
+        // Merge any queued lines in the same direction (SPEC 7.5).
+        const mergedText = this.pendingQueue[direction].splice(0).join(" ").trim();
+        if (!mergedText) continue;
+        await this.processFinalTurn(direction, mergedText, gen);
+      }
+    } finally {
+      if (this.callGen === gen) {
+        this.flushingDirection[direction] = false;
+      }
+    }
+  }
+
+  private async processFinalTurn(
+    direction: Direction,
+    sourceText: string,
+    gen = this.callGen,
+  ): Promise<void> {
+    if (this.disposed || !this.callActive || this.callGen !== gen) return;
+    const voiceGen = this.voiceGen;
+    const turnStartMs = this.now();
+    const seq = ++this.seq;
+    const turnId = `${this.callId || "call"}-t${seq}`;
+    const srcLang: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
+    const speakerGender: Gender =
+      direction === "shopper" ? this.shopperGender : this.stylistGender;
+    const listenerGender: Gender =
+      direction === "shopper" ? this.stylistGender : this.shopperGender;
+
+    // 1. Loop guard check on both directions (SPEC 6.4).
+    const loopCheck = this.loopGuard.checkTranscript(direction, sourceText, turnStartMs);
+    if (loopCheck.drop) {
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: { totalMs: this.now() - turnStartMs },
+        flagged: true,
+        loopDropped: true,
+        fallbackUsed: false,
+      });
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "loop_dropped",
+        message: "Possible audio loop detected and dropped.",
+        direction,
+      });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: [],
+        flags: ["loop_dropped"],
+        durationMs: this.now() - turnStartMs,
+        fallbackUsed: false,
+        ts: this.now(),
+      });
+      return;
+    }
+
+    // 2. "Say again" check (shopper direction only, SPEC 7.3).
+    if (direction === "shopper") {
+      const sayAgain = isSayAgain(sourceText);
+      if (sayAgain.matched) {
+        const elapsed = this.now() - turnStartMs;
+        this.turnMetrics.push({
+          type: "turn",
+          callId: this.callId,
+          seq,
+          direction,
+          timings: { totalMs: elapsed },
+          flagged: false,
+          fallbackUsed: false,
+        });
+        this.emit({
+          type: "notice",
+          level: "info",
+          code: "say_again",
+          message: "Shopper asked to hear it again.",
+          direction: "shopper",
+        });
+        this.emit({
+          type: "turn.final",
+          turnId,
+          seq,
+          direction,
+          srcLang,
+          dstLang,
+          sourceText,
+          translatedText: this.lastTeluguText ?? "",
+          displayText: this.lastTeluguText ?? "",
+          numbers: [],
+          flags: ["say_again"],
+          durationMs: elapsed,
+          fallbackUsed: false,
+          ts: this.now(),
+        });
+        await this.replayLastTelugu("say_again", turnId);
+        return;
+      }
+    }
+
+    // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
+    if (direction === "stylist") {
+      this.emit({
+        type: "chime",
+        reason: "stylist_turn_end",
+        turnId,
+      });
+    }
+
+    this.status = "translating";
+    this.emitState();
+
+    // 4. Translate with last 3 turns context.
+    const translateAbort = new AbortController();
+    this.activeTranslateAborts.add(translateAbort);
+    const translateStart = this.now();
+    let result;
+    try {
+      result = await this.translator.translate({
+        direction,
+        src: srcLang,
+        dst: dstLang,
+        speakerGender,
+        listenerGender,
+        text: sourceText,
+        context: [...this.context],
+        signal: translateAbort.signal,
+      });
+    } catch {
+      // Cancelled by Stop Voice, End, or a new call.start: drop silently.
+      if (
+        translateAbort.signal.aborted ||
+        this.disposed ||
+        !this.callActive ||
+        this.callGen !== gen ||
+        this.voiceGen !== voiceGen
+      ) {
+        return;
+      }
+      const elapsed = this.now() - turnStartMs;
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: {
+          translateMs: this.now() - translateStart,
+          totalMs: elapsed,
+        },
+        flagged: true,
+        failed: true,
+        fallbackUsed: false,
+      });
+      this.emit({
+        type: "notice",
+        level: "error",
+        code: "translation_failed",
+        message: "Please say that again.",
+        direction,
+      });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: [],
+        flags: ["failed"],
+        durationMs: elapsed,
+        fallbackUsed: false,
+        ts: this.now(),
+      });
+      this.status = "your_turn";
+      this.emitState();
+      return;
+    } finally {
+      this.activeTranslateAborts.delete(translateAbort);
+    }
+
+    // Bail silently if Stop Voice, End, or a new call.start fired while translating.
+    if (
+      translateAbort.signal.aborted ||
+      this.disposed ||
+      !this.callActive ||
+      this.callGen !== gen ||
+      this.voiceGen !== voiceGen
+    ) {
+      return;
+    }
+
+    const translateMs = this.now() - translateStart;
+    const flags: TurnFlag[] = [...result.flags];
+    const hasCheckNumber = flags.includes("check_number");
+    const hasFailed = flags.includes("failed");
+
+    if (hasCheckNumber) {
+      this.emit({ type: "tick", kind: "check_number" });
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "check_number",
+        message: "Check number on this turn.",
+        direction,
+      });
+    }
+
+    if (hasFailed) {
+      const elapsed = this.now() - turnStartMs;
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: {
+          translateMs,
+          totalMs: elapsed,
+        },
+        flagged: true,
+        numberFlag: hasCheckNumber,
+        failed: true,
+        fallbackUsed: result.fallbackUsed,
+      });
+      this.emit({
+        type: "notice",
+        level: "error",
+        code: "translation_failed",
+        message: "Please say that again.",
+        direction,
+      });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: result.numbers,
+        flags,
+        durationMs: elapsed,
+        fallbackUsed: result.fallbackUsed,
+        ts: this.now(),
+      });
+      this.status = "your_turn";
+      this.emitState();
+      return;
+    }
+
+    // Store source turn in memory-only rolling 3-turn context.
+    this.pushContext({
+      role: direction,
+      lang: srcLang,
+      text: sourceText,
+    });
+
+    const elapsedBeforeTts = this.now() - turnStartMs;
+    this.lastTurnMs = elapsedBeforeTts;
+
+    this.emit({
+      type: "turn.final",
+      turnId,
+      seq,
+      direction,
+      srcLang,
+      dstLang,
+      sourceText,
+      translatedText: result.translatedText,
+      displayText: result.displayText,
+      numbers: result.numbers,
+      flags,
+      durationMs: elapsedBeforeTts,
+      fallbackUsed: result.fallbackUsed,
+      ts: this.now(),
+    });
+
+    // 5. Output audio direction: stylist's Hindi goes to shopper (Telugu); shopper's Telugu goes to stylist (Hindi).
+    const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";
+
+    if (playbackDirection === "shopper" && this.shopperSpeaking) {
+      // Turn-taking (SPEC 7.6): wait while shopper is speaking, capped at 1.5s if no new text arrives.
+      this.enqueueShopperPlayback(result.translatedText, turnId);
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: {
+          translateMs,
+          totalMs: this.now() - turnStartMs,
+        },
+        flagged: hasCheckNumber,
+        numberFlag: hasCheckNumber,
+        fallbackUsed: result.fallbackUsed,
+      });
+      return;
+    }
+
+    const ttsStart = this.now();
+    let ttsFirstChunkMs: number | undefined;
+    const voice =
+      playbackDirection === "shopper"
+        ? getVoiceForLang(this.store, dstLang, this.stylistGender)
+        : getVoiceForLang(this.store, dstLang, this.shopperGender);
+    const pace = getPaceForLang(this.store, dstLang);
+
+    const ok = await this.synthesizeAndEmit({
+      turnId,
+      direction: playbackDirection,
+      lang: dstLang,
+      voice,
+      pace,
+      text: result.translatedText,
+      cacheAsLastTelugu: playbackDirection === "shopper",
+      callGen: gen,
+      voiceGen,
+      onFirstChunk: () => {
+        ttsFirstChunkMs = this.now() - ttsStart;
+      },
+    });
+
+    // Cancelled by Stop Voice, End, or a new call.start during synthesis: do not record failed metrics/notices.
+    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+      return;
+    }
+
+    const totalMs = this.now() - turnStartMs;
+    this.lastTurnMs = totalMs;
+
+    this.turnMetrics.push({
+      type: "turn",
+      callId: this.callId,
+      seq,
+      direction,
+      timings: {
+        translateMs,
+        ttsFirstAudioMs: ttsFirstChunkMs,
+        totalMs,
+      },
+      flagged: hasCheckNumber || !ok,
+      numberFlag: hasCheckNumber,
+      failed: !ok,
+      fallbackUsed: result.fallbackUsed,
+    });
+
+    if (!ok) {
+      this.emit({
+        type: "notice",
+        level: "error",
+        code: "voice_failed",
+        message: "Voice failed. Repeat to retry.",
+        direction: playbackDirection,
+      });
+    }
+
+    if (playbackDirection === "shopper" && !this.paused) {
+      this.status = "your_turn";
+      this.emit({ type: "tick", kind: "your_turn" });
+      this.emitState();
+    } else if (!this.paused) {
+      this.status = "listening";
+      this.emitState();
+    }
+  }
+
+  private enqueueShopperPlayback(text: string, turnId: string): void {
+    const now = this.now();
+    if (!this.pendingShopperWait) {
+      this.pendingShopperWait = {
+        texts: [text],
+        turnIds: [turnId],
+        timer: null,
+        lastShopperTextAt: now,
+        startedWaitingAt: now,
+      };
+    } else {
+      // Merge waiting Telugu lines instead of dropping (SPEC 7.5).
+      this.pendingShopperWait.texts.push(text);
+      this.pendingShopperWait.turnIds.push(turnId);
+    }
+    this.schedulePendingShopperFlush();
+  }
+
+  private schedulePendingShopperFlush(): void {
+    const wait = this.pendingShopperWait;
+    if (!wait) return;
+    if (wait.timer) {
+      clearTimeout(wait.timer);
+      wait.timer = null;
+    }
+    const elapsedSinceText = this.now() - wait.lastShopperTextAt;
+    const remaining = Math.max(0, this.turnTakingCapMs - elapsedSinceText);
+    wait.timer = setTimeout(() => {
+      void this.flushPendingShopperAudio();
+    }, remaining);
+    wait.timer.unref?.();
+  }
+
+  private async flushPendingShopperAudio(): Promise<void> {
+    const wait = this.pendingShopperWait;
+    if (!wait) return;
+    if (wait.timer) {
+      clearTimeout(wait.timer);
+      wait.timer = null;
+    }
+    this.pendingShopperWait = null;
+
+    if (!this.callActive || this.disposed) return;
+    const gen = this.callGen;
+    const voiceGen = this.voiceGen;
+
+    const mergedText = wait.texts.join(" ").trim();
+    const turnId = wait.turnIds[wait.turnIds.length - 1] ?? `merged-${randomUUID().slice(0, 6)}`;
+    if (!mergedText) return;
+
+    const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
+    const pace = getPaceForLang(this.store, this.shopperLang);
+    await this.synthesizeAndEmit({
+      turnId,
+      direction: "shopper",
+      lang: this.shopperLang,
+      voice,
+      pace,
+      text: mergedText,
+      cacheAsLastTelugu: true,
+      callGen: gen,
+      voiceGen,
+    });
+
+    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+      return;
+    }
+
+    if (!this.paused) {
+      this.status = "your_turn";
+      this.emit({ type: "tick", kind: "your_turn" });
+      this.emitState();
+    }
+  }
+
+  private async replayLastTelugu(
+    reason: "say_again" | "repeat",
+    turnIdOverride?: string,
+  ): Promise<void> {
+    if (!this.lastTeluguAudio && !this.lastTeluguText) {
+      this.emit({
+        type: "notice",
+        level: "info",
+        code: "nothing_to_repeat",
+        message: "No previous Telugu line to repeat yet.",
+        direction: "shopper",
+      });
+      return;
+    }
+
+    const gen = this.callGen;
+    const voiceGen = this.voiceGen;
+    const turnId = turnIdOverride ?? this.lastTeluguAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
+    this.emit({ type: "chime", reason, turnId });
+
+    if (this.lastTeluguAudio && this.lastTeluguAudio.chunks.length > 0) {
+      this.status = "speaking_to_shopper";
+      this.emitState();
+
+      const totalSamples = this.lastTeluguAudio.chunks.reduce(
+        (sum, c) => sum + c.pcm16.length / 2,
+        0,
+      );
+      const sampleRate = this.lastTeluguAudio.chunks[0]?.sampleRate || 24000;
+      const durationMs = Math.round((totalSamples / sampleRate) * 1000);
+      this.loopGuard.recordPlayed("shopper", this.lastTeluguAudio.text, this.now(), durationMs);
+
+      for (const chunk of this.lastTeluguAudio.chunks) {
+        if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
+          return;
+        }
+        this.emit({
+          type: "tts.audio",
+          turnId,
+          direction: "shopper",
+          languageCode: this.lastTeluguAudio.languageCode,
+          sampleRate: chunk.sampleRate,
+          pcmBase64: chunk.pcm16.toString("base64"),
+          isFinal: chunk.isFinal,
+          isRepeat: true,
+          text: this.lastTeluguAudio.text,
+        });
+      }
+
+      if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
+        this.status = "your_turn";
+        this.emit({ type: "tick", kind: "your_turn" });
+        this.emitState();
+      }
+      return;
+    }
+
+    // Fallback: previous TTS failed, so re-synthesize from lastTeluguText
+    if (this.lastTeluguText) {
+      const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
+      const pace = getPaceForLang(this.store, this.shopperLang);
+      await this.synthesizeAndEmit({
+        turnId,
+        direction: "shopper",
+        lang: this.shopperLang,
+        voice,
+        pace,
+        text: this.lastTeluguText,
+        isRepeat: true,
+        cacheAsLastTelugu: true,
+        callGen: gen,
+        voiceGen,
+      });
+      if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
+        this.status = "your_turn";
+        this.emit({ type: "tick", kind: "your_turn" });
+        this.emitState();
+      }
+    }
+  }
+
+  private async synthesizeAndEmit(opts: {
+    turnId: string;
+    direction: Direction;
+    lang: Lang;
+    voice: string;
+    pace: number;
+    text: string;
+    isGreeting?: boolean;
+    isRepeat?: boolean;
+    cacheAsLastTelugu?: boolean;
+    callGen?: number;
+    voiceGen?: number;
+    onFirstChunk?: () => void;
+  }): Promise<boolean> {
+    const gen = opts.callGen ?? this.callGen;
+    const vGen = opts.voiceGen ?? this.voiceGen;
+    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== vGen) {
+      return false;
+    }
+
+    if (opts.cacheAsLastTelugu) {
+      this.lastTeluguText = opts.text;
+    }
+
+    const abort = new AbortController();
+    this.activeTtsAborts.add(abort);
+    const languageCode = SARVAM_CODE[opts.lang];
+    const cachedChunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }> = [];
+    let totalSamples = 0;
+    let sampleRate = 24000;
+    let firstSeen = false;
+
+    this.status =
+      opts.isGreeting
+        ? "greeting"
+        : opts.direction === "shopper"
+          ? "speaking_to_shopper"
+          : "speaking_to_stylist";
+    this.emitState();
+
+    // Record immediately with estimated duration so overlapping transcripts use lower threshold.
+    const estimatedDurationMs = Math.max(1500, opts.text.length * 70);
+    this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), estimatedDurationMs);
+
+    try {
+      const stream: AsyncIterable<TtsChunk> = this.tts.synthesize({
+        text: opts.text,
+        languageCode,
+        voice: opts.voice,
+        pace: opts.pace,
+        signal: abort.signal,
+      });
+
+      for await (const chunk of stream) {
+        if (
+          abort.signal.aborted ||
+          this.disposed ||
+          !this.callActive ||
+          this.callGen !== gen ||
+          this.voiceGen !== vGen
+        ) {
+          return false;
+        }
+        if (!firstSeen) {
+          firstSeen = true;
+          opts.onFirstChunk?.();
+        }
+        sampleRate = chunk.sampleRate || 24000;
+        totalSamples += chunk.pcm16.length / 2;
+        if (opts.cacheAsLastTelugu) {
+          cachedChunks.push({
+            pcm16: Buffer.from(chunk.pcm16),
+            sampleRate,
+            isFinal: chunk.isFinal,
+          });
+        }
+        this.emit({
+          type: "tts.audio",
+          turnId: opts.turnId,
+          direction: opts.direction,
+          languageCode,
+          sampleRate,
+          pcmBase64: chunk.pcm16.toString("base64"),
+          isFinal: chunk.isFinal,
+          isGreeting: opts.isGreeting,
+          isRepeat: opts.isRepeat,
+          text: opts.text,
+        });
+      }
+
+      if (
+        abort.signal.aborted ||
+        this.disposed ||
+        !this.callActive ||
+        this.callGen !== gen ||
+        this.voiceGen !== vGen
+      ) {
+        return false;
+      }
+
+      if (opts.cacheAsLastTelugu && cachedChunks.length > 0) {
+        this.lastTeluguAudio = {
+          turnId: opts.turnId,
+          text: opts.text,
+          languageCode,
+          chunks: cachedChunks,
+        };
+      }
+
+      if (totalSamples > 0) {
+        const actualDurationMs = Math.round((totalSamples / sampleRate) * 1000);
+        this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), actualDurationMs);
+      }
+
+      return firstSeen;
+    } catch {
+      return false;
+    } finally {
+      this.activeTtsAborts.delete(abort);
+    }
+  }
+}

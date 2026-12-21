@@ -6,7 +6,11 @@ export type LockedNumber = {
   id: string; // "N1"
   source: string; // the text that was replaced, e.g. "पंद्रह हज़ार"
   value: number;
-  currency: boolean; // source had ₹ or Rs
+  currency: boolean; // source had ₹, Rs, or a spoken rupee word
+  /** Optional Telugu fused case suffix stripped from the final word (e.g. "కి" in "పదిహేను వేలకి"). Not auto-appended by restoreNumbers so target-side suffixes are not duplicated. */
+  suffix?: string;
+  /** True when the source number carried a Telugu ordinal ending (e.g. "ో" in "పదో తారీఖు"). */
+  ordinal?: boolean;
 };
 
 export type LockResult = { masked: string; numbers: LockedNumber[] };
@@ -112,46 +116,68 @@ const UNIT_NOUNS = [
   // Hindi
   "मीटर", "गज", "इंच", "सेंटीमीटर", "सेमी", "ग्राम", "किलो", "रुपय", "रुपए", "रुपये", "रूपये", "प्रतिशत", "फ़ीसदी", "दिन", "हफ़्त", "महीन", "पीस", "साड़ी", "साड़ियाँ", "तारीख", "बजे", "घंट",
   // Telugu
-  "మీటర్", "మీటరు", "గజ", "అంగుళ", "సెంటీమీటర్", "గ్రాము", "గ్రాము", "కిలో", "రూపాయ", "శాతం", "రోజు", "రోజుల", "వారా", "నెల", "పీస్", "పీసు", "పీసే", "చీర", "తారీఖు", "గంట",
+  "మీటర్", "మీటరు", "గజ", "అంగుళ", "సెంటీమీటర్", "గ్రాము", "కిలో", "రూపాయ", "శాతం", "రోజు", "రోజుల", "వారా", "నెల", "పీస్", "పీసు", "పీసే", "చీర", "తారీఖు", "గంట",
   // English
   "meter", "metre", "yard", "inch", "cm", "gram", "kilo", "kg", "rupee", "rs", "percent", "day", "week", "month", "piece", "saree", "sari", "pm", "am", "hour",
 ].map(normKey);
+// Exact spoken currency words consumed with a preceding number so ₹ is not duplicated next to the word.
+const CURRENCY_WORDS = new Set([
+  "रुपये", "रुपए", "रूपये", "रुपया", "रुपयों",
+  "రూపాయలు", "రూపాయ", "రూపాయి", "రూపాయల",
+  "rupees", "rupee",
+].map(normKey));
 const RANGE_WORDS = new Set(["से", "to", "నుంచి", "నుండి", "-", "या", "or", "లేదా"].map(normKey));
 const SIZE_WORDS = new Set(["साइज़", "साइज", "size", "సైజు", "సైజ్"].map(normKey));
 
-function lookup(word: string): Lex | null {
+type LexMatch = { lex: Lex; suffix?: string; ordinal?: boolean };
+
+function lookupWithMeta(word: string): LexMatch | null {
   const k = normKey(word);
   const direct = LEX.get(k);
-  if (direct) return direct;
+  if (direct) return { lex: direct };
   // Telugu: strip up to two endings (వేలకి, రోజుల్లో), then try "and a half" (ఐదున్నర) and ordinals (పదో).
-  const stems = [k];
+  const stems: Array<{ stem: string; suffix: string }> = [{ stem: k, suffix: "" }];
+  const seen = new Set<string>([k]);
   for (let pass = 0; pass < 2; pass++) {
-    for (const s of [...stems]) {
+    for (const cur of [...stems]) {
       for (const suf of TELUGU_SUFFIXES) {
-        if (!s.endsWith(suf) || s.length <= suf.length + 1) continue;
-        const st = s.slice(0, -suf.length);
+        if (!cur.stem.endsWith(suf) || cur.stem.length <= suf.length + 1) continue;
+        const st = cur.stem.slice(0, -suf.length);
+        const fullSuffix = suf + cur.suffix;
         const hit = LEX.get(st);
-        if (hit) return hit;
-        if (!stems.includes(st)) stems.push(st);
+        if (hit) return { lex: hit, suffix: fullSuffix };
+        if (!seen.has(st)) {
+          seen.add(st);
+          stems.push({ stem: st, suffix: fullSuffix });
+        }
       }
     }
   }
-  for (const stem of stems) {
-    const special = lookupTeluguForms(stem);
-    if (special) return special;
+  for (const cur of stems) {
+    const special = lookupTeluguFormsWithMeta(cur.stem);
+    if (special) {
+      const fullSuffix = (special.suffix ?? "") + cur.suffix;
+      return {
+        lex: special.lex,
+        ...(fullSuffix ? { suffix: fullSuffix } : {}),
+        ...(special.ordinal ? { ordinal: true } : {}),
+      };
+    }
   }
   return null;
 }
 
-function lookupTeluguForms(stem: string): Lex | null {
+function lookupTeluguFormsWithMeta(stem: string): LexMatch | null {
   if (stem.endsWith("న్నర")) {
     const base = LEX.get(stem.slice(0, -"న్నర".length));
-    if (base && base.kind === "unit") return { kind: "unit", value: base.value + 0.5 };
+    if (base && base.kind === "unit") return { lex: { kind: "unit", value: base.value + 0.5 } };
   }
   if (stem.endsWith("ో")) {
     for (const end of ["ి", "ు"]) {
       const base = LEX.get(stem.slice(0, -1) + end);
-      if (base && base.kind === "unit" && Number.isInteger(base.value)) return { kind: "unit", value: base.value };
+      if (base && base.kind === "unit" && Number.isInteger(base.value)) {
+        return { lex: { kind: "unit", value: base.value }, suffix: "ో", ordinal: true };
+      }
     }
   }
   // Fused Telugu tens + unit: ఇరవైఐదు
@@ -159,16 +185,18 @@ function lookupTeluguForms(stem: string): Lex | null {
     for (const t of words.split("|")) {
       if (stem.startsWith(t) && stem.length > t.length) {
         const rest = LEX.get(stem.slice(t.length));
-        if (rest && rest.kind === "unit" && rest.value > 0 && rest.value < 10) return { kind: "unit", value: tens + rest.value };
+        if (rest && rest.kind === "unit" && rest.value > 0 && rest.value < 10) {
+          return { lex: { kind: "unit", value: tens + rest.value } };
+        }
       }
     }
   }
   return null;
 }
 
-function lexParts(text: string): Lex[] | null {
-  const parts = text.split("-").filter(Boolean).map(lookup);
-  return parts.length && parts.every((l) => l) ? (parts as Lex[]) : null;
+function lexPartsWithMeta(text: string): LexMatch[] | null {
+  const parts = text.split("-").filter(Boolean).map(lookupWithMeta);
+  return parts.length && parts.every((l) => l) ? (parts as LexMatch[]) : null;
 }
 
 type Token = { start: number; end: number; text: string; digit: boolean };
@@ -196,29 +224,44 @@ function digitValue(t: string): { value: number; currency: boolean } {
 
 const isUnitNoun = (t: Token | undefined) => !!t && !t.digit && UNIT_NOUNS.some((u) => normKey(t.text).startsWith(u));
 
-type Group = { from: number; to: number; value: number; currency: boolean; strong: boolean; ambiguous: boolean };
+type Group = {
+  from: number;
+  to: number;
+  value: number;
+  currency: boolean;
+  strong: boolean;
+  ambiguous: boolean;
+  suffix?: string;
+  ordinal?: boolean;
+};
 
 function readGroups(text: string, toks: Token[]): Group[] {
   const groups: Group[] = [];
   let i = 0;
   while (i < toks.length) {
     const first = toks[i];
-    if (!first.digit && !lexParts(first.text)) { i++; continue; }
+    if (!first.digit && !lexPartsWithMeta(first.text)) { i++; continue; }
     let total = 0, current = 0, frac = 0, decimals: number[] | null = null;
     let strong = false, ambiguous = false, currency = false, units = 0, j = i;
+    let lastSuffix: string | undefined;
+    let lastOrdinal = false;
     for (; j < toks.length; j++) {
       const t = toks[j];
       if (j > i && !/^\s*$/.test(text.slice(toks[j - 1].end, t.start))) break;
       if (t.digit) {
         const d = digitValue(t.text);
         current += d.value; currency ||= d.currency; strong = true; units++;
+        lastSuffix = undefined; lastOrdinal = false;
         continue;
       }
       // English "and" inside a number: "two thousand and five"
-      if (normKey(t.text) === "and" && j + 1 < toks.length && lexParts(toks[j + 1].text) && units > 0) continue;
-      const lexes = lexParts(t.text);
-      if (!lexes) break;
-      for (const lex of lexes) {
+      if (normKey(t.text) === "and" && j + 1 < toks.length && lexPartsWithMeta(toks[j + 1].text) && units > 0) continue;
+      const matches = lexPartsWithMeta(t.text);
+      if (!matches) break;
+      for (const match of matches) {
+        const { lex } = match;
+        lastSuffix = match.suffix;
+        lastOrdinal = !!match.ordinal;
         if (lex.kind === "frac") { frac = lex.delta; strong = true; }
         else if (lex.kind === "point") { decimals = []; strong = true; }
         else if (lex.kind === "unit") {
@@ -237,8 +280,25 @@ function readGroups(text: string, toks: Token[]): Group[] {
     if (decimals && decimals.length) value += Number("0." + decimals.join(""));
     // a lone word "point" or "half" with nothing else is not a number
     if (units === 0 && !strong) { i = j; continue; }
+    // Spoken currency word immediately after the number group (whitespace only).
+    if (j < toks.length && !toks[j].digit && /^\s*$/.test(text.slice(toks[j - 1].end, toks[j].start))) {
+      if (CURRENCY_WORDS.has(normKey(toks[j].text))) {
+        currency = true;
+        strong = true;
+        j++;
+      }
+    }
     if (units > 1 && !strong) ambiguous = false; // "twenty five" is clearly a number
-    groups.push({ from: i, to: j, value, currency, strong: strong || value >= 11, ambiguous: ambiguous && units === 1 });
+    groups.push({
+      from: i,
+      to: j,
+      value,
+      currency,
+      strong: strong || value >= 11,
+      ambiguous: ambiguous && units === 1,
+      ...(lastSuffix ? { suffix: lastSuffix } : {}),
+      ...(lastOrdinal ? { ordinal: true } : {}),
+    });
     i = j;
   }
   return groups;
@@ -270,7 +330,14 @@ export function lockNumbers(text: string): LockResult {
     if (!locked.has(g)) continue;
     const start = toks[g.from].start, end = toks[g.to - 1].end;
     const id = `N${++n}`;
-    numbers.push({ id, source: text.slice(start, end), value: g.value, currency: g.currency });
+    numbers.push({
+      id,
+      source: text.slice(start, end),
+      value: g.value,
+      currency: g.currency,
+      ...(g.suffix ? { suffix: g.suffix } : {}),
+      ...(g.ordinal ? { ordinal: true } : {}),
+    });
     masked += text.slice(cursor, start) + `⟦${id}⟧`;
     cursor = end;
   }

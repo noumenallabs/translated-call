@@ -60,3 +60,59 @@ test("placeholder check and restore", () => {
   assert.equal(restoreNumbers("⟦N1⟧కి కుదరదు, ⟦N2⟧ చివరి ధర.", numbers), "15,000కి కుదరదు, 17,000 చివరి ధర.");
   assert.equal(restoreNumbers("x ⟦N1⟧", lockNumbers("Rs 125000").numbers), "x ₹1,25,000");
 });
+
+test("spoken currency words set currency flag and avoid double currency", () => {
+  const hi1 = lockNumbers("इसकी कीमत अठारह हज़ार पाँच सौ रुपये है।");
+  assert.equal(hi1.masked, "इसकी कीमत ⟦N1⟧ है।");
+  assert.equal(hi1.numbers[0].value, 18500);
+  assert.equal(hi1.numbers[0].currency, true);
+  assert.equal(restoreNumbers("దీని ధర ⟦N1⟧.", hi1.numbers), "దీని ధర ₹18,500.");
+
+  const hi2 = lockNumbers("पांच सौ रुपए");
+  assert.equal(hi2.numbers[0].currency, true);
+  assert.equal(restoreNumbers("⟦N1⟧", hi2.numbers), "₹500");
+
+  const hi3 = lockNumbers("पांच सौ रूपये");
+  assert.equal(hi3.numbers[0].currency, true);
+  assert.equal(restoreNumbers("⟦N1⟧", hi3.numbers), "₹500");
+
+  const te = lockNumbers("పద్దెనిమిది వేల ఐదు వందల రూపాయలు");
+  assert.equal(te.masked, "⟦N1⟧");
+  assert.equal(te.numbers[0].value, 18500);
+  assert.equal(te.numbers[0].currency, true);
+  assert.equal(restoreNumbers("⟦N1⟧", te.numbers), "₹18,500");
+
+  const en = lockNumbers("five hundred rupees only");
+  assert.equal(en.masked, "⟦N1⟧ only");
+  assert.equal(en.numbers[0].value, 500);
+  assert.equal(en.numbers[0].currency, true);
+  assert.equal(restoreNumbers("⟦N1⟧", en.numbers), "₹500");
+
+  const devanagari = lockNumbers("५००० रुपये");
+  assert.equal(devanagari.numbers[0].currency, true);
+  assert.equal(restoreNumbers("⟦N1⟧", devanagari.numbers), "₹5,000");
+
+  // Lone currency word without a number is untouched
+  assert.deepEqual(lockNumbers("रुपये में बताइए").numbers, []);
+});
+
+test("Telugu fused suffix and ordinal metadata", () => {
+  const bargain = lockNumbers("పదిహేను వేలకి ఇస్తారా?");
+  assert.equal(bargain.numbers[0].value, 15000);
+  assert.equal(bargain.numbers[0].suffix, "కి");
+  assert.equal(bargain.numbers[0].ordinal, undefined);
+  assert.equal(restoreNumbers("⟦N1⟧ में देंगी?", bargain.numbers), "15,000 में देंगी?");
+
+  const date = lockNumbers("పెళ్లి వచ్చే నెల పదో తారీఖు");
+  assert.equal(date.numbers[0].value, 10);
+  assert.equal(date.numbers[0].ordinal, true);
+  assert.equal(date.numbers[0].suffix, "ో");
+
+  const plain = lockNumbers("ఇరవైఐదు వేలు");
+  assert.equal(plain.numbers[0].suffix, undefined);
+  assert.equal(plain.numbers[0].ordinal, undefined);
+
+  // Telugu gram unit still locks small number after deduplicating గ్రాము
+  assert.deepEqual(values("ఒక గ్రాము జరీ"), [1]);
+});
+

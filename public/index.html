@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>स्टाइलिस्ट कंसोल — लाइव हिंदी ↔ तेलुगु दुभाषिया</title>
+  <meta name="description" content="सिल्क साड़ी स्टोर के WhatsApp वीडियो कॉल के लिए स्टोर-साइड लाइव हिंदी ↔ तेलुगु दुभाषिया कंसोल।" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anek+Telugu:wght@400;500;600;700;800&family=Cormorant+Garamond:wght@600;700&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+
+  <!-- ================================================================ -->
+  <!-- SCREEN 1: PIN / STORE LINK GATE                                  -->
+  <!-- ================================================================ -->
+  <section id="screen-auth" class="screen auth-layout">
+    <header class="brand-bar">
+      <div class="brand-lockup">
+        <div class="brand-crest" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L20 9L12 22L4 9L12 2Z" />
+            <path d="M4 9H20" />
+            <path d="M12 2L9 9L12 22L15 9L12 2Z" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name" data-store-name>Padma Silks</div>
+          <div class="brand-sub">लाइव वीडियो-कॉल दुभाषिया · हिन्दी ↔ తెలుగు</div>
+        </div>
+      </div>
+      <div class="brand-meta">
+        <span class="pill pill-zari">डेस्कटॉप कंसोल</span>
+      </div>
+    </header>
+
+    <main class="auth-body">
+      <form id="auth-form" class="auth-panel" autocomplete="off">
+        <div class="auth-kicker">सुरक्षित स्टोर प्रवेश</div>
+        <h1 class="auth-title">कंसोल खोलने के लिए PIN डालें</h1>
+        <p class="auth-desc">
+          यह पेज WhatsApp वीडियो कॉल की आवाज़ को हिंदी और तेलुगु में तुरंत बदलता है। कोई रिकॉर्डिंग या ट्रांसक्रिप्ट सुरक्षित नहीं रखा जाता।
+        </p>
+
+        <div id="auth-token-wrap" class="auth-field">
+          <label class="field-label" for="auth-token">स्टोर लिंक टोकन</label>
+          <input
+            id="auth-token"
+            class="text-input mono"
+            type="text"
+            placeholder="जैसे: demo-padma-silks"
+            spellcheck="false"
+            required
+          />
+        </div>
+
+        <div class="auth-field">
+          <label class="field-label" for="auth-pin">6-अंकों का स्टोर PIN</label>
+          <input
+            id="auth-pin"
+            class="text-input pin-input"
+            type="password"
+            inputmode="numeric"
+            maxlength="6"
+            pattern="[0-9]{6}"
+            placeholder="••••••"
+            required
+          />
+        </div>
+
+        <button id="auth-submit" class="btn-primary" style="width:100%; padding:14px 20px; font-size:1.05rem;" type="submit">
+          कंसोल अनलॉक करें
+        </button>
+
+        <p id="auth-error" class="auth-error hidden" role="alert"></p>
+
+        <div class="auth-hint" id="auth-hint">
+          स्टोर लिंक <span class="mono">/s/&lt;token&gt;</span> से खोलने पर टोकन अपने-आप भर जाता है। केवल इस ब्राउज़र सेशन में लॉगिन रहता है।
+        </div>
+      </form>
+    </main>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- SCREEN 2: SETUP CHECK (SELF-TEST)                                -->
+  <!-- ================================================================ -->
+  <section id="screen-setup" class="screen hidden">
+    <header class="brand-bar">
+      <div class="brand-lockup">
+        <div class="brand-crest" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L20 9L12 22L4 9L12 2Z" />
+            <path d="M4 9H20" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name" data-store-name>Padma Silks</div>
+          <div class="brand-sub">चरण 1 / 2 · ऑडियो सेटअप जाँच</div>
+        </div>
+      </div>
+      <div class="brand-meta">
+        <span id="setup-mode-pill" class="pill pill-warn hidden">डेमो मोड</span>
+        <span id="setup-sink-pill" class="pill pill-neutral">Chrome आउटपुट राउटिंग जाँची जा रही है…</span>
+      </div>
+    </header>
+
+    <main class="page-container">
+      <div class="page-header">
+        <div>
+          <h1>कॉल से पहले ऑडियो जाँच</h1>
+          <p id="setup-intro">हर कॉल से पहले Cable A, Cable B, हेडसेट माइक और गेटवे कनेक्शन की पुष्टि करें। डिवाइस का नाम ब्राउज़र में सहेजा जाता है।</p>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="btn-grant-mic" class="btn-secondary" type="button">
+            माइक अनुमति दें
+          </button>
+          <button id="btn-run-selftest" class="btn-gold" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            सभी जाँच चलाएँ
+          </button>
+        </div>
+      </div>
+
+      <div class="setup-grid">
+        <!-- Device Pickers -->
+        <div class="card setup-card">
+          <h2 class="panel-title">
+            ऑडियो डिवाइस चुनें
+            <button id="btn-refresh-devices" class="btn-ghost btn-sm" type="button">सूची ताज़ा करें</button>
+          </h2>
+
+          <div class="device-row">
+            <label class="field-label" for="dev-shopper-in">1. ग्राहक की आवाज़ (Input · Cable A output)</label>
+            <select id="dev-shopper-in" class="select-input"></select>
+            <div class="device-note">WhatsApp के स्पीकर से आने वाली आवाज़ (सभी ब्राउज़र फ़िल्टर बंद)</div>
+          </div>
+
+          <div class="device-row">
+            <label class="field-label" for="dev-stylist-in">2. स्टाइलिस्ट माइक (Input · वायर्ड USB हेडसेट)</label>
+            <select id="dev-stylist-in" class="select-input"></select>
+            <div class="device-note">केवल Noise Suppression चालू · Echo Cancellation और Auto Gain बंद</div>
+          </div>
+
+          <div class="device-row">
+            <label class="field-label" for="dev-shopper-out">3. ग्राहक को आवाज़ (Output · Cable B input)</label>
+            <select id="dev-shopper-out" class="select-input"></select>
+            <div class="device-note">तेलुगु अनुवाद + चाइम सीधे WhatsApp के माइक में जाती है</div>
+          </div>
+
+          <div class="device-row">
+            <label class="field-label" for="dev-stylist-out">4. स्टाइलिस्ट हेडसेट (Output · स्पीकर)</label>
+            <select id="dev-stylist-out" class="select-input"></select>
+            <div class="device-note">हिंदी अनुवाद + "आपकी बारी" टिक + धीमी मूल आवाज़</div>
+          </div>
+
+          <div class="win-note" id="win-cable-note">
+            <strong>Windows सेटिंग (एक बार करें):</strong> Default Playback = <strong>Headset</strong> · Default &amp; Communications Recording = <strong>Cable B output</strong> (ताकि कभी कच्ची हिंदी ग्राहक तक न जाए) · Communications &gt; <strong>Do nothing</strong> · Bluetooth हेडसेट का उपयोग न करें।
+          </div>
+        </div>
+
+        <!-- 4-step Self-test Checklist -->
+        <div class="card setup-card">
+          <h2 class="panel-title">
+            4-चरणीय स्वतः जाँच (Self-test)
+            <span id="selftest-overall-pill" class="pill pill-neutral">जाँच बाकी</span>
+          </h2>
+
+          <div class="checklist">
+            <!-- Step 1: Cable A -->
+            <div id="check-cable-a" class="check-item">
+              <div class="check-head">
+                <div class="check-icon">1</div>
+                <div class="check-label">
+                  <div class="check-title">Cable A टोन लूपबैक</div>
+                  <div class="check-sub">Cable A इनपुट पर टोन भेजकर आउटपुट पर पुष्टि</div>
+                </div>
+                <div class="check-detail" id="detail-cable-a">—</div>
+              </div>
+              <div class="fix-hint hidden" id="fix-cable-a">
+                Windows <code>Volume mixer</code> खोलें → <code>WhatsApp &gt; Output device = Cable A input</code> सेट करें और इस पेज पर ग्राहक इनपुट = <code>Cable A output</code> चुनें।
+              </div>
+            </div>
+
+            <!-- Step 2: Cable B -->
+            <div id="check-cable-b" class="check-item">
+              <div class="check-head">
+                <div class="check-icon">2</div>
+                <div class="check-label">
+                  <div class="check-title">Cable B टोन लूपबैक</div>
+                  <div class="check-sub">Cable B इनपुट पर टोन भेजकर आउटपुट पर पुष्टि</div>
+                </div>
+                <div class="check-detail" id="detail-cable-b">—</div>
+              </div>
+              <div class="fix-hint hidden" id="fix-cable-b">
+                <code>Windows Sound</code> में Default &amp; Communications Recording = <code>Cable B output</code> रखें, और <code>WhatsApp &gt; Volume mixer &gt; Input device = Cable B output</code> सेट करें।
+              </div>
+            </div>
+
+            <!-- Step 3: Headset mic 2s -->
+            <div id="check-mic" class="check-item">
+              <div class="check-head">
+                <div class="check-icon">3</div>
+                <div class="check-label">
+                  <div class="check-title">हेडसेट माइक जाँच (2 सेकंड)</div>
+                  <div class="check-sub">जाँच के दौरान "नमस्ते" बोलें — लाइव लेवल मीटर देखें</div>
+                </div>
+                <div class="check-detail" id="detail-mic">—</div>
+              </div>
+              <div class="meter-track" aria-label="माइक लेवल मीटर">
+                <div id="setup-mic-meter" class="meter-fill"></div>
+              </div>
+              <div class="fix-hint hidden" id="fix-mic">
+                वायर्ड USB हेडसेट का बूम माइक जाँचें, म्यूट स्विच बंद करें, और <code>Windows Sound &gt; Default playback = Headset</code> रखें।
+              </div>
+            </div>
+
+            <!-- Step 4: Gateway & Sarvam ping -->
+            <div id="check-ping" class="check-item">
+              <div class="check-head">
+                <div class="check-icon">4</div>
+                <div class="check-label">
+                  <div class="check-title">गेटवे और Sarvam पिंग</div>
+                  <div class="check-sub">एक-शब्द TTS स्वास्थ्य जाँच और राउंड-ट्रिप समय (ms)</div>
+                </div>
+                <div class="check-detail" id="detail-ping">—</div>
+              </div>
+              <div class="fix-hint hidden" id="fix-ping">
+                गेटवे या Sarvam TTS तक पहुँच नहीं बनी। इंटरनेट कनेक्शन, API key और सर्वर स्थिति जाँचें, फिर दोबारा प्रयास करें।
+              </div>
+            </div>
+          </div>
+
+          <div class="setup-actions">
+            <button id="btn-start-anyway" class="btn-ghost" type="button">
+              फिर भी आगे बढ़ें (Start anyway)
+            </button>
+            <div class="setup-actions-right">
+              <button id="btn-to-precall" class="btn-primary" type="button" disabled>
+                आगे बढ़ें · कॉल सेटअप →
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- SCREEN 3: BEFORE CALL                                            -->
+  <!-- ================================================================ -->
+  <section id="screen-precall" class="screen hidden">
+    <header class="brand-bar">
+      <div class="brand-lockup">
+        <div class="brand-crest" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L20 9L12 22L4 9L12 2Z" />
+            <path d="M4 9H20" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name" data-store-name>Padma Silks</div>
+          <div class="brand-sub">चरण 2 / 2 · कॉल से पहले जानकारी</div>
+        </div>
+      </div>
+      <div class="brand-meta">
+        <button id="btn-back-setup" class="btn-ghost btn-sm" type="button">← ऑडियो जाँच पर जाएँ</button>
+      </div>
+    </header>
+
+    <main class="page-container">
+      <div class="page-header" style="max-width:920px; margin-left:auto; margin-right:auto;">
+        <div>
+          <h1>नई कॉल शुरू करने की तैयारी</h1>
+          <p>ग्राहक का पहला नाम लिखें, लिंग और भाषा जोड़ी की पुष्टि करें, फिर दुभाषिया शुरू करके WhatsApp से वीडियो कॉल करें।</p>
+        </div>
+      </div>
+
+      <div class="precall-grid">
+        <form id="precall-form" class="card precall-card" autocomplete="off">
+          <div class="auth-field">
+            <label class="field-label" for="shopper-name">ग्राहक का पहला नाम (केवल नमस्ते बोलने के लिए)</label>
+            <input
+              id="shopper-name"
+              class="text-input"
+              type="text"
+              maxlength="40"
+              placeholder="जैसे: लक्ष्मी / पद्मा"
+            />
+            <div class="device-note">गोपनीयता: यह नाम केवल इस कॉल की मेमोरी में रहता है और कहीं सेव नहीं होता।</div>
+          </div>
+
+          <div class="auth-field">
+            <span class="field-label">ग्राहक (Shopper)</span>
+            <div class="radio-group">
+              <label class="radio-pill">
+                <input type="radio" name="shopperGender" value="female" checked />
+                <span>महिला (आप/అండీ)</span>
+              </label>
+              <label class="radio-pill">
+                <input type="radio" name="shopperGender" value="male" />
+                <span>पुरुष (గారు)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <span class="field-label">स्टाइलिस्ट (Stylist)</span>
+            <div class="radio-group">
+              <label class="radio-pill">
+                <input type="radio" name="stylistGender" value="female" checked />
+                <span>महिला आवाज़</span>
+              </label>
+              <label class="radio-pill">
+                <input type="radio" name="stylistGender" value="male" />
+                <span>पुरुष आवाज़</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <span class="field-label">भाषा जोड़ी</span>
+            <div class="pair-box">
+              <span class="telugu" style="color:var(--maroon);">తెలుగు (ग्राहक)</span>
+              <span style="color:var(--zari);">↔</span>
+              <span style="color:var(--ink);">हिन्दी (स्टाइलिस्ट)</span>
+            </div>
+          </div>
+
+          <button id="btn-start-call" class="btn-primary" style="width:100%; padding:14px 24px; font-size:1.06rem;" type="submit">
+            दुभाषिया शुरू करें
+          </button>
+        </form>
+
+        <aside class="card greeting-preview-card">
+          <div class="panel-title" style="margin-bottom:8px;">
+            तेलुगु अभिवादन (Greet)
+          </div>
+          <p style="margin:0; font-size:0.86rem; color:var(--ink-muted);">
+            ग्राहक कॉल उठाएँ तो लाइव स्क्रीन पर <strong>नमस्ते (Greet)</strong> दबाएँ।
+          </p>
+          <div id="greeting-preview-text" class="greeting-preview-text telugu">
+            నమస్కారం గారు. నేను Padma Silks నుండి మాట్లాడుతున్నాను. మా స్టైలిస్ట్ హిందీలో మాట్లాడతారు, ఈ కంప్యూటర్ గొంతు మీకు తెలుగులో చెబుతుంది. మీ మాటలు అనువాదం కోసం మాత్రమే వాడతాం, ఎక్కడా దాచి ఉంచం. ఏదైనా మళ్ళీ వినాలంటే 'మళ్ళీ చెప్పండి' అనండి.
+          </div>
+          <div class="privacy-note">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9c7124" stroke-width="2" style="flex-shrink:0; margin-top:2px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>अभिवादन पूरा होने तक ग्राहक का ऑडियो बंद रहता है, ताकि जानकारी दिए बिना उनकी कोई बात अनुवाद के लिए न जाए।</span>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- SCREEN 4: LIVE CALL                                              -->
+  <!-- ================================================================ -->
+  <section id="screen-live" class="screen live-layout hidden">
+    <!-- Silent-input Alarm Banner (20 s after Greet, SPEC §6.4) -->
+    <div id="silent-alarm-banner" class="alarm-banner hidden" role="alert">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>कॉल की आवाज़ नहीं आ रही: WhatsApp का स्पीकर जाँचें (Output → Cable A input)</span>
+      </div>
+      <button id="btn-dismiss-alarm" class="btn-sm" style="background:#fff; color:#991b1b;" type="button">ठीक है</button>
+    </div>
+
+    <!-- Top Status Bar -->
+    <header class="live-topbar">
+      <div class="topbar-left">
+        <div id="state-lamp" class="state-lamp" data-state="ready" role="status" aria-live="polite">
+          <span class="lamp-dot"></span>
+          <span id="state-lamp-text">तैयार — नमस्ते दबाएँ</span>
+        </div>
+        <div class="shopper-tag">
+          <span id="live-shopper-name">ग्राहक</span>
+          <span id="live-mic-gate-pill" class="pill pill-warn hidden" style="margin-left:8px;">माइक रुका</span>
+        </div>
+      </div>
+
+      <div class="topbar-metrics">
+        <div id="stage-notice" class="stage-notice hidden" role="alert"></div>
+
+        <div class="metric-chip">
+          <span class="metric-chip-label">कुल समय</span>
+          <span id="live-timer" class="metric-chip-value">00:00</span>
+        </div>
+
+        <div class="metric-chip">
+          <span class="metric-chip-label">पिछली बारी विलंब</span>
+          <span id="live-last-delay" class="metric-chip-value">—</span>
+        </div>
+
+        <div class="metric-chip" style="min-width:118px;">
+          <span class="metric-chip-label">कनेक्शन</span>
+          <span class="metric-chip-value" style="display:flex; align-items:center; gap:6px; font-size:0.9rem;">
+            <span id="conn-dot" class="conn-dot"></span>
+            <span id="conn-label">जुड़ा हुआ</span>
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Stage -->
+    <main class="live-main">
+      <div class="live-stage">
+        <!-- HERO: Shopper's last line in Hindi (huge) + Telugu original below (small) -->
+        <article id="hero-card" class="hero-card">
+          <div class="stage-eyebrow">
+            <span>ग्राहक की बात (हिन्दी अनुवाद)</span>
+            <div class="hero-badges" id="hero-badges"></div>
+          </div>
+          <p id="hero-hindi" class="hero-hindi is-empty">कॉल उठते ही "नमस्ते" दबाएँ</p>
+          <p id="hero-telugu" class="hero-telugu telugu"></p>
+        </article>
+
+        <!-- OUTPUT: What she is hearing now in Telugu with digits highlighted -->
+        <article id="output-card" class="output-card">
+          <div class="stage-eyebrow">
+            <span>वो अभी सुन रही हैं (తెలుగు)</span>
+            <div class="hero-badges" id="output-badges"></div>
+          </div>
+          <p id="output-telugu" class="output-telugu is-empty">आपकी बात का तेलुगु अनुवाद यहाँ दिखेगा…</p>
+          <p id="output-source-hi" class="output-source-hi"></p>
+          <div id="output-numbers-strip" class="numbers-strip hidden"></div>
+        </article>
+
+        <!-- TRANSCRIPT: Last 20 turns -->
+        <section class="transcript-card" aria-label="पिछली 20 बारियाँ">
+          <div class="transcript-header">
+            <span>पिछली 20 बारियाँ (केवल मेमोरी में)</span>
+            <div class="mic-levels">
+              <span class="mini-meter">ग्राहक
+                <span class="mini-bar is-shopper"><span id="meter-shopper-live"></span></span>
+              </span>
+              <span class="mini-meter">आपका माइक
+                <span class="mini-bar"><span id="meter-stylist-live"></span></span>
+              </span>
+            </div>
+          </div>
+          <div id="transcript-list" class="transcript-list">
+            <div class="transcript-empty">बातचीत शुरू होने पर अनुवाद की सूची यहाँ दिखेगी।</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT SIDEBAR: Product Shelf -->
+      <aside class="shelf-panel" aria-label="साड़ी सूची">
+        <div class="shelf-header">
+          <span class="shelf-title">साड़ी सूची</span>
+          <span id="selected-count-pill" class="pill pill-zari">0 दिखाई गईं</span>
+        </div>
+        <div id="product-shelf" class="shelf-list"></div>
+        <div id="lower-third-preview" class="lower-third-preview hidden">
+          <div class="lt-label">वीडियो लोअर-थर्ड पूर्वावलोकन (15 सेकंड)</div>
+          <div id="lt-name" class="lt-name"></div>
+          <div id="lt-price" class="lt-price"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- DEMO MODE SIMULATOR STRIP (Shown ONLY when mockMode === true) -->
+    <div id="demo-strip" class="demo-strip hidden">
+      <span class="demo-badge">डेमो मोड</span>
+      <button class="demo-btn" type="button" data-demo-dir="stylist" data-demo-text="यह कांजीवरम साड़ी अट्ठारह हजार पांच सौ रुपये की है।">स्टाइलिस्ट: ₹18,500</button>
+      <button class="demo-btn" type="button" data-demo-dir="shopper" data-demo-text="దీని ధర ఎంత? ఇంకో రంగు ఉందా?">ग्राहक: कीमत?</button>
+      <button class="demo-btn" type="button" data-demo-dir="shopper" data-demo-text="మళ్ళీ చెప్పండి">ग्राहक: మళ్ళీ చెప్పండి</button>
+      <button class="demo-btn" type="button" data-demo-dir="stylist" data-demo-text="इसका रंग मैरून है और लंबाई साढ़े पांच मीटर है, ब्लाउज़ पीस के साथ।">स्टाइलिस्ट: 5.5m</button>
+      <div class="demo-custom">
+        <select id="demo-dir-select" aria-label="डेमो दिशा">
+          <option value="shopper">ग्राहक (तेलुगु)</option>
+          <option value="stylist">स्टाइलिस्ट (हिंदी)</option>
+        </select>
+        <input id="demo-text-input" type="text" placeholder="टेस्ट वाक्य लिखें…" />
+        <button id="btn-demo-send" class="btn-secondary btn-sm" type="button">भेजें</button>
+      </div>
+    </div>
+
+    <!-- Bottom Controls Dock -->
+    <footer class="live-controls">
+      <div class="controls-group">
+        <button id="btn-greet" class="ctrl-btn is-primary-action" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          नमस्ते (Greet)
+        </button>
+
+        <button id="btn-repeat" class="ctrl-btn" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          दोबारा सुनाएँ <span class="kbd">F2</span>
+        </button>
+
+        <button id="btn-stop-voice" class="ctrl-btn is-stop" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+          आवाज़ रोकें <span class="kbd">Esc</span>
+        </button>
+
+        <button id="btn-pause" class="ctrl-btn" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          <span id="btn-pause-label">रोकें</span> <span class="kbd">F4</span>
+        </button>
+      </div>
+
+      <div class="controls-group">
+        <button id="btn-hear-telugu" class="ctrl-btn" type="button" aria-pressed="false" title="तेलुगु आवाज़ अपने हेडसेट में भी सुनें">
+          वो जो सुन रही हैं, सुनें
+        </button>
+
+        <button id="btn-duck-original" class="ctrl-btn is-toggled" type="button" aria-pressed="true" title="हिंदी चलते समय ग्राहक की मूल आवाज़ 30% धीमी रखें">
+          धीमी मूल आवाज़ (30%)
+        </button>
+
+        <button id="btn-end-call" class="btn-danger" type="button">
+          कॉल समाप्त करें
+        </button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ================================================================ -->
+  <!-- SCREEN 5: AFTER CALL                                             -->
+  <!-- ================================================================ -->
+  <section id="screen-after" class="screen hidden">
+    <header class="brand-bar">
+      <div class="brand-lockup">
+        <div class="brand-crest" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L20 9L12 22L4 9L12 2Z" />
+            <path d="M4 9H20" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name" data-store-name>Padma Silks</div>
+          <div class="brand-sub">कॉल समाप्त · सारांश और प्रोडक्ट कार्ड</div>
+        </div>
+      </div>
+      <div class="brand-meta">
+        <span class="pill pill-ok">कोई टेक्स्ट या ऑडियो सेव नहीं हुआ</span>
+      </div>
+    </header>
+
+    <main class="page-container">
+      <div class="page-header">
+        <div>
+          <h1>कॉल सारांश और WhatsApp कार्ड</h1>
+          <p>दिखाई गई साड़ियों के 1080×1350 PNG कार्ड कॉपी या डाउनलोड करके ग्राहक की चैट में भेजें।</p>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="btn-save-metrics" class="btn-gold" type="button">मेट्रिक्स सहेजें</button>
+          <button id="btn-new-call" class="btn-primary" type="button">नई कॉल शुरू करें</button>
+        </div>
+      </div>
+
+      <!-- Call Metrics -->
+      <div class="summary-stats">
+        <div class="stat-tile">
+          <div class="stat-label">कुल अवधि</div>
+          <div id="sum-duration" class="stat-value">00:00</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">कुल बारियाँ</div>
+          <div id="sum-turns" class="stat-value">0</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">विलंब p50</div>
+          <div id="sum-p50" class="stat-value is-good">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">विलंब p95</div>
+          <div id="sum-p95" class="stat-value is-maroon">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">संख्या जाँच</div>
+          <div id="sum-num-flags" class="stat-value is-warn">0</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">विफल / लूप</div>
+          <div id="sum-errors" class="stat-value">0 / 0</div>
+        </div>
+      </div>
+
+      <!-- Ready Telugu Thank-you line -->
+      <section class="card thankyou-card">
+        <div>
+          <div class="field-label" style="margin-bottom:0;">तैयार तेलुगु धन्यवाद संदेश (WhatsApp चैट में पेस्ट करें)</div>
+          <p id="thankyou-text" class="thankyou-text telugu"></p>
+        </div>
+        <button id="btn-copy-thankyou" class="btn-secondary" type="button">
+          संदेश कॉपी करें
+        </button>
+      </section>
+
+      <!-- Generated 1080×1350 PNG Cards -->
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <h2 class="panel-title" style="margin:0;">
+          दिखाई गई साड़ियों के कार्ड (<span id="shown-cards-count">0</span>)
+        </h2>
+        <button id="btn-toggle-all-cards" class="btn-ghost btn-sm" type="button">सभी साड़ियाँ दिखाएँ</button>
+      </div>
+      <p style="margin:4px 0 0; font-size:0.86rem; color:var(--ink-muted);">
+        1080×1350 PNG · तेलुगु नाम, ₹ कीमत, रंग और लंबाई · कोई लिंक, QR कोड या फ़ोन नंबर नहीं।
+      </p>
+
+      <div id="cards-grid" class="cards-grid"></div>
+
+      <div class="after-footer">
+        <span id="metrics-status-text" style="font-size:0.9rem; color:var(--ink-muted);">
+          मेट्रिक्स केवल गुमनाम समय और फ़्लैग संख्या (call id, p50/p95, flags) सहेजते हैं।
+        </span>
+        <span class="pill pill-neutral mono" id="summary-call-id">—</span>
+      </div>
+    </main>
+  </section>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
