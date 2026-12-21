@@ -12,6 +12,7 @@ import {
   resolveDeviceId,
   saveDeviceSelection,
 } from '/audio.js';
+import { WhatsAppBridge } from '/bridge.js';
 import {
   copyCardImageToClipboard,
   downloadCardBlob,
@@ -108,7 +109,11 @@ const appState = {
 
 const $ = (id) => document.getElementById(id);
 
+const AUTO_DEVICE = '';
+const bridge = new WhatsAppBridge();
+
 const audio = new ConsoleAudioEngine({
+  bridge,
   onAudioChunk: (chunk) => {
     if (!appState.callActive || appState.paused) return;
     sendWs({
@@ -391,9 +396,16 @@ async function enterSetupScreen() {
   renderProductShelf();
 }
 
-function fillSelect(selectEl, devices, selectedId) {
+function fillSelect(selectEl, devices, selectedId, autoLabel = '') {
   selectEl.innerHTML = '';
-  if (devices.length === 0) {
+  if (autoLabel) {
+    const opt = document.createElement('option');
+    opt.value = AUTO_DEVICE;
+    opt.textContent = autoLabel;
+    if (selectedId === AUTO_DEVICE) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+  if (devices.length === 0 && !autoLabel) {
     const opt = document.createElement('option');
     opt.value = '';
     opt.textContent = 'कोई डिवाइस नहीं मिला — माइक अनुमति दें';
@@ -432,7 +444,35 @@ function persistSelectedDevices() {
   });
 }
 
+/* WhatsApp Web + bridge extension (no virtual cables) vs. WhatsApp for Windows + VB-CABLE. */
+function applyAudioMode() {
+  const useBridge = bridge.status().extensionReady;
+  audio.setMode(useBridge ? 'whatsapp-web' : 'cables');
+  for (const id of ['dev-shopper-in', 'dev-shopper-out']) {
+    $(id)?.closest('.device-row')?.classList.toggle('hidden', useBridge);
+  }
+  $('win-cable-note')?.classList.toggle('hidden', useBridge);
+  const setText = (sel, text) => {
+    const el = document.querySelector(sel);
+    if (el) el.textContent = text;
+  };
+  if (useBridge) {
+    setText('#setup-intro', 'हर कॉल से पहले एक्सटेंशन, WhatsApp Web टैब, हेडसेट माइक और गेटवे कनेक्शन की पुष्टि करें। कोई वर्चुअल केबल नहीं चाहिए।');
+    setText('label[for="dev-stylist-in"]', '1. स्टाइलिस्ट माइक (जो हेडसेट लगा है)');
+    setText('label[for="dev-stylist-out"]', '2. स्टाइलिस्ट हेडसेट (स्पीकर)');
+    setText('#check-cable-a .check-title', 'WhatsApp Web एक्सटेंशन');
+    setText('#check-cable-a .check-sub', 'Chrome में "Translated Call bridge" एक्सटेंशन चालू है');
+    setText('#fix-cable-a', 'Chrome में chrome://extensions खोलें → Developer mode चालू करें → "Load unpacked" से extension फ़ोल्डर चुनें, फिर यह पेज रीलोड करें।');
+    setText('#check-cable-b .check-title', 'WhatsApp Web टैब');
+    setText('#check-cable-b .check-sub', 'इसी Chrome में web.whatsapp.com खुला और लॉग-इन है');
+    setText('#fix-cable-b', 'इसी Chrome विंडो में web.whatsapp.com खोलें (एक्सटेंशन लोड होने के बाद), लॉग-इन करें, फिर जाँच दोबारा चलाएँ। कॉल WhatsApp Web से ही करें।');
+  }
+}
+
+bridge.onStatus(() => applyAudioMode());
+
 async function populateDevices() {
+  applyAudioMode();
   const list = await audio.listDevices();
   appState.devices = list;
   const saved = loadSavedDevices();
@@ -447,14 +487,21 @@ async function populateDevices() {
   }
 
   const shopperInId = resolveDeviceId(list.inputs, saved.shopperIn, [/cable[\s-]*a/i, /vb-audio.*a/i]);
-  const stylistInId = resolveDeviceId(list.inputs, saved.stylistIn, [/usb|headset|boom|mic/i]);
   const shopperOutId = resolveDeviceId(list.outputs, saved.shopperOut, [/cable[\s-]*b/i, /vb-audio.*b/i]);
-  const stylistOutId = resolveDeviceId(list.outputs, saved.stylistOut, [/headset|headphones|usb/i]);
+  // Stylist mic/headset: "Auto" (whatever is plugged in, else the system default) unless a device was picked.
+  const pickSaved = (devices, entry) => {
+    if (!entry || !entry.deviceId) return AUTO_DEVICE;
+    const byLabel = entry.label && devices.find((d) => d.label === entry.label);
+    if (byLabel) return byLabel.deviceId;
+    return devices.some((d) => d.deviceId === entry.deviceId) ? entry.deviceId : AUTO_DEVICE;
+  };
+  const stylistInId = pickSaved(list.inputs, saved.stylistIn);
+  const stylistOutId = pickSaved(list.outputs, saved.stylistOut);
 
   fillSelect($('dev-shopper-in'), list.inputs, shopperInId);
-  fillSelect($('dev-stylist-in'), list.inputs, stylistInId);
+  fillSelect($('dev-stylist-in'), list.inputs, stylistInId, 'अपने-आप — जो माइक लगा है, नहीं तो डिफ़ॉल्ट');
   fillSelect($('dev-shopper-out'), list.outputs, shopperOutId);
-  fillSelect($('dev-stylist-out'), list.outputs, stylistOutId);
+  fillSelect($('dev-stylist-out'), list.outputs, stylistOutId, 'अपने-आप — डिफ़ॉल्ट स्पीकर/हेडसेट');
 
   persistSelectedDevices();
 }
@@ -504,56 +551,69 @@ async function runFullSelfTest() {
   let micOk = false;
   let pingOk = false;
 
-  // Step 1: Cable A loopback (Cable A input -> Cable A output / shopperIn)
-  setCheckStep('cable-a', 'running', 'टोन जाँच…', false);
-  const shopperInId = $('dev-shopper-in').value;
-  const shopperInLabel = appState.devices.inputs.find((d) => d.deviceId === shopperInId)?.label || '';
-  const cableAOutCandidate = appState.devices.outputs.find((d) =>
-    /cable[\s-]*a/i.test(d.label || '') || (shopperInLabel && /cable/i.test(shopperInLabel) && d.label === shopperInLabel.replace(/output/i, 'Input')),
-  );
-  if (!shopperInId || !cableAOutCandidate) {
-    cableAOk = false;
-    setCheckStep('cable-a', 'fail', 'Cable A जोड़ी नहीं मिली', true);
-  } else {
-    const resA = await audio.runLoopbackTest({
-      inputDeviceId: shopperInId,
-      outputDeviceId: cableAOutCandidate.deviceId,
-      freq: 997,
-      durationMs: 550,
-    });
-    cableAOk = resA.ok;
-    setCheckStep(
-      'cable-a',
-      cableAOk ? 'pass' : 'fail',
-      cableAOk ? `${resA.riseDb ?? 0} dB` : (resA.reason === 'device_missing' ? 'डिवाइस नहीं' : 'टोन नहीं मिली'),
-      !cableAOk,
-    );
-  }
+  if (audio.usesBridge) {
+    // WhatsApp Web mode: no cables. Step 1 = extension present, step 2 = WhatsApp Web tab hooked.
+    setCheckStep('cable-a', 'running', 'एक्सटेंशन…', false);
+    cableAOk = await bridge.waitForExtension(2500);
+    setCheckStep('cable-a', cableAOk ? 'pass' : 'fail', cableAOk ? 'जुड़ा है' : 'नहीं मिला', !cableAOk);
 
-  // Step 2: Cable B loopback (Cable B input / shopperOut -> Cable B output)
-  setCheckStep('cable-b', 'running', 'टोन जाँच…', false);
-  const shopperOutId = $('dev-shopper-out').value;
-  const shopperOutLabel = appState.devices.outputs.find((d) => d.deviceId === shopperOutId)?.label || '';
-  const cableBInCandidate = appState.devices.inputs.find((d) =>
-    /cable[\s-]*b/i.test(d.label || '') || (shopperOutLabel && /cable/i.test(shopperOutLabel) && d.label === shopperOutLabel.replace(/input/i, 'Output')),
-  );
-  if (!shopperOutId || !cableBInCandidate) {
-    cableBOk = false;
-    setCheckStep('cable-b', 'fail', 'Cable B जोड़ी नहीं मिली', true);
+    setCheckStep('cable-b', 'running', 'WhatsApp Web…', false);
+    bridge.send({ type: 'status?' });
+    await new Promise((r) => setTimeout(r, 600));
+    cableBOk = bridge.status().waConnected;
+    setCheckStep('cable-b', cableBOk ? 'pass' : 'fail', cableBOk ? 'टैब खुला है' : 'टैब नहीं मिला', !cableBOk);
   } else {
-    const resB = await audio.runLoopbackTest({
-      inputDeviceId: cableBInCandidate.deviceId,
-      outputDeviceId: shopperOutId,
-      freq: 1480,
-      durationMs: 550,
-    });
-    cableBOk = resB.ok;
-    setCheckStep(
-      'cable-b',
-      cableBOk ? 'pass' : 'fail',
-      cableBOk ? `${resB.riseDb ?? 0} dB` : (resB.reason === 'device_missing' ? 'डिवाइस नहीं' : 'टोन नहीं मिली'),
-      !cableBOk,
+    // Step 1: Cable A loopback (Cable A input -> Cable A output / shopperIn)
+    setCheckStep('cable-a', 'running', 'टोन जाँच…', false);
+    const shopperInId = $('dev-shopper-in').value;
+    const shopperInLabel = appState.devices.inputs.find((d) => d.deviceId === shopperInId)?.label || '';
+    const cableAOutCandidate = appState.devices.outputs.find((d) =>
+      /cable[\s-]*a/i.test(d.label || '') || (shopperInLabel && /cable/i.test(shopperInLabel) && d.label === shopperInLabel.replace(/output/i, 'Input')),
     );
+    if (!shopperInId || !cableAOutCandidate) {
+      cableAOk = false;
+      setCheckStep('cable-a', 'fail', 'Cable A जोड़ी नहीं मिली', true);
+    } else {
+      const resA = await audio.runLoopbackTest({
+        inputDeviceId: shopperInId,
+        outputDeviceId: cableAOutCandidate.deviceId,
+        freq: 997,
+        durationMs: 550,
+      });
+      cableAOk = resA.ok;
+      setCheckStep(
+        'cable-a',
+        cableAOk ? 'pass' : 'fail',
+        cableAOk ? `${resA.riseDb ?? 0} dB` : (resA.reason === 'device_missing' ? 'डिवाइस नहीं' : 'टोन नहीं मिली'),
+        !cableAOk,
+      );
+    }
+
+    // Step 2: Cable B loopback (Cable B input / shopperOut -> Cable B output)
+    setCheckStep('cable-b', 'running', 'टोन जाँच…', false);
+    const shopperOutId = $('dev-shopper-out').value;
+    const shopperOutLabel = appState.devices.outputs.find((d) => d.deviceId === shopperOutId)?.label || '';
+    const cableBInCandidate = appState.devices.inputs.find((d) =>
+      /cable[\s-]*b/i.test(d.label || '') || (shopperOutLabel && /cable/i.test(shopperOutLabel) && d.label === shopperOutLabel.replace(/input/i, 'Output')),
+    );
+    if (!shopperOutId || !cableBInCandidate) {
+      cableBOk = false;
+      setCheckStep('cable-b', 'fail', 'Cable B जोड़ी नहीं मिली', true);
+    } else {
+      const resB = await audio.runLoopbackTest({
+        inputDeviceId: cableBInCandidate.deviceId,
+        outputDeviceId: shopperOutId,
+        freq: 1480,
+        durationMs: 550,
+      });
+      cableBOk = resB.ok;
+      setCheckStep(
+        'cable-b',
+        cableBOk ? 'pass' : 'fail',
+        cableBOk ? `${resB.riseDb ?? 0} dB` : (resB.reason === 'device_missing' ? 'डिवाइस नहीं' : 'टोन नहीं मिली'),
+        !cableBOk,
+      );
+    }
   }
 
   // Step 3: 2-second Headset mic level meter

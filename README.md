@@ -51,6 +51,10 @@ This runs the gateway with `MOCK_MODE=1` on `http://localhost:8080` (override wi
 - The console displays a compact demo simulator strip to inject Telugu shopper or Hindi stylist utterances over `/ws`.
 - Metrics are written to `./metrics` as non-PII JSONL.
 
+## Audio setup without virtual cables (WhatsApp Web)
+
+Run the call in WhatsApp Web in Chrome and load the bridge extension in `extension/`. WhatsApp's mic then carries only the Telugu voice, and the shopper's voice goes straight to the interpreter. No VB-CABLE, drivers or licences are needed, and the stylist's mic and headset are whatever is plugged in, with the system default as the fallback. Setup and first-call checks: [`extension/README.md`](extension/README.md). The VB-CABLE setup still works when the extension isn't loaded.
+
 ## Run in production
 
 ```bash

@@ -109,7 +109,7 @@
       <div class="page-header">
         <div>
           <h1>कॉल से पहले ऑडियो जाँच</h1>
-          <p>हर कॉल से पहले Cable A, Cable B, हेडसेट माइक और गेटवे कनेक्शन की पुष्टि करें। डिवाइस का नाम ब्राउज़र में सहेजा जाता है।</p>
+          <p id="setup-intro">हर कॉल से पहले Cable A, Cable B, हेडसेट माइक और गेटवे कनेक्शन की पुष्टि करें। डिवाइस का नाम ब्राउज़र में सहेजा जाता है।</p>
         </div>
         <div style="display:flex; gap:10px;">
           <button id="btn-grant-mic" class="btn-secondary" type="button">
@@ -154,7 +154,7 @@
             <div class="device-note">हिंदी अनुवाद + "आपकी बारी" टिक + धीमी मूल आवाज़</div>
           </div>
 
-          <div class="win-note">
+          <div class="win-note" id="win-cable-note">
             <strong>Windows सेटिंग (एक बार करें):</strong> Default Playback = <strong>Headset</strong> · Default &amp; Communications Recording = <strong>Cable B output</strong> (ताकि कभी कच्ची हिंदी ग्राहक तक न जाए) · Communications &gt; <strong>Do nothing</strong> · Bluetooth हेडसेट का उपयोग न करें।
           </div>
         </div>

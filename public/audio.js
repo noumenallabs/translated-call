@@ -97,8 +97,18 @@ async function applySinkId(ctx, deviceId) {
 }
 
 export class ConsoleAudioEngine {
-  constructor({ onAudioChunk, onLevels, onSilentAlarm, onMicGateChange } = {}) {
+  constructor({ onAudioChunk, onLevels, onSilentAlarm, onMicGateChange, bridge = null } = {}) {
     this.onAudioChunk = onAudioChunk || (() => {});
+    // 'whatsapp-web': call runs in WhatsApp Web with the bridge extension (no virtual cables).
+    // 'cables': WhatsApp for Windows with VB-CABLE A/B (SPEC §6.1).
+    this.bridge = bridge;
+    this.mode = 'cables';
+    this._bridgeShopperEndMs = 0;
+    this._bridgeTimers = new Set();
+    this._lastDuckVolume = null;
+    this._autoStylistId = '';
+    this._knownInputIds = null;
+    this._deviceChangeHandler = null;
     this.onLevels = onLevels || (() => {});
     this.onSilentAlarm = onSilentAlarm || (() => {});
     this.onMicGateChange = onMicGateChange || (() => {});
@@ -173,6 +183,14 @@ export class ConsoleAudioEngine {
     }
   }
 
+  setMode(mode) {
+    this.mode = mode === 'whatsapp-web' ? 'whatsapp-web' : 'cables';
+  }
+
+  get usesBridge() {
+    return this.mode === 'whatsapp-web' && Boolean(this.bridge);
+  }
+
   setHearWhatSheHears(enabled) {
     this.hearWhatSheHears = Boolean(enabled);
   }
@@ -199,6 +217,16 @@ export class ConsoleAudioEngine {
   }
 
   _updateShopperMonitorGain() {
+    if (this.usesBridge) {
+      // WhatsApp Web itself plays the shopper into the headset; duck it under the Hindi (§6.3).
+      let volume = 1;
+      if (this.running && this.hindiPlayingCount > 0) volume = this.duckOriginal ? 0.3 : 0.0;
+      if (volume !== this._lastDuckVolume) {
+        this._lastDuckVolume = volume;
+        this.bridge.duck(volume);
+      }
+      return;
+    }
     if (!this._shopperMonitorGain || !this._stylistOutCtx) return;
     const now = this._stylistOutCtx.currentTime;
     let target = 0;
@@ -252,62 +280,103 @@ export class ConsoleAudioEngine {
     this._captureCtx = new AudioContext({ latencyHint: 'interactive' });
     await this._captureCtx.audioWorklet.addModule('/worklet.js');
 
-    // Cable A (shopper): ALL browser processing OFF (§7.1)
-    const shopperConstraints = {
-      audio: {
-        ...(this.devices.shopperIn ? { deviceId: { exact: this.devices.shopperIn } } : {}),
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-      },
-    };
+    if (this.usesBridge) {
+      // Shopper's voice arrives from the WhatsApp Web call through the extension (already 16 kHz PCM16).
+      this.bridge.onShopperPcm = (msg) => {
+        this._handleShopperPcm({ rms: Number(msg.rms) || 0, sampleRate: msg.sampleRate, pcmBase64: msg.pcmBase64 });
+      };
+    } else {
+      // Cable A (shopper): ALL browser processing OFF (§7.1)
+      const shopperConstraints = {
+        audio: {
+          ...(this.devices.shopperIn ? { deviceId: { exact: this.devices.shopperIn } } : {}),
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      };
+      this._shopperStream = await navigator.mediaDevices.getUserMedia(shopperConstraints);
+      const shopperSrc = this._captureCtx.createMediaStreamSource(this._shopperStream);
+      this._shopperWorklet = new AudioWorkletNode(this._captureCtx, 'pcm16-resampler');
+      shopperSrc.connect(this._shopperWorklet);
+      this._shopperWorklet.port.onmessage = (event) => {
+        const msg = event.data;
+        if (!msg || msg.type !== 'pcm') return;
+        this._handleShopperPcm({ rms: msg.rms, sampleRate: msg.sampleRate, pcmBase64: pcm16ToBase64(msg.pcm) });
+      };
 
+      // Optional live shopper monitor into stylist headset (ducked to 30% under Hindi)
+      const monitorSrc = this._stylistOutCtx.createMediaStreamSource(this._shopperStream);
+      this._shopperMonitorGain = this._stylistOutCtx.createGain();
+      this._shopperMonitorGain.gain.value = 0.85;
+      monitorSrc.connect(this._shopperMonitorGain);
+      this._shopperMonitorGain.connect(this._stylistOutCtx.destination);
+    }
+
+    await this._openStylistCapture();
+    this._watchDeviceChanges();
+
+    this.running = true;
+    this.lastShopperSoundMs = Date.now();
+    this._lastDuckVolume = null;
+    this._updateShopperMonitorGain();
+
+    // 20 s silent-input alarm after Greet (§6.4)
+    this._silentCheckTimer = setInterval(() => {
+      if (!this.running || !this.greetingDone) return;
+      const elapsedSilent = Date.now() - this.lastShopperSoundMs;
+      if (elapsedSilent >= SILENT_ALARM_MS) {
+        this._setSilentAlarm(true);
+      }
+    }, 1000);
+  }
+
+  _handleShopperPcm({ rms, sampleRate, pcmBase64 }) {
+    this._shopperLevel = Math.min(1, rms * 5);
+    if (rms > SILENT_RMS_THRESHOLD) {
+      this.lastShopperSoundMs = Date.now();
+      if (this.silentAlarmActive) this._setSilentAlarm(false);
+    }
+    this._maybeEmitLevels();
+    if (!this.running) return;
+    this.onAudioChunk({
+      direction: 'shopper',
+      seq: this._seq.shopper++,
+      sampleRate,
+      pcmBase64,
+    });
+  }
+
+  /** The stylist mic to use: the chosen device, else the last one plugged in, else the system default. */
+  _stylistDeviceId() {
+    return this.devices.stylistIn || this._autoStylistId || '';
+  }
+
+  async _openStylistCapture() {
+    try { this._stylistWorklet?.disconnect(); } catch { /* ignore */ }
+    this._stylistStream?.getTracks().forEach((t) => t.stop());
+
+    const deviceId = this._stylistDeviceId();
     // Headset mic (stylist): noiseSuppression ON, echoCancellation OFF, autoGainControl OFF (§7.1)
-    const stylistConstraints = {
+    const constraints = (id) => ({
       audio: {
-        ...(this.devices.stylistIn ? { deviceId: { exact: this.devices.stylistIn } } : {}),
+        ...(id ? { deviceId: { exact: id } } : {}),
         echoCancellation: false,
         noiseSuppression: true,
         autoGainControl: false,
       },
-    };
-
-    this._shopperStream = await navigator.mediaDevices.getUserMedia(shopperConstraints);
-    this._stylistStream = await navigator.mediaDevices.getUserMedia(stylistConstraints);
-
-    const shopperSrc = this._captureCtx.createMediaStreamSource(this._shopperStream);
-    this._shopperWorklet = new AudioWorkletNode(this._captureCtx, 'pcm16-resampler');
-    shopperSrc.connect(this._shopperWorklet);
+    });
+    try {
+      this._stylistStream = await navigator.mediaDevices.getUserMedia(constraints(deviceId));
+    } catch (err) {
+      if (!deviceId) throw err;
+      // Chosen or plugged-in device went away: fall back to the system default mic.
+      this._stylistStream = await navigator.mediaDevices.getUserMedia(constraints(''));
+    }
 
     const stylistSrc = this._captureCtx.createMediaStreamSource(this._stylistStream);
     this._stylistWorklet = new AudioWorkletNode(this._captureCtx, 'pcm16-resampler');
     stylistSrc.connect(this._stylistWorklet);
-
-    // Optional live shopper monitor into stylist headset (ducked to 30% under Hindi)
-    const monitorSrc = this._stylistOutCtx.createMediaStreamSource(this._shopperStream);
-    this._shopperMonitorGain = this._stylistOutCtx.createGain();
-    this._shopperMonitorGain.gain.value = 0.85;
-    monitorSrc.connect(this._shopperMonitorGain);
-    this._shopperMonitorGain.connect(this._stylistOutCtx.destination);
-
-    this._shopperWorklet.port.onmessage = (event) => {
-      const msg = event.data;
-      if (!msg || msg.type !== 'pcm') return;
-      this._shopperLevel = Math.min(1, msg.rms * 5);
-      if (msg.rms > SILENT_RMS_THRESHOLD) {
-        this.lastShopperSoundMs = Date.now();
-        if (this.silentAlarmActive) this._setSilentAlarm(false);
-      }
-      this._maybeEmitLevels();
-      if (!this.running) return;
-      this.onAudioChunk({
-        direction: 'shopper',
-        seq: this._seq.shopper++,
-        sampleRate: msg.sampleRate,
-        pcmBase64: pcm16ToBase64(msg.pcm),
-      });
-    };
-
     this._stylistWorklet.port.onmessage = (event) => {
       const msg = event.data;
       if (!msg || msg.type !== 'pcm') return;
@@ -322,19 +391,37 @@ export class ConsoleAudioEngine {
         pcmBase64: pcm16ToBase64(msg.pcm),
       });
     };
+  }
 
-    this.running = true;
-    this.lastShopperSoundMs = Date.now();
-    this._updateShopperMonitorGain();
-
-    // 20 s silent-input alarm after Greet (§6.4)
-    this._silentCheckTimer = setInterval(() => {
-      if (!this.running || !this.greetingDone) return;
-      const elapsedSilent = Date.now() - this.lastShopperSoundMs;
-      if (elapsedSilent >= SILENT_ALARM_MS) {
-        this._setSilentAlarm(true);
+  /** Follow headsets being plugged in or out during a call when no fixed mic is chosen. */
+  _watchDeviceChanges() {
+    const md = navigator.mediaDevices;
+    if (!md || typeof md.addEventListener !== 'function' || this._deviceChangeHandler) return;
+    const snapshot = async () => {
+      const all = await md.enumerateDevices().catch(() => []);
+      return all.filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+    };
+    void snapshot().then((inputs) => {
+      this._knownInputIds = new Set(inputs.map((d) => d.deviceId));
+    });
+    this._deviceChangeHandler = async () => {
+      const inputs = await snapshot();
+      const ids = new Set(inputs.map((d) => d.deviceId));
+      const added = inputs.filter((d) => this._knownInputIds && !this._knownInputIds.has(d.deviceId));
+      this._knownInputIds = ids;
+      const before = this._stylistDeviceId();
+      if (added.length > 0) {
+        this._autoStylistId = added[added.length - 1].deviceId;
+      } else if (this._autoStylistId && !ids.has(this._autoStylistId)) {
+        this._autoStylistId = '';
       }
-    }, 1000);
+      const fixedGone = this.devices.stylistIn && !ids.has(this.devices.stylistIn);
+      if (fixedGone) this.devices.stylistIn = '';
+      if (this.running && (this._stylistDeviceId() !== before || fixedGone)) {
+        await this._openStylistCapture().catch(() => {});
+      }
+    };
+    md.addEventListener('devicechange', this._deviceChangeHandler);
   }
 
   _maybeEmitLevels() {
@@ -349,6 +436,11 @@ export class ConsoleAudioEngine {
 
   async stopCallAudio() {
     this.running = false;
+    if (this._deviceChangeHandler) {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', this._deviceChangeHandler);
+      this._deviceChangeHandler = null;
+    }
+    if (this.bridge) this.bridge.onShopperPcm = null;
     this.greetingDone = false;
     this._setSilentAlarm(false);
 
@@ -388,7 +480,11 @@ export class ConsoleAudioEngine {
   async playChime() {
     try {
       await this._ensureOutputContexts();
-      this._playTwoNoteChimeOnContext(this._shopperOutCtx);
+      if (this.usesBridge) {
+        this.bridge.chime();
+      } else {
+        this._playTwoNoteChimeOnContext(this._shopperOutCtx);
+      }
       if (this.hearWhatSheHears) {
         this._playTwoNoteChimeOnContext(this._stylistOutCtx, 0.25);
       }
@@ -465,7 +561,21 @@ export class ConsoleAudioEngine {
     if (int16.length === 0) return;
     const floats = int16ToFloat32(int16);
 
-    if (target === 'shopper') {
+    if (target === 'shopper' && this.usesBridge) {
+      // Telugu goes into WhatsApp Web's (swapped) mic via the extension.
+      this.bridge.playTelugu(pcmBase64, sampleRate);
+      const durMs = (int16.length / sampleRate) * 1000;
+      const now = performance.now();
+      const startMs = Math.max(now + 20, this._bridgeShopperEndMs);
+      this._bridgeShopperEndMs = startMs + durMs;
+      this.teluguPlayingCount += 1;
+      const timer = setTimeout(() => {
+        this._bridgeTimers.delete(timer);
+        this.teluguPlayingCount = Math.max(0, this.teluguPlayingCount - 1);
+      }, this._bridgeShopperEndMs - now);
+      this._bridgeTimers.add(timer);
+      if (this.hearWhatSheHears) this._mirrorToStylist(floats, sampleRate);
+    } else if (target === 'shopper') {
       const ctx = this._shopperOutCtx;
       const buf = ctx.createBuffer(1, floats.length, sampleRate);
       buf.copyToChannel(floats, 0);
@@ -519,12 +629,37 @@ export class ConsoleAudioEngine {
     }
   }
 
+  _mirrorToStylist(floats, sampleRate) {
+    const mCtx = this._stylistOutCtx;
+    if (!mCtx) return;
+    const mBuf = mCtx.createBuffer(1, floats.length, sampleRate);
+    mBuf.copyToChannel(floats, 0);
+    const mSrc = mCtx.createBufferSource();
+    const mGain = mCtx.createGain();
+    mGain.gain.value = 0.72;
+    mSrc.buffer = mBuf;
+    mSrc.connect(mGain);
+    mGain.connect(mCtx.destination);
+    mSrc.start(Math.max(mCtx.currentTime + 0.02, this._stylistNextTime));
+    this._activeMirrorSources.add(mSrc);
+    mSrc.onended = () => this._activeMirrorSources.delete(mSrc);
+  }
+
   getRemainingShopperMs() {
+    if (this.usesBridge) {
+      return Math.max(0, Math.round(this._bridgeShopperEndMs - performance.now()));
+    }
     if (!this._shopperOutCtx) return 0;
     return Math.max(0, Math.round((this._shopperNextTime - this._shopperOutCtx.currentTime) * 1000));
   }
 
   stopShopperVoice() {
+    if (this.bridge) {
+      this.bridge.stopVoice();
+      for (const t of this._bridgeTimers) clearTimeout(t);
+      this._bridgeTimers.clear();
+      this._bridgeShopperEndMs = 0;
+    }
     for (const src of this._activeShopperSources) {
       try { src.stop(); } catch { /* already ended */ }
     }
