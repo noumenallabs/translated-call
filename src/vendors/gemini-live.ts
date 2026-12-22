@@ -14,7 +14,8 @@ export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-4-live-translate";
 const SUPPORTED: ReadonlySet<Lang> = new Set(["en", "te", "hi", "ta", "kn", "ml", "mr", "bn", "gu", "pa"]);
 
 export type LiveEvent =
-  | { type: "audio"; pcm16: Buffer; sampleRate: number }
+  /** The transcripts are the line so far, so the caller can spot an amount before playing it. */
+  | { type: "audio"; pcm16: Buffer; sampleRate: number; sourceText: string; translatedText: string }
   | { type: "turn_end"; sourceText: string; translatedText: string }
   /** The stream is unusable; the caller should translate this direction another way. */
   | { type: "failed"; error: string };
@@ -194,7 +195,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           if (isSilent(pcm16) && !gapTimer) continue;
           if (!isSilent(pcm16)) extendTurn();
           const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1]) || 24000;
-          onEvent({ type: "audio", pcm16, sampleRate: rate });
+          onEvent({ type: "audio", pcm16, sampleRate: rate, sourceText, translatedText });
         }
         if (content.turnComplete) endTurn();
       }

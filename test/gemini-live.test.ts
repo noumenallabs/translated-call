@@ -126,6 +126,7 @@ describe("CallSession with a live engine", () => {
     await sleep(30);
     assert.equal(g.sockets[0]!.received.length, 1, "no customer audio before the greeting");
 
+    await session.handleMessage({ type: "call.greet" });
     await session.handleMessage({ type: "call.greeting_done" });
     await until(() => g.sockets.length === 2);
     const target = (i: number) => g.sockets[i]!.received[0]?.setup.generationConfig.translationConfig.targetLanguageCode;
@@ -140,10 +141,26 @@ describe("CallSession with a live engine", () => {
     g.say(ws, g.audio(loud));
     await until(() => events.some((e) => e.type === "turn.final"));
 
-    const voice = events.filter((e) => e.type === "tts.audio");
-    assert.deepEqual(voice.map((e) => [e.direction, e.isFinal]), [["shopper", false], ["shopper", true]]);
-    assert.equal(voice[0]!.turnId, voice[1]!.turnId);
-    assert.ok(events.some((e) => e.type === "tick" && e.kind === "check_number"));
+    const voice = events.filter((e) => e.type === "tts.audio").filter((e) => !e.isGreeting);
+    // The price came out wrong, so only the closing silence reaches the customer.
+    assert.deepEqual(voice.map((e) => [e.direction, e.isFinal]), [["shopper", true]]);
+    assert.ok(events.some((e) => e.type === "tick" && e.kind === "alert"));
+
+    // A right price is played once it has been checked.
+    events.length = 0;
+    g.say(ws, { inputTranscription: { text: "The price is 1500" } });
+    g.say(ws, { outputTranscription: { text: "कीमत 1500 है" } });
+    g.say(ws, g.audio(loud));
+    await until(() => events.some((e) => e.type === "turn.final"));
+    const right = events.filter((e) => e.type === "tts.audio");
+    assert.deepEqual(right.map((e) => e.isFinal), [false, true]);
+    assert.equal(right[0]!.turnId, right[1]!.turnId);
+
+    // Pausing closes both Gemini sessions; resuming opens new ones.
+    await session.handleMessage({ type: "call.pause", paused: true });
+    await until(() => g.sockets.every((x) => x.ws.readyState === x.ws.CLOSED));
+    await session.handleMessage({ type: "call.pause", paused: false });
+    await until(() => g.sockets.length === 4);
     await session.dispose();
     g.close();
   });

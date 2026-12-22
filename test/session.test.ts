@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { loadStoreConfig } from "../src/config.ts";
 import { CallSession, type ServerEvent } from "../src/session.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
@@ -171,6 +171,7 @@ describe("CallSession", () => {
 
     const { session, events } = makeSession({ translator: countingTranslator });
     await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greet" });
     await session.handleMessage({ type: "call.greeting_done" });
 
     // First stylist line so there is Telugu audio to replay
@@ -219,7 +220,7 @@ describe("CallSession", () => {
           sourceText: req.text,
           translatedText:
             req.direction === "stylist"
-              ? "ఈ పట్టు చీర పద్దెనిమిది వేల రూపాయలు"
+              ? "ఈ పట్టు చీర చాలా బాగుంది, ధర పద్దెనిమిది వేల రూపాయలు"
               : "इस रेशम साड़ी की कीमत अठारह हज़ार है",
           displayText:
             req.direction === "stylist"
@@ -235,6 +236,7 @@ describe("CallSession", () => {
 
     const { session, events } = makeSession({ translator: fixedTranslator });
     await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greet" });
     await session.handleMessage({ type: "call.greeting_done" });
 
     // Stylist speaks -> Telugu played to shopper
@@ -247,7 +249,7 @@ describe("CallSession", () => {
     await session.handleMessage({
       type: "demo.inject",
       direction: "shopper",
-      text: "ఈ పట్టు చీర పద్దెనిమిది వేల రూపాయలు",
+      text: "ఈ పట్టు చీర చాలా బాగుంది, ధర పద్దెనిమిది వేల రూపాయలు",
     });
 
     assert.equal(
@@ -299,7 +301,9 @@ describe("CallSession", () => {
       turnTakingCapMs: 80,
     });
     await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greet" });
     await session.handleMessage({ type: "call.greeting_done" });
+    spokenTexts.length = 0;
 
     // Shopper starts speaking (partial keeps shopperSpeaking = true)
     await session.handleMessage({
@@ -504,6 +508,7 @@ describe("CallSession", () => {
 
     const { session, events } = makeSession({ translator: slowTranslator });
     await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greet" });
     await session.handleMessage({ type: "call.greeting_done" });
 
     const p1 = session.handleMessage({
@@ -698,5 +703,171 @@ describe("CallSession", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  const quiet: TtsProvider = {
+    async *synthesize() {
+      yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: true };
+    },
+  };
+  const say = (session: CallSession, direction: "shopper" | "stylist", text: string) =>
+    session.handleMessage({ type: "demo.inject", direction, text });
+  const codes = (events: ServerEvent[]) => events.flatMap((e) => (e.type === "notice" ? [e.code] : []));
+  const alerts = (events: ServerEvent[]) => events.filter((e) => e.type === "tick" && e.kind === "alert").length;
+
+  it("speaks nothing and alerts the owner when every translation has a wrong price", async () => {
+    const translator = createTranslator({
+      primary: { name: "p", kind: "llm", unavailable: () => null, translate: async () => "कीमत पाँच हज़ार रुपये" },
+      fallback: { name: "f", kind: "mt", unavailable: () => null, translate: async () => "ठीक है" },
+    });
+    const { session, events } = makeSession({ translator });
+    await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
+    await say(session, "stylist", "500 rupees");
+    assert.equal(events.some((e) => e.type === "tts.audio"), false);
+    assert.deepEqual(events.filter((e) => e.type === "notice"), [
+      { type: "notice", level: "error", code: "translation_failed", message: "Please say that again.", direction: "stylist" },
+    ]);
+    assert.equal(alerts(events), 1);
+    await session.dispose();
+  });
+
+  it("opens the customer's side only after a greeting in their language", async () => {
+    const { session, events } = makeSession({ tts: quiet });
+    const send = (m: Parameters<CallSession["handleMessage"]>[0]) => session.handleMessage(m);
+    const open = () => session.getState().shopperOpen;
+    const start = (shopper: "hi" | "ta", parentCallId?: string) =>
+      send({ type: "call.start", pair: { shopper, stylist: "en" }, parentCallId });
+
+    await start("hi");
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), false, "never greeted");
+    assert.deepEqual(codes(events), ["greeting_missing"]);
+    const greeted = session.getState().callId!;
+    await send({ type: "call.greet" });
+
+    // The ack may come after a reconnect: the greeting was still playing when the line dropped.
+    await start("hi", greeted);
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), true, "continued in the same language");
+
+    await start("ta", session.getState().callId);
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), false, "a new language needs its own greeting");
+    await send({ type: "call.greet" });
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), true);
+
+    await start("hi", session.getState().callId);
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), true, "back to a language they were greeted in");
+
+    await start("hi");
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), false, "another call");
+
+    await start("hi", "call-before-server-restart");
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), true, "this server was started during the call");
+    await start("hi", session.getState().callId);
+    await send({ type: "call.greeting_done" });
+    assert.equal(open(), true, "and dropped again");
+    await session.dispose();
+  });
+
+  it("doesn't count a failed or a silent greeting", async () => {
+    const failing: TtsProvider = { synthesize: () => { throw new Error("HTTP 500"); } };
+    const silent: TtsProvider = {
+      async *synthesize() {
+        yield { pcm16: Buffer.alloc(0), sampleRate: 24000, isFinal: true };
+      },
+    };
+    for (const tts of [failing, silent]) {
+      const { session, events } = makeSession({ tts });
+      await session.handleMessage({ type: "call.start" });
+      await session.handleMessage({ type: "call.greet" });
+      await session.handleMessage({ type: "call.greeting_done" });
+      assert.equal(session.getState().shopperOpen, false);
+      assert.deepEqual(codes(events), ["greeting_tts_failed", "greeting_missing"]);
+      await session.dispose();
+    }
+  });
+
+  it("recovers when the voice service hangs", async (t) => {
+    let hang = true;
+    const tts: TtsProvider = {
+      async *synthesize() {
+        if (hang) await new Promise(() => {}); // ignores its signal too
+        yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: true };
+      },
+    };
+    const { session, events, mock } = makeSession({ tts });
+    await session.handleMessage({ type: "call.start" });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const first = say(session, "stylist", "यह साड़ी बहुत सुंदर है");
+    for (let i = 0; i < 50 && !events.some((e) => e.type === "turn.final"); i++) await flushed(t);
+    // More lines than may wait: the oldest are given up, and the owner is told.
+    for (let i = 0; i < 10; i++) mock.inject("stylist", `line ${"abcdefghij"[i]}`, { partial: false, emitVad: false });
+    assert.equal(codes(events).filter((c) => c === "translation_failed").length, 2);
+    hang = false;
+    t.mock.timers.tick(5000);
+    for (let i = 0; i < 50 && !events.some((e) => e.type === "tts.audio"); i++) await flushed(t);
+    t.mock.timers.reset();
+    await first;
+    assert.equal(codes(events).filter((c) => c === "voice_failed").length, 1);
+    assert.equal(events.some((e) => e.type === "tts.audio"), true, "the next line is spoken");
+    await session.dispose();
+  });
+
+  it("drops what is under way when paused, and works again afterwards", async () => {
+    let release = () => {};
+    let calls = 0;
+    const translator: TranslatorService = {
+      async translate(req) {
+        if (++calls === 1) await new Promise<void>((r) => (release = r)); // ignores its signal
+        return { sourceText: req.text, translatedText: req.text, displayText: req.text, numbers: [], flags: [], durationMs: 1, fallbackUsed: false };
+      },
+    };
+    const { session, events } = makeSession({ translator, tts: quiet });
+    await session.handleMessage({ type: "call.start" });
+    const first = say(session, "stylist", "first line");
+    await say(session, "stylist", "waiting line");
+    await session.handleMessage({ type: "call.pause", paused: true });
+    const before = events.length;
+    await session.handleMessage({ type: "call.pause", paused: false });
+    await say(session, "stylist", "after the pause");
+    release();
+    await first;
+    const finals = events.slice(before).flatMap((e) => (e.type === "turn.final" ? [e.sourceText] : []));
+    assert.deepEqual(finals, ["after the pause"]);
+    await session.dispose();
+  });
+
+  it("tells the owner when a line that waited for the customer, or a repeat, gets no voice", async () => {
+    let fail = false;
+    const tts: TtsProvider = {
+      async *synthesize(o) {
+        if (fail) throw new Error("HTTP 500");
+        yield* quiet.synthesize(o);
+      },
+    };
+    const { session, events } = makeSession({ tts, turnTakingCapMs: 20 });
+    await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "call.greet" });
+    await session.handleMessage({ type: "call.greeting_done" });
+    fail = true;
+    await session.handleMessage({ type: "demo.inject", direction: "shopper", text: "అంటే", final: false });
+    await say(session, "stylist", "यह साड़ी बहुत सुंदर है");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(codes(events), ["voice_failed"]);
+    assert.equal(alerts(events), 1);
+    await session.handleMessage({ type: "call.end" });
+    const summary = events.find((e) => e.type === "call.summary");
+    assert.ok(summary?.type === "call.summary");
+    await session.dispose();
+  });
 });
 
+/** Lets promises settle while setTimeout is mocked. */
+const flushed = (t: TestContext) => {
+  t.mock.timers.tick(0);
+  return new Promise((r) => setImmediate(r));
+};

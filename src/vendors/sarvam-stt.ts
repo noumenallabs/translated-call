@@ -14,7 +14,14 @@ const DEFAULT_RECONNECT_DELAY_MS = 1000;
 const DEFAULT_REPLAY_BUFFER_MS = 3000;
 const DEFAULT_KEEPALIVE_MS = 25000;
 const DEFAULT_SILENCE_RMS_THRESHOLD = 300;
-const FATAL_CLOSE_CODES = new Set([1003, 4000]);
+const DEFAULT_SILENCE_MS = 600;
+const FATAL_CLOSE_CODES = new Set([4000]);
+// Sarvam closes with 1003 for a bad key, but also when too much is asked at once. Only the "error"
+// message before it tells them apart, so a 1003 is tried again unless that message names the key.
+const REFUSED = 1003;
+const BAD_KEY = "invalid_subscription_key";
+const DEFAULT_REFUSED_DELAYS_MS = [2000, 4000, 8000, 16000];
+const WORKED_AFTER_MS = 10_000; // a connection that lasted this long was not refused
 
 export type WebSocketLike = {
   readyState: number;
@@ -35,6 +42,8 @@ export type CreateSarvamSttOptions = {
   pauseFlushMs?: number;
   hardCapMs?: number;
   reconnectDelayMs?: number;
+  /** Waits before trying again after a rate limit. After the last one the stream gives up. */
+  refusedDelaysMs?: number[];
   replayBufferMs?: number;
   keepaliveMs?: number;
   silenceRmsThreshold?: number;
@@ -81,7 +90,7 @@ function buildSttUrl(baseUrl: string, languageCode: string, opts: CreateSarvamSt
   url.searchParams.set("encoding", "linear16");
   url.searchParams.set("sample_rate", String(STT_SAMPLE_RATE));
   url.searchParams.set("endpointing", "vad");
-  url.searchParams.set("silence_duration_ms", String(opts.silenceDurationMs ?? 600));
+  url.searchParams.set("silence_duration_ms", String(opts.silenceDurationMs ?? DEFAULT_SILENCE_MS));
   url.searchParams.set("min_speech_duration_ms", String(opts.minSpeechDurationMs ?? 250));
   return url.toString();
 }
@@ -94,6 +103,8 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
     pauseFlushMs = DEFAULT_PAUSE_FLUSH_MS,
     hardCapMs = DEFAULT_HARD_CAP_MS,
     reconnectDelayMs = DEFAULT_RECONNECT_DELAY_MS,
+    refusedDelaysMs = DEFAULT_REFUSED_DELAYS_MS,
+    silenceDurationMs = DEFAULT_SILENCE_MS,
     replayBufferMs = DEFAULT_REPLAY_BUFFER_MS,
     keepaliveMs = DEFAULT_KEEPALIVE_MS,
     silenceRmsThreshold = DEFAULT_SILENCE_RMS_THRESHOLD,
@@ -113,10 +124,15 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let replayBytes = 0;
       const replayBuffer: ReplayFrame[] = [];
 
-      // Turn flush state (SPEC 7.2: 6s continuous speech -> flush on next >=250ms pause, 12s hard cap)
+      let refusals = 0;
+      let openedAt: number | null = null;
+      let lastErrorCode = "";
+
+      // Long turns (SPEC 7.2): after 6s of speech a 250ms pause ends the turn, after 12s it ends anyway.
+      // Sarvam's "flush" works only with endpointing=manual, so this is done through its own pause detection.
       let speechActive = false;
       let speechStartMs: number | null = null;
-      let silenceStartMs: number | null = null;
+      let shortPause = false;
 
       const emit = (event: SttEvent) => {
         if (!closed) onEvent(event);
@@ -132,8 +148,17 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       const resetTurnState = () => {
         speechActive = false;
         speechStartMs = null;
-        silenceStartMs = null;
         clearHardCapTimer();
+      };
+
+      const send = (message: object) => {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify(message));
+      };
+
+      const setShortPause = (on: boolean) => {
+        if (shortPause === on) return;
+        shortPause = on;
+        send({ event: "config.update", silence_duration_ms: on ? Math.min(pauseFlushMs, silenceDurationMs) : silenceDurationMs });
       };
 
       const pruneReplayBuffer = (ts: number) => {
@@ -155,10 +180,10 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         pruneReplayBuffer(ts);
       };
 
-      const sendFlush = () => {
-        if (ws && ws.readyState === 1) {
-          ws.send(JSON.stringify({ event: "flush" }));
-        }
+      /** Ends the turn now: the server hears a pause long enough to end it. */
+      const endTurn = () => {
+        setShortPause(true);
+        if (ws) sendAudioFrame(ws, Buffer.alloc(STT_SAMPLE_RATE * BYTES_PER_SAMPLE * ((pauseFlushMs + 150) / 1000)));
         resetTurnState();
       };
 
@@ -166,12 +191,9 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         if (speechActive) return;
         speechActive = true;
         speechStartMs = ts;
-        silenceStartMs = null;
         clearHardCapTimer();
         hardCapTimer = setTimeout(() => {
-          if (!closed && speechActive) {
-            sendFlush();
-          }
+          if (!closed && speechActive) endTurn();
         }, hardCapMs);
         hardCapTimer.unref?.();
         if (notify) {
@@ -186,13 +208,13 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         }
       };
 
-      const scheduleReconnect = () => {
+      const scheduleReconnect = (delayMs = reconnectDelayMs) => {
         if (closed || reconnectTimer) return;
         emit({ type: "reconnecting", direction });
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;
-          if (!closed) connect(true);
-        }, reconnectDelayMs);
+          if (!closed) connect();
+        }, delayMs);
         reconnectTimer.unref?.();
       };
 
@@ -206,14 +228,17 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         }
         const ev = msg.event;
         if (ev === "vad.speech_start") {
+          setShortPause(false);
           markSpeechStart(now(), true);
         } else if (ev === "vad.speech_end") {
           resetTurnState();
+          setShortPause(false);
           emit({ type: "speech_end", direction });
         } else if (ev === "transcript.partial" && typeof msg.text === "string") {
           emit({ type: "partial", direction, text: msg.text });
         } else if (ev === "transcript.final" && typeof msg.text === "string") {
           resetTurnState();
+          setShortPause(false);
           // Avoid replaying audio that already produced a final transcript if the socket drops next.
           replayBuffer.length = 0;
           replayBytes = 0;
@@ -221,11 +246,12 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         } else if (ev === "error") {
           // Expose only error code / fatal marker, never transcript text.
           const code = typeof msg.code === "string" ? msg.code : "stt_error";
+          lastErrorCode = code;
           emit({ type: "error", direction, error: code });
         }
       };
 
-      const connect = (isReconnect: boolean) => {
+      const connect = () => {
         if (closed) return;
         const url = buildSttUrl(wsUrl, languageCode, opts);
         const protocols = apiKey ? [`api-subscription-key.${apiKey}`] : [];
@@ -238,14 +264,17 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           return;
         }
         ws = socket;
+        openedAt = null;
+        lastErrorCode = "";
+        shortPause = false;
 
         socket.addEventListener("open", () => {
           if (closed || ws !== socket) return;
-          if (isReconnect) {
-            pruneReplayBuffer(now());
-            for (const frame of replayBuffer) {
-              sendAudioFrame(socket, frame.data);
-            }
+          openedAt = now();
+          // What was said while connecting: the first words of the call, or those during a drop.
+          pruneReplayBuffer(openedAt);
+          for (const frame of replayBuffer) {
+            sendAudioFrame(socket, frame.data);
           }
           clearKeepalive();
           keepaliveTimer = setInterval(() => {
@@ -272,7 +301,10 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           ws = null;
           if (closed) return;
           const code = typeof ev?.code === "number" ? ev.code : 0;
-          if (FATAL_CLOSE_CODES.has(code)) {
+          if (openedAt !== null && now() - openedAt >= WORKED_AFTER_MS) refusals = 0;
+          const retryRefused = code === REFUSED && lastErrorCode !== BAD_KEY && refusals < refusedDelaysMs.length;
+          if (retryRefused) return scheduleReconnect(refusedDelaysMs[refusals++]);
+          if (code === REFUSED || FATAL_CLOSE_CODES.has(code)) {
             emit({ type: "error", direction, error: `ws_closed_${code}` });
             return;
           }
@@ -280,7 +312,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         });
       };
 
-      connect(false);
+      connect();
 
       return {
         sendAudio(pcm16: Buffer | Int16Array): void {
@@ -295,7 +327,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
             sendAudioFrame(ws, buf);
           }
 
-          // Track continuous speech duration & pause flush locally as a safety net (SPEC 7.2).
+          // Track continuous speech duration locally (SPEC 7.2).
           const rms = computeRms(buf);
           const isSilent = rms < silenceRmsThreshold;
 
@@ -307,29 +339,13 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           }
 
           const elapsed = ts - (speechStartMs ?? ts);
-          if (elapsed >= hardCapMs) {
-            sendFlush();
-            return;
-          }
-
-          if (elapsed >= softFlushMs) {
-            if (isSilent) {
-              if (silenceStartMs === null) {
-                silenceStartMs = ts;
-              } else if (ts - silenceStartMs >= pauseFlushMs) {
-                sendFlush();
-              }
-            } else {
-              silenceStartMs = null;
-            }
-          } else {
-            silenceStartMs = null;
-          }
+          if (elapsed >= hardCapMs) endTurn();
+          else if (elapsed >= softFlushMs) setShortPause(true);
         },
 
         flush(): void {
           if (closed) return;
-          sendFlush();
+          endTurn();
         },
 
         close(): void {
