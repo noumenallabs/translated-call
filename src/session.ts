@@ -12,7 +12,7 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import type { LockedNumber } from "./numbers.ts";
+import { numberValues, type LockedNumber } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
   SARVAM_CODE,
@@ -32,6 +32,7 @@ import type {
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
+import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
   | "idle"
@@ -170,6 +171,8 @@ export type SessionOptions = {
   stt: SttProvider;
   tts: TtsProvider;
   translator: TranslatorService;
+  /** Speech-to-speech engine. Used for the language pairs it supports instead of STT, translate, TTS. */
+  live?: LiveTranslator;
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
   onMetricsSaved?: (callId: string) => void;
@@ -186,6 +189,15 @@ type CachedAudio = {
   chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
 };
 
+/** A line being spoken by the live engine. */
+type LiveLine = {
+  turnId: string;
+  seq: number;
+  startedMs: number;
+  voiceGen: number;
+  chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
+};
+
 const MAX_CONTEXT_TURNS = 3;
 const DEFAULT_TURN_TAKING_CAP_MS = 1500;
 
@@ -195,6 +207,11 @@ export class CallSession {
   private readonly stt: SttProvider;
   private readonly tts: TtsProvider;
   private readonly translator: TranslatorService;
+  private readonly live?: LiveTranslator;
+  private liveStreams: Partial<Record<Direction, LiveStream>> = {};
+  private liveLines: Partial<Record<Direction, LiveLine>> = {};
+  /** Directions whose live stream failed during this call. */
+  private liveFailed = new Set<Direction>();
   private readonly emit: (event: ServerEvent) => void;
   private readonly metricsDir?: string;
   private readonly onMetricsSaved?: (callId: string) => void;
@@ -262,6 +279,7 @@ export class CallSession {
     this.stt = opts.stt;
     this.tts = opts.tts;
     this.translator = opts.translator;
+    this.live = opts.live;
     this.emit = opts.emit;
     this.metricsDir = opts.metricsDir;
     this.onMetricsSaved = opts.onMetricsSaved;
@@ -304,6 +322,7 @@ export class CallSession {
   }
 
   private openSttStream(direction: Direction): void {
+    if (this.openLiveStream(direction)) return;
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     const languageCode = sttCode(lang);
     const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
@@ -337,6 +356,174 @@ export class CallSession {
     }
     this.shopperStream = null;
     this.stylistStream = null;
+    this.liveStreams.shopper?.close();
+    this.liveStreams.stylist?.close();
+    this.liveStreams = {};
+    this.liveLines = {};
+  }
+
+  private openLiveStream(direction: Direction): boolean {
+    if (!this.live || this.liveFailed.has(direction)) return false;
+    const src: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const dst: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
+    if (!this.live.supports(src, dst)) return false;
+    if (this.liveStreams[direction]) return true;
+
+    const gen = this.callGen;
+    this.liveStreams[direction] = this.live.open({
+      target: dst,
+      onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
+    });
+    return true;
+  }
+
+  private handleLiveEvent(direction: Direction, ev: LiveEvent, gen: number): void {
+    if (this.disposed || !this.callActive || this.callGen !== gen) return;
+
+    if (ev.type === "failed") {
+      this.liveStreams[direction]?.close();
+      delete this.liveStreams[direction];
+      delete this.liveLines[direction];
+      this.liveFailed.add(direction);
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "live_unavailable",
+        message: "Gemini is unavailable. Using the other translator.",
+        direction,
+      });
+      this.openSttStream(direction);
+      return;
+    }
+
+    if (this.paused) return;
+    const listener: Direction = direction === "stylist" ? "shopper" : "stylist";
+    const srcLang: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
+    let line = this.liveLines[direction];
+
+    if (ev.type === "audio") {
+      if (!line) {
+        const seq = ++this.seq;
+        line = {
+          turnId: `${this.callId}-t${seq}`,
+          seq,
+          startedMs: this.now(),
+          voiceGen: this.voiceGen,
+          chunks: [],
+        };
+        this.liveLines[direction] = line;
+        this.status = listener === "shopper" ? "speaking_to_shopper" : "speaking_to_stylist";
+        this.emitState();
+      }
+      // Stop Voice silences the rest of the line that was playing.
+      if (line.voiceGen !== this.voiceGen) return;
+      line.chunks.push({ pcm16: ev.pcm16, sampleRate: ev.sampleRate, isFinal: false });
+      this.emitLiveAudio(line.turnId, listener, dstLang, ev.pcm16, ev.sampleRate, false);
+      return;
+    }
+
+    delete this.liveLines[direction];
+    const { sourceText, translatedText } = ev;
+    if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
+    const stopped = line.voiceGen !== this.voiceGen;
+    const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
+    if (!stopped) {
+      // Close the voice the client has queued under this turnId.
+      const silence = Buffer.alloc(Math.round(sampleRate / 100) * 2);
+      line.chunks.push({ pcm16: silence, sampleRate, isFinal: true });
+      this.emitLiveAudio(line.turnId, listener, dstLang, silence, sampleRate, true);
+    }
+
+    // The engine cannot lock numbers, so compare what was heard with what was said.
+    const heard = numberValues(sourceText);
+    const said = numberValues(translatedText);
+    const checkNumber = heard.join() !== said.join();
+    const flags: TurnFlag[] = checkNumber ? ["check_number"] : [];
+    if (checkNumber) {
+      this.emit({ type: "tick", kind: "check_number" });
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "check_number",
+        message: "Check number on this turn.",
+        direction,
+      });
+    }
+
+    const elapsed = this.now() - line.startedMs;
+    this.turnMetrics.push({
+      type: "turn",
+      callId: this.callId,
+      seq: line.seq,
+      direction,
+      timings: { totalMs: elapsed },
+      flagged: checkNumber,
+      numberFlag: checkNumber,
+      fallbackUsed: false,
+    });
+    this.emit({
+      type: "turn.final",
+      turnId: line.turnId,
+      seq: line.seq,
+      direction,
+      srcLang,
+      dstLang,
+      sourceText,
+      translatedText,
+      displayText: translatedText,
+      numbers: [],
+      flags,
+      durationMs: elapsed,
+      fallbackUsed: false,
+      ts: this.now(),
+    });
+
+    const askedToRepeat = direction === "shopper" && isSayAgain(sourceText).matched;
+    if (askedToRepeat) {
+      void this.replayLastLine("say_again", line.turnId);
+      return;
+    }
+
+    if (sourceText) this.pushContext({ role: direction, lang: srcLang, text: sourceText });
+    if (stopped) return;
+
+    const samples = line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0);
+    this.loopGuard.recordPlayed(listener, translatedText, this.now(), Math.round((samples / sampleRate) * 1000));
+    if (listener === "shopper") {
+      this.lastCustomerText = translatedText || null;
+      this.lastCustomerAudio = {
+        turnId: line.turnId,
+        text: translatedText,
+        languageCode: SARVAM_CODE[dstLang],
+        chunks: line.chunks,
+      };
+      this.status = "your_turn";
+      this.emit({ type: "tick", kind: "your_turn" });
+    } else {
+      this.status = "listening";
+    }
+    this.emitState();
+  }
+
+  private emitLiveAudio(
+    turnId: string,
+    direction: Direction,
+    lang: Lang,
+    pcm16: Buffer,
+    sampleRate: number,
+    isFinal: boolean,
+  ): void {
+    this.emit({
+      type: "tts.audio",
+      turnId,
+      direction,
+      languageCode: SARVAM_CODE[lang],
+      sampleRate,
+      pcmBase64: pcm16.toString("base64"),
+      isFinal,
+      text: "",
+    });
   }
 
   public async handleMessage(msg: ClientMessage): Promise<void> {
@@ -377,6 +564,7 @@ export class CallSession {
         this.shopperSpeaking = false;
         this.pendingQueue = { shopper: [], stylist: [] };
         this.flushingDirection = { shopper: false, stylist: false };
+        this.liveFailed.clear();
 
         this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
         this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
@@ -514,7 +702,8 @@ export class CallSession {
         if (pcmBuf.length === 0) return;
 
         const stream =
-          msg.direction === "shopper" ? this.shopperStream : this.stylistStream;
+          this.liveStreams[msg.direction] ??
+          (msg.direction === "shopper" ? this.shopperStream : this.stylistStream);
         stream?.sendAudio(pcmBuf);
         return;
       }

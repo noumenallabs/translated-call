@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { describe, it } from "node:test";
+import { WebSocketServer, type WebSocket } from "ws";
+import { loadConfig, loadStoreConfig } from "../src/config.ts";
+import { CallSession, type ServerEvent } from "../src/session.ts";
+import { createGeminiLiveTranslator, type LiveEvent } from "../src/vendors/gemini-live.ts";
+import { createMockVendors } from "../src/vendors/mock.ts";
+import { createTranslator } from "../src/vendors/translator.ts";
+
+const store = loadStoreConfig("config/store.example.json");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const loud = Buffer.alloc(480, 0x10);
+
+async function until(cond: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !cond(); i++) await sleep(10);
+  assert.ok(cond(), "timed out");
+}
+
+/** Stand-in for Google's Live API endpoint. */
+async function fakeGemini() {
+  const server = new WebSocketServer({ port: 0 });
+  await once(server, "listening");
+  const sockets: Array<{ ws: WebSocket; received: any[]; key?: string }> = [];
+  server.on("connection", (ws, req) => {
+    const entry = { ws, received: [] as any[], key: req.headers["x-goog-api-key"] as string };
+    sockets.push(entry);
+    ws.on("message", (d) => {
+      const msg = JSON.parse(d.toString());
+      entry.received.push(msg);
+      if (msg.setup) ws.send(JSON.stringify({ setupComplete: {} }));
+    });
+  });
+  const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const say = (ws: WebSocket, serverContent: object) => ws.send(JSON.stringify({ serverContent }));
+  const audio = (pcm: Buffer) => ({
+    modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: pcm.toString("base64") } }] },
+  });
+  return { server, sockets, url, say, audio, close: () => server.close() };
+}
+
+describe("Gemini Live Translate stream", () => {
+  it("sends setup, buffers early audio, and groups output into lines", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 40 });
+    const stream = live.open({ target: "hi", onEvent: (e) => events.push(e) });
+    stream.sendAudio(loud);
+
+    await until(() => g.sockets[0]?.received.length === 2);
+    const [setup, chunk] = g.sockets[0]!.received;
+    assert.equal(g.sockets[0]!.key, "k");
+    assert.equal(setup.setup.model, "models/gemini-4-live-translate");
+    assert.deepEqual(setup.setup.generationConfig.translationConfig, {
+      targetLanguageCode: "hi",
+      echoTargetLanguage: false,
+    });
+    assert.equal(setup.setup.sessionResumption, undefined);
+    assert.equal(chunk.realtimeInput.audio.mimeType, "audio/pcm;rate=16000");
+
+    const ws = g.sockets[0]!.ws;
+    g.say(ws, g.audio(Buffer.alloc(480))); // silence outside a line is ignored
+    g.say(ws, { inputTranscription: { text: "Hello " } });
+    g.say(ws, { outputTranscription: { text: "नमस्ते" } });
+    g.say(ws, g.audio(loud));
+    await until(() => events.some((e) => e.type === "turn_end"));
+    assert.deepEqual(events.map((e) => e.type), ["audio", "turn_end"]);
+    assert.deepEqual(events[1], { type: "turn_end", sourceText: "Hello", translatedText: "नमस्ते" });
+
+    // After goAway the next audio opens a fresh session.
+    ws.send(JSON.stringify({ goAway: { timeLeft: "50s" } }));
+    await until(() => ws.readyState === ws.CLOSED);
+    stream.sendAudio(loud);
+    await until(() => g.sockets[1]?.received.length === 2);
+    stream.close();
+    g.close();
+  });
+
+  it("reports failure when it cannot connect", async () => {
+    const events: LiveEvent[] = [];
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: "ws://127.0.0.1:1" });
+    const stream = live.open({ target: "en", onEvent: (e) => events.push(e) });
+    await sleep(50);
+    stream.sendAudio(loud);
+    await until(() => events.length > 0);
+    assert.equal(events[0]!.type, "failed");
+    stream.close();
+  });
+
+  it("does not claim Odia", () => {
+    const live = createGeminiLiveTranslator({ apiKey: "k" });
+    assert.equal(live.supports("en", "te"), true);
+    assert.equal(live.supports("en", "od"), false);
+  });
+});
+
+describe("CallSession with a live engine", () => {
+  function setup(url: string) {
+    const events: ServerEvent[] = [];
+    const mock = createMockVendors({ ttsLatencyMs: 0, translatorLatencyMs: 0 });
+    const session = new CallSession({
+      store,
+      mockMode: true,
+      stt: mock.stt,
+      tts: mock.tts,
+      translator: createTranslator({
+        primary: mock.primaryTranslator,
+        fallback: mock.fallbackTranslator,
+        timeoutMs: 2000,
+        storeWords: [],
+      }),
+      live: createGeminiLiveTranslator({ apiKey: "k", url, turnGapMs: 40 }),
+      emit: (e) => events.push(e),
+    });
+    return { session, events };
+  }
+  const chunk = (direction: "stylist" | "shopper") =>
+    ({ type: "audio.chunk", direction, seq: 0, sampleRate: 16000, pcmBase64: loud.toString("base64") }) as const;
+
+  it("sends each side to its own session and holds the customer until the greeting ends", async () => {
+    const g = await fakeGemini();
+    const { session, events } = setup(g.url);
+    await session.handleMessage({ type: "call.start", pair: { stylist: "en", shopper: "hi" } });
+    await session.handleMessage(chunk("shopper"));
+    await until(() => g.sockets.length === 1);
+    await sleep(30);
+    assert.equal(g.sockets[0]!.received.length, 1, "no customer audio before the greeting");
+
+    await session.handleMessage({ type: "call.greeting_done" });
+    await until(() => g.sockets.length === 2);
+    const target = (i: number) => g.sockets[i]!.received[0]?.setup.generationConfig.translationConfig.targetLanguageCode;
+    await until(() => Boolean(target(1)));
+    assert.deepEqual([target(0), target(1)], ["hi", "en"]);
+
+    await session.handleMessage(chunk("stylist"));
+    await until(() => g.sockets[0]!.received.length === 2);
+    const ws = g.sockets[0]!.ws;
+    g.say(ws, { inputTranscription: { text: "The price is 1500" } });
+    g.say(ws, { outputTranscription: { text: "कीमत 500 है" } });
+    g.say(ws, g.audio(loud));
+    await until(() => events.some((e) => e.type === "turn.final"));
+
+    const voice = events.filter((e) => e.type === "tts.audio");
+    assert.deepEqual(voice.map((e) => [e.direction, e.isFinal]), [["shopper", false], ["shopper", true]]);
+    assert.equal(voice[0]!.turnId, voice[1]!.turnId);
+    assert.ok(events.some((e) => e.type === "tick" && e.kind === "check_number"));
+    await session.dispose();
+    g.close();
+  });
+
+  it("uses the pipeline for Odia and when Gemini is unreachable", async () => {
+    const g = await fakeGemini();
+    const odia = setup(g.url);
+    await odia.session.handleMessage({ type: "call.start", pair: { stylist: "en", shopper: "od" } });
+    await sleep(30);
+    assert.equal(g.sockets.length, 0);
+    await odia.session.dispose();
+    g.close();
+
+    const down = setup("ws://127.0.0.1:1");
+    await down.session.handleMessage({ type: "call.start" });
+    await sleep(50);
+    await down.session.handleMessage(chunk("stylist"));
+    await until(() => down.events.some((e) => e.type === "notice" && e.code === "live_unavailable"));
+    await down.session.dispose();
+  });
+
+  it("needs a key when selected", () => {
+    const env = {
+      SARVAM_API_KEY: "s",
+      STORE_LINK_TOKEN: "x".repeat(32),
+      STORE_PIN: "123456",
+      TRANSLATION_ENGINE: "gemini-live",
+    };
+    assert.throws(() => loadConfig(env), /GEMINI_API_KEY/);
+    assert.equal(loadConfig({ ...env, GEMINI_API_KEY: "g" }).geminiLive?.apiKey, "g");
+    assert.equal(loadConfig({ ...env, TRANSLATION_ENGINE: "sarvam" }).geminiLive, undefined);
+  });
+});

@@ -74,6 +74,9 @@ export const EnvSchema = z.object({
   METRICS_DIR: z.string().default("./metrics"),
   GCS_BUCKET: z.string().optional(),
   SARVAM_API_KEY: z.string().optional(),
+  TRANSLATION_ENGINE: z.enum(["sarvam", "gemini-live"]).default("sarvam"),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_LIVE_MODEL: z.string().optional(),
   SARVAM_CHAT_MODEL: z.string().optional(),
   TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(2000),
 });
@@ -89,6 +92,8 @@ export type AppConfig = {
   metricsDir: string;
   gcsBucket?: string;
   sarvamApiKey?: string;
+  /** Set only when TRANSLATION_ENGINE=gemini-live. */
+  geminiLive?: { apiKey: string; model?: string };
   translatorTimeoutMs: number;
   version: string;
 };
@@ -173,6 +178,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error("STORE_PIN must be exactly 6 digits.");
   }
 
+  let geminiLive: AppConfig["geminiLive"];
+  if (parsedEnv.TRANSLATION_ENGINE === "gemini-live" && !mockMode) {
+    const apiKey = parsedEnv.GEMINI_API_KEY?.trim();
+    if (!apiKey) throw new Error("GEMINI_API_KEY is required when TRANSLATION_ENGINE=gemini-live.");
+    geminiLive = { apiKey, model: parsedEnv.GEMINI_LIVE_MODEL?.trim() || undefined };
+  }
+
   const storeConfigPath = resolve(parsedEnv.STORE_CONFIG);
   const store = loadStoreConfig(storeConfigPath);
   const metricsDir = parsedEnv.METRICS_DIR.trim();
@@ -189,6 +201,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metricsDir,
     gcsBucket,
     sarvamApiKey,
+    geminiLive,
     translatorTimeoutMs: parsedEnv.TRANSLATOR_TIMEOUT_MS,
     version: readPackageVersion(),
   };

@@ -26,6 +26,7 @@ import {
   type ClientMessage,
   type ServerEvent,
 } from "./session.ts";
+import { createGeminiLiveTranslator, type LiveTranslator } from "./vendors/gemini-live.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
@@ -137,6 +138,7 @@ export type VendorBundle = {
   stt: SttProvider;
   tts: TtsProvider;
   translator: TranslatorService;
+  live?: LiveTranslator;
 };
 
 export type GatewayServerOptions = {
@@ -286,6 +288,7 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
   return {
     stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
     tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
+    live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     translator: createTranslator({
       primary,
       fallback: sarvamTranslate,
@@ -691,6 +694,7 @@ export function createGatewayServer(
       stt: vendors.stt,
       tts: vendors.tts,
       translator: vendors.translator,
+      live: vendors.live,
       metricsDir: config.metricsDir || undefined,
       onMetricsSaved: markCallIdSaved,
       emit: (event) => safeSendWs(ws, event),
