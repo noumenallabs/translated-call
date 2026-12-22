@@ -131,6 +131,14 @@ test("numbers that don't form one amount are never added together", () => {
   assert.deepEqual(values("5 point 5 meters"), [5.5]);
 });
 
+test("English 'and a half' is part of the number, and a plain 'and' is not", () => {
+  assert.deepEqual(values("five and a half metres"), [5.5]);
+  assert.deepEqual(values("5 and a half metres"), [5.5]);
+  assert.deepEqual(values("one and a half lakh rupees"), [150000]);
+  assert.deepEqual(values("two thousand and five"), [2005]);
+  assert.equal(lockNumbers("five and six metres", "en").masked, "⟦N1⟧ and ⟦N2⟧ metres");
+});
+
 test("digits lock in every customer language's script", () => {
   for (const s of ["१८,५००", "১৮,৫০০", "੧੮,੫੦੦", "૧૮,૫૦૦", "୧୮,୫୦୦", "௧௮,௫௦௦", "౧౮,౫౦౦", "೧೮,೫೦೦", "൧൮,൫൦൦"]) {
     assert.deepEqual(values(`₹${s}`), [18500], s);

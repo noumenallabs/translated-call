@@ -34,7 +34,7 @@ The owner picks both languages on the call screen. The page itself is in plain E
 | `src/prompt.ts` | Translator prompt builder (SPEC 9.1: gender, respect forms, store words, JSON output) |
 | `src/vendors/` | Vendor interfaces, translator wrapper (2.0 s timeout + fallback + number check), Sarvam STT/TTS adapters, and offline mock vendors |
 | `src/candidates/` | Week-0 bake-off candidates: Sarvam Translate, Sarvam Mayura, Sarvam chat, Gemini Flash (API or Vertex Mumbai), Claude Haiku, mock |
-| `public/` | Zero-build English call page (PIN gate, audio check, language choice, live call view, AudioWorklet, device routing, optional PNG product cards) |
+| `public/` | Zero-build English call page (PIN gate, audio check, language choice, live call view, AudioWorklet, device routing, optional PNG product cards). `fonts/` holds the Anek typeface for all ten scripts (SIL Open Font License) |
 | `test-set/telugu-hindi-60.csv` | 30 Telugu shopper + 30 Hindi stylist lines with reference translations (written by Claude — requires native speaker review) |
 | `scripts/` | Week-0 bake-off runner (`bakeoff.ts`), blind scorer (`score.ts`), and model lister (`models.ts`) |
 | `test/` | Automated `node:test` suites covering number lock, CSV, say-again, loop guard, metrics, translator, mock vendors, session, and server |

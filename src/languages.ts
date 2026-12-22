@@ -27,6 +27,21 @@ export const LANG_NAME: Record<Lang, string> = {
   od: "Odia",
 };
 
+/** Each language's name in its own script, for the language picker. */
+export const NATIVE_NAME: Record<Lang, string> = {
+  en: "English",
+  te: "తెలుగు",
+  hi: "हिन्दी",
+  ta: "தமிழ்",
+  kn: "ಕನ್ನಡ",
+  ml: "മലയാളം",
+  mr: "मराठी",
+  bn: "বাংলা",
+  gu: "ગુજરાતી",
+  pa: "ਪੰਜਾਬੀ",
+  od: "ଓଡ଼ିଆ",
+};
+
 /** Language code for Sarvam translation and text-to-speech. */
 export const SARVAM_CODE: Record<Lang, string> = {
   en: "en-IN",

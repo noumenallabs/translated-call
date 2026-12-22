@@ -271,6 +271,17 @@ function readGroups(text: string, toks: Token[], words: boolean): Group[] {
         lastSuffix = undefined; lastOrdinal = false;
         continue;
       }
+      // English "and a half" after a number: "five and a half", "one and a half lakh"
+      if (words && prevUnit !== null && !decimals && normKey(t.text) === "and") {
+        const k = j + 1 < toks.length && normKey(toks[j + 1].text) === "a" ? j + 2 : j + 1;
+        const part = k < toks.length ? { half: 0.5, quarter: 0.25 }[normKey(toks[k].text)] : undefined;
+        if (part !== undefined) {
+          current += part;
+          strong = true;
+          j = k;
+          continue;
+        }
+      }
       // English "and" inside a number: "two thousand and five"
       if (normKey(t.text) === "and" && j + 1 < toks.length && lexPartsWithMeta(toks[j + 1].text) && units > 0) continue;
       const matches = words ? lexPartsWithMeta(t.text) : null;
@@ -310,6 +321,8 @@ function readGroups(text: string, toks: Token[], words: boolean): Group[] {
       }
     }
     if (j === i) { i++; continue; }
+    // "five and six" is two numbers, so the "and" belongs to neither.
+    if (normKey(toks[j - 1].text) === "and") j--;
     let value = total + current;
     if (decimals && decimals.length) value += Number("0." + decimals.join(""));
     // a lone word "point" or "half" with nothing else is not a number

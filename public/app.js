@@ -155,6 +155,7 @@ function showScreen(screenId) {
   for (const el of document.querySelectorAll('.screen')) {
     el.classList.toggle('hidden', el.id !== screenId);
   }
+  window.scrollTo(0, 0);
 }
 
 function formatDuration(ms) {
@@ -162,6 +163,18 @@ function formatDuration(ms) {
   const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
   const ss = String(totalSec % 60).padStart(2, '0');
   return `${mm}:${ss}`;
+}
+
+function formatDelay(ms) {
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** Live lines are read at a glance, so they shrink in steps instead of scrolling away. */
+function setLiveLine(id, html, length) {
+  const el = $(id);
+  el.classList.remove('is-empty');
+  el.dataset.length = length > 170 ? 'long' : length > 80 ? 'medium' : 'short';
+  el.innerHTML = html;
 }
 
 function escapeHtml(str) {
@@ -175,12 +188,11 @@ function escapeHtml(str) {
 
 /* Highlight every number / ₹ price / decimal / unit digit run inside translated text */
 function highlightDigitsHtml(text) {
-  const safe = escapeHtml(text);
-  // Matches ₹18,500, 18,500, 5.5, 4-5, etc.
-  return safe.replace(
-    /(₹\s*[\d,]+(?:\.\d+)?|[\d]+(?:[,–-][\d]+)*(?:\.\d+)?)/g,
-    '<mark class="num-pill">$1</mark>',
-  );
+  // Matches ₹18,500, 18,500, 5.5, 4-5, etc. The capture group keeps the numbers in the split, at odd places.
+  return String(text ?? '')
+    .split(/((?:₹\s*)?\d+(?:[,–-]\d+)*(?:\.\d+)?)/)
+    .map((part, i) => (i % 2 ? `<mark class="num-pill">${escapeHtml(part)}</mark>` : escapeHtml(part)))
+    .join('');
 }
 
 function renderFlagPills(flags = []) {
@@ -218,6 +230,15 @@ function customerLanguage() {
   return appState.store.languages.customer.find((l) => l.code === appState.customerLang);
 }
 
+/** HTML lang tag. Odia is "od" on the wire but "or" in browsers. */
+function langTag(code) {
+  return code === 'od' ? 'or' : code;
+}
+
+function pickedValue(radioName) {
+  return document.querySelector(`input[name="${radioName}"]:checked`).value;
+}
+
 /** Same rule as renderTemplate in src/config.ts: no name leaves no gap. */
 function fillName(template, name) {
   return name ? template.replaceAll('{name}', name) : template.replace(/\s*\{name\}/g, '');
@@ -232,9 +253,18 @@ function setupLanguagePickers() {
   }
   const { languages, pair } = appState.store;
   const fill = (id, list, savedCode, defaultCode) => {
-    const el = $(id);
-    el.innerHTML = list.map((l) => `<option value="${escapeHtml(l.code)}">${escapeHtml(l.name)}</option>`).join('');
-    el.value = list.some((l) => l.code === savedCode) ? savedCode : defaultCode;
+    const chosen = list.some((l) => l.code === savedCode) ? savedCode : defaultCode;
+    $(id).innerHTML = list
+      .map((l) => {
+        const own = l.nativeName === l.name ? '' : `<span class="choice-sub">${escapeHtml(l.name)}</span>`;
+        return `
+          <label class="choice">
+            <input type="radio" name="${id}" value="${escapeHtml(l.code)}" ${l.code === chosen ? 'checked' : ''} />
+            <span class="choice-face"><span class="choice-main" lang="${langTag(l.code)}">${escapeHtml(l.nativeName)}</span>${own}</span>
+          </label>
+        `;
+      })
+      .join('');
   };
   fill('owner-lang', languages.owner, saved.owner, pair.stylist.language);
   fill('customer-lang', languages.customer, saved.customer, pair.shopper.language);
@@ -242,8 +272,8 @@ function setupLanguagePickers() {
 }
 
 function readLanguagePickers() {
-  appState.ownerLang = $('owner-lang').value;
-  appState.customerLang = $('customer-lang').value;
+  appState.ownerLang = pickedValue('owner-lang');
+  appState.customerLang = pickedValue('customer-lang');
   updateGreetingPreview();
 }
 
@@ -260,7 +290,7 @@ function updateGreetingPreview() {
   const lang = customerLanguage();
   $('greeting-lang').textContent = lang.name;
   $('greeting-preview-text').textContent = fillName(lang.greeting, $('shopper-name').value.trim());
-  $('greeting-preview-text').lang = lang.code === 'od' ? 'or' : lang.code;
+  $('greeting-preview-text').lang = langTag(lang.code);
 }
 
 function showStageNotice(message, level = 'warn', durationMs = 5500) {
@@ -296,17 +326,17 @@ function updateDelayChip(ms) {
     el.className = 'metric-chip-value';
     return;
   }
-  el.textContent = `${Math.round(ms)} ms`;
+  el.textContent = formatDelay(ms);
   el.className = 'metric-chip-value ' + (ms <= 2000 ? 'is-good' : ms <= 3000 ? 'is-warn' : 'is-bad');
 }
 
-function updateConnectionUi(status, rttMs = null) {
+function updateConnectionUi(status) {
   const dot = $('conn-dot');
   const label = $('conn-label');
   if (!dot || !label) return;
   dot.classList.remove('is-off', 'is-wait');
   if (status === 'connected') {
-    label.textContent = rttMs != null ? `Connected (${rttMs} ms)` : 'Connected';
+    label.textContent = 'Connected';
   } else if (status === 'reconnecting') {
     dot.classList.add('is-wait');
     label.textContent = 'Reconnecting…';
@@ -487,7 +517,7 @@ function applyAudioMode() {
     if (el) el.textContent = text;
   };
   if (useBridge) {
-    setText('#setup-intro', 'Before each call, check the Chrome extension, the WhatsApp Web tab, your microphone and the connection. Your device choices are remembered in this browser.');
+    setText('#setup-intro', 'Run these checks before each call. Your device choices are remembered in this browser.');
     setText('#check-cable-a .check-title', 'Chrome extension');
     setText('#check-cable-a .check-sub', 'The "Translated Call bridge" extension is on');
     setText('#fix-cable-a', 'Open chrome://extensions, turn on Developer mode, click "Load unpacked" and pick the extension folder. Then reload this page.');
@@ -507,13 +537,7 @@ async function populateDevices() {
   const saved = loadSavedDevices();
 
   const sinkPill = $('setup-sink-pill');
-  if (list.setSinkIdSupported) {
-    sinkPill.textContent = 'Speaker selection works';
-    sinkPill.className = 'pill pill-ok';
-  } else {
-    sinkPill.textContent = 'Default speaker only (use Chrome 110 or newer)';
-    sinkPill.className = 'pill pill-warn';
-  }
+  sinkPill.classList.toggle('hidden', list.setSinkIdSupported);
 
   const shopperInId = resolveDeviceId(list.inputs, saved.shopperIn, [/cable[\s-]*a/i, /vb-audio.*a/i]);
   const shopperOutId = resolveDeviceId(list.outputs, saved.shopperOut, [/cable[\s-]*b/i, /vb-audio.*b/i]);
@@ -550,7 +574,7 @@ function setCheckStep(id, status, detailText = '—', showFix = false) {
     icon.textContent = '!';
   } else if (status === 'running') {
     row.classList.add('is-running');
-    icon.textContent = '…';
+    icon.textContent = '';
   }
   if (detail) detail.textContent = detailText;
   if (fix) fix.classList.toggle('hidden', !showFix);
@@ -561,7 +585,6 @@ async function runFullSelfTest() {
   const overall = $('selftest-overall-pill');
   runBtn.disabled = true;
   overall.textContent = 'Checking…';
-  overall.className = 'pill pill-warn';
 
   persistSelectedDevices();
 
@@ -683,14 +706,13 @@ async function runFullSelfTest() {
   const allPassed = cableAOk && cableBOk && micOk && pingOk;
   appState.selftestPassed = allPassed;
   $('btn-to-precall').disabled = !allPassed;
+  $('setup-side').classList.toggle('is-ready', allPassed);
 
   if (allPassed) {
     overall.textContent = 'All checks passed';
-    overall.className = 'pill pill-ok';
     showToast('Audio is ready');
   } else {
     overall.textContent = 'Some checks failed';
-    overall.className = 'pill pill-danger';
   }
   runBtn.disabled = false;
 }
@@ -738,7 +760,7 @@ function connectWebSocket({ isPlannedReconnect = false } = {}) {
     appState.wsReconnecting = false;
     appState.wsAttempt = 0;
     appState.wsOpenedAtMs = Date.now();
-    updateConnectionUi('connected', appState.lastPongRttMs);
+    updateConnectionUi('connected');
 
     // Heartbeat ping every 2 s (§12)
     clearInterval(appState.wsPingTimer);
@@ -849,7 +871,7 @@ function handleServerMessage(msg) {
     case 'pong': {
       if (typeof msg.ts === 'number') {
         appState.lastPongRttMs = Math.max(0, Date.now() - msg.ts);
-        updateConnectionUi('connected', appState.lastPongRttMs);
+        updateConnectionUi('connected');
       }
       break;
     }
@@ -937,9 +959,8 @@ function handleServerMessage(msg) {
       });
 
       if (msg.isGreeting && msg.text) {
-        $('output-translation').classList.remove('is-empty');
-        $('output-translation').innerHTML = highlightDigitsHtml(msg.text);
-        $('output-source').textContent = 'Greeting';
+        setLiveLine('output-translation', highlightDigitsHtml(msg.text), msg.text.length);
+        $('output-source').textContent = '';
         $('output-badges').innerHTML = '<span class="pill pill-info">Greeting</span>';
         $('output-numbers-strip').classList.add('hidden');
       }
@@ -999,7 +1020,7 @@ function noticeText(msg) {
     case 'check_number':
       return 'Check the number. Confirm the price or size';
     case 'voice_failed':
-      return 'Voice failed. Press Repeat last line (F2)';
+      return 'Voice failed. Press Say it again (F2)';
     case 'greeting_tts_failed':
       return 'Greeting failed. Press Greet again';
     case 'translation_failed':
@@ -1055,24 +1076,22 @@ function handleFinalTurn(turn) {
   if (turn.direction === 'shopper') {
     // Customer spoke: large translation, their own words underneath
     const heroCard = $('hero-card');
-    const heroMain = $('hero-translation');
     const heroOriginal = $('hero-original');
+    const line = customerLineText(turn) || 'Not understood. Ask them to say it again';
     heroCard.classList.remove('is-live-partial');
-    heroMain.classList.remove('is-empty');
-    heroMain.textContent = customerLineText(turn) || 'Not understood. Ask them to say it again';
+    setLiveLine('hero-translation', highlightDigitsHtml(line), line.length);
     heroOriginal.textContent = turn.sourceText || '';
     $('hero-badges').innerHTML = renderFlagPills(flags);
   } else if (turn.direction === 'stylist') {
     // Owner spoke: what the customer hears, with numbers highlighted
     const outCard = $('output-card');
-    const outMain = $('output-translation');
     const outSrc = $('output-source');
     const outNums = $('output-numbers-strip');
     const hasCheckNum = flags.includes('check_number');
 
     outCard.classList.toggle('has-number-warning', hasCheckNum);
-    outMain.classList.remove('is-empty');
-    outMain.innerHTML = highlightDigitsHtml(turn.displayText || turn.translatedText || '');
+    const line = turn.displayText || turn.translatedText || '';
+    setLiveLine('output-translation', highlightDigitsHtml(line), line.length);
     outSrc.textContent = turn.sourceText ? `You said: ${turn.sourceText}` : '';
     $('output-badges').innerHTML = renderFlagPills(flags);
 
@@ -1082,12 +1101,14 @@ function handleFinalTurn(turn) {
           const val = typeof n.value === 'number'
             ? (n.currency ? formatINR(n.value) : String(n.value))
             : (n.source || '');
+          // Already highlighted in the line above
+          if (line.includes(val.replace('₹', ''))) return '';
           return val ? `<span class="num-pill">${escapeHtml(val)}</span>` : '';
         })
         .filter(Boolean)
         .join('');
       if (chips) {
-        outNums.innerHTML = `<span>Numbers:</span> ${chips}`;
+        outNums.innerHTML = `<span>Number heard:</span> ${chips}`;
         outNums.classList.remove('hidden');
       } else {
         outNums.classList.add('hidden');
@@ -1105,41 +1126,34 @@ function handleFinalTurn(turn) {
 function renderTranscript() {
   const container = $('transcript-list');
   if (!container) return;
-  if (appState.turns.length === 0) {
-    container.innerHTML = '<div class="transcript-empty">Translated lines will show here.</div>';
+  // The newest line from each side is already on screen in large type.
+  const newest = new Set(['shopper', 'stylist'].map((d) => appState.turns.find((t) => t.direction === d)));
+  const earlier = appState.turns.filter((t) => !newest.has(t));
+  if (earlier.length === 0) {
+    container.innerHTML = '<p class="transcript-empty">Older lines move down here as you talk.</p>';
     return;
   }
 
-  container.innerHTML = appState.turns
+  container.innerHTML = earlier
     .map((t) => {
       const isShopper = t.direction === 'shopper';
-      const dirCls = isShopper ? 'is-shopper' : 'is-stylist';
-      const dirLabel = isShopper ? 'Customer' : 'You';
-      const mainText = isShopper
-        ? escapeHtml(customerLineText(t))
-        : highlightDigitsHtml(t.displayText || t.translatedText || '');
-      const subText = escapeHtml(t.sourceText || '');
-      const delayStr = typeof t.durationMs === 'number' ? `${Math.round(t.durationMs)} ms` : '—';
-      const flagsHtml = renderFlagPills(t.flags);
-
+      const translated = highlightDigitsHtml(isShopper ? customerLineText(t) : t.displayText || t.translatedText || '');
+      const spoken = escapeHtml(t.sourceText || '');
+      // The owner's own language comes first on every line.
+      const [main, sub] = isShopper ? [translated, spoken] : [spoken, translated];
       return `
-        <div class="turn-row">
-          <div class="turn-dir ${dirCls}">${dirLabel}</div>
-          <div>
-            <div class="turn-text-main">${mainText}</div>
-            <div class="turn-text-sub">${subText}</div>
+        <div class="turn-row ${isShopper ? 'is-shopper' : 'is-stylist'}">
+          <span class="turn-dir">${isShopper ? 'Customer' : 'You'}</span>
+          <div class="turn-text">
+            <div class="turn-text-main">${main}</div>
+            <div class="turn-text-sub">${sub}</div>
           </div>
-          <div class="turn-meta">
-            <span class="turn-delay">${delayStr}</span>
-            ${flagsHtml ? `<div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">${flagsHtml}</div>` : ''}
-          </div>
+          <div class="turn-meta">${renderFlagPills(t.flags)}</div>
         </div>
       `;
     })
     .join('');
 }
-
-/* ---------------- Products (optional, from the store config) ---------------- */
 
 function renderProductShelf() {
   const products = appState.store.products;
@@ -1201,9 +1215,13 @@ async function startLiveCall() {
   appState.callStartedAtMs = Date.now();
 
   $('live-shopper-name').textContent = appState.shopperName || 'Customer';
-  $('live-pair').textContent = `${ownerLanguage().name} ↔ ${customerLanguage().name}`;
-  $('hero-label').textContent = `Customer said (${customerLanguage().name} to ${ownerLanguage().name})`;
-  $('output-label').textContent = `Customer hears (${customerLanguage().name})`;
+  $('live-pair').textContent = `${customerLanguage().name} and ${ownerLanguage().name}`;
+  $('hero-label').textContent = `They said, translated to ${ownerLanguage().name}`;
+  $('output-label').textContent = `They hear, in ${customerLanguage().name}`;
+  $('hero-original').lang = langTag(appState.customerLang);
+  $('output-translation').lang = langTag(appState.customerLang);
+  $('hero-translation').dataset.length = 'short';
+  $('output-translation').dataset.length = 'short';
   $('hero-translation').textContent = 'Press Greet when the customer answers';
   $('hero-translation').classList.add('is-empty');
   $('hero-original').textContent = '';
@@ -1249,6 +1267,8 @@ async function startLiveCall() {
 
 function sendGreet() {
   setStateLamp('greeting');
+  const heroMain = $('hero-translation');
+  if (heroMain.classList.contains('is-empty')) heroMain.textContent = 'Their first words will show here after the greeting';
   sendWs({ type: 'call.greet', shopperName: appState.shopperName });
   showToast(`Playing the greeting in ${customerLanguage().name}`);
 }
@@ -1369,14 +1389,15 @@ async function handleCallSummary(msg) {
 
   $('sum-duration').textContent = formatDuration(durMs);
   $('sum-turns').textContent = String(turnsVal);
-  $('sum-p50').textContent = p50Val ? `${Math.round(p50Val)} ms` : '—';
-  $('sum-p95').textContent = p95Val ? `${Math.round(p95Val)} ms` : '—';
+  $('sum-p50').textContent = p50Val ? formatDelay(p50Val) : '—';
+  $('sum-p95').textContent = p95Val ? formatDelay(p95Val) : '—';
   $('sum-num-flags').textContent = String(m.numberFlags ?? 0);
   $('sum-errors').textContent = `${m.failedTurns ?? 0} / ${m.loopDrops ?? 0}`;
   $('summary-call-id').textContent = m.callId || '—';
 
   $('thankyou-lang').textContent = customerLanguage().name;
   $('thankyou-text').textContent = msg.thankYouText;
+  $('thankyou-text').lang = langTag(appState.customerLang);
   if (msg.metricsSaved) {
     $('metrics-status-text').textContent = `Call stats saved. ${METRICS_NOTE}`;
     $('btn-save-metrics').disabled = true;
@@ -1406,7 +1427,7 @@ async function renderAfterCallCards() {
   grid.innerHTML = '';
 
   if (chosen.length === 0) {
-    grid.innerHTML = '<div class="card" style="padding:20px; grid-column:1/-1;">No products were shown on this call.</div>';
+    grid.innerHTML = '<p class="cards-empty">No products were shown on this call.</p>';
     return;
   }
 
@@ -1436,7 +1457,7 @@ async function renderAfterCallCards() {
 
     const dlBtn = document.createElement('button');
     dlBtn.type = 'button';
-    dlBtn.className = 'btn-primary btn-sm';
+    dlBtn.className = 'btn-secondary btn-sm';
     dlBtn.textContent = 'Download';
     dlBtn.addEventListener('click', async () => {
       const blob = await renderProductCardBlob(product);

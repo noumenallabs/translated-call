@@ -8,6 +8,7 @@ import {
   DEMO_LINES,
   LANGS,
   LANG_NAME,
+  NATIVE_NAME,
   OWNER_LANGS,
   type CustomerLang,
   type CustomerLines,
@@ -98,8 +99,8 @@ export type PublicStoreInfo = {
   storeId: string;
   pair: StoreConfig["pair"];
   languages: {
-    owner: Array<{ code: OwnerLang; name: string; demo?: DemoLines }>;
-    customer: Array<{ code: CustomerLang; name: string; demo?: DemoLines } & CustomerLines>;
+    owner: Array<{ code: OwnerLang; name: string; nativeName: string; demo?: DemoLines }>;
+    customer: Array<{ code: CustomerLang; name: string; nativeName: string; demo?: DemoLines } & CustomerLines>;
   };
   products: Product[];
   mockMode: boolean;
@@ -204,10 +205,11 @@ export function toPublicStoreInfo(config: AppConfig): PublicStoreInfo {
       stylist: { ...store.pair.stylist },
     },
     languages: {
-      owner: OWNER_LANGS.map((code) => ({ code, name: LANG_NAME[code], ...demo(code) })),
+      owner: OWNER_LANGS.map((code) => ({ code, name: LANG_NAME[code], nativeName: NATIVE_NAME[code], ...demo(code) })),
       customer: CUSTOMER_LANGS.map((code) => ({
         code,
         name: LANG_NAME[code],
+        nativeName: NATIVE_NAME[code],
         ...CUSTOMER_LINES[code],
         ...demo(code),
       })),
