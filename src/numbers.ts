@@ -464,11 +464,15 @@ function readGroups(text: string, toks: Token[], read: Reader | null): Group[] {
 /** "ten twenty" is ten to twenty; "ten fifty" is 1,050. */
 const isRange = (a: number, b: number) => a >= 10 && b <= a * 2;
 
+/** A half saree is a garment, not half of one. */
+const GARMENT = /^(?:sarees?|saris?|साड़ी|साडी|చీర)/u;
+
 function shouldLock(g: Group, toks: Token[], locked: Set<Group>, all: Group[]): boolean {
   if (g.loose) return false;
   if (g.strong) return true;
   const next = toks[g.to];
   const prev = toks[g.from - 1];
+  if (g.value < 1 && g.ambiguous && next && GARMENT.test(normKey(next.text))) return false;
   if (isUnitNoun(next)) return true;
   if (prev && SIZE_WORDS.has(normKey(prev.text))) return true;
   // Range: "चार से पाँच दिन" locks चार because पाँच दिन is locked.
@@ -492,7 +496,7 @@ const readerFor = (lang: Lang): Reader =>
 
 /** Lock numbers in a line. For languages without number words here, only digits are locked. */
 export function lockNumbers(text: string, lang?: Lang): LockResult {
-    const toks = tokenize(text);
+  const toks = tokenize(text);
   const groups = readGroups(text, toks, lang === undefined || WORD_LANGS.has(lang) ? lexPartsWithMeta : null);
   const locked = new Set<Group>();
   // Right to left so a range's second half is decided before its first.
@@ -539,7 +543,7 @@ function isDoubtful(g: Group, all: Group[], toks: Token[], text: string): boolea
 }
 
 /** One number found in a line by reading, not by its placeholder. */
-type Reading = Pick<Group, "loose" | "largest"> & {
+type Reading = Pick<Group, "loose" | "largest" | "unread"> & {
   at: number;
   /** null: an amount whose value isn't clear */
   value: number | null;
@@ -598,6 +602,7 @@ function readNumbers(text: string, lang: Lang): Reading[] {
       at: toks[g.from].start,
       value: g.unread || guess ? null : g.value,
       largest: g.largest,
+      unread: g.unread,
       loose: g.loose,
       others: g.range && !g.scale ? [g.value * groups[k + 1].scale!] : [],
       sure: toks[g.from].digit || money || scalesPlaceholder ||
@@ -644,9 +649,11 @@ export function checkNumbers(output: string, numbers: LockedNumber[], masked: st
 
   const line = blank(masked), result = blank(clock(output));
   const said = readNumbers(line, src), got = readNumbers(result, dst);
+  // A price we can't read can't be compared, so it is asked for again.
+  if (said.some((s) => s.unread && !s.loose)) return false;
   const same = (s: Reading, g: Reading) =>
     s.scalesPlaceholder === g.scalesPlaceholder && g.value !== null &&
-    // Only the scale of the amount was understood: at least that much must be said, within reason.
+    // "Only thousand" or "<a number we don't know> thousand": at least that much must be said, within reason.
     (s.value === null ? g.value >= s.largest && g.value <= s.largest * 1000 : [s.value, ...s.others].some((v) => v === g.value || g.others.includes(v)));
   const risky = (g: Reading) => g.sure && (g.scalesPlaceholder || g.money || g.beside || (!g.loose && isBig(g)));
   if (got.some((g) => risky(g) && !said.some((s) => same(s, g)))) return false;
@@ -691,11 +698,20 @@ export function formatNumber(x: LockedNumber): string {
   return x.currency ? `₹${s}` : s;
 }
 
+const AT_THE_HOUR = /^\s*(?:बजे|बजकर|वाज|గంటలక|மணி(?!\s*நேர)|ಗಂಟೆಗೆ|മണിക്ക|টায়|টার সময়|વાગ|ਵਜੇ|ଟାରେ|ଟା ବେଳ|o'?clock|[ap]\.?m\b)/iu;
+
+/** "ఐదున్నరకి" is half past five: 5:30 and not 5.5. */
+function isTime(x: LockedNumber, before: string, after: string): boolean {
+  return !x.currency && x.value >= 1 && x.value < 13 && [0.25, 0.5, 0.75].includes(x.value % 1) &&
+    (AT_THE_HOUR.test(after) || (/\b(?:at|by|until|till)\s*$/i.test(before) && /^\s*(?:$|[.,!?])/.test(after)));
+}
+
 export function restoreNumbers(output: string, numbers: LockedNumber[]): string {
   const byId = new Map(numbers.map((x) => [x.id, x]));
   // Two numbers side by side must not be heard as one: "5 600", "10,20".
-  return output.replace(/⟧[\s,.]*(?=⟦)/g, "⟧, ").replace(PLACEHOLDER, (whole, id: string) => {
+  return output.replace(/⟧[\s,.]*(?=⟦)/g, "⟧, ").replace(PLACEHOLDER, (whole, id: string, at: number) => {
     const x = byId.get(id);
-    return x ? formatNumber(x) : whole;
+    if (!x) return whole;
+    return isTime(x, output.slice(0, at), output.slice(at + whole.length)) ? `${Math.floor(x.value)}:${(x.value % 1) * 60}` : formatNumber(x);
   }).replace(/₹\s*₹/g, "₹");
 }
