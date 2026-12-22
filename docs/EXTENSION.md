@@ -74,7 +74,7 @@ and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang? }`. Th
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `popout: boolean` (a pop-out window is open) |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do) |
 | `level` | `value` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.

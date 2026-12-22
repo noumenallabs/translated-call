@@ -12,9 +12,10 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, hasUnlockedNumberWord, type LockedNumber } from "./numbers.ts";
+import { checkNumbers, type LockedNumber } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
+  greetingFor,
   SARVAM_CODE,
   sttCode,
   type CustomerLang,
@@ -63,6 +64,8 @@ export type ServerEvent =
       storeId: string;
       version: string;
       pair: StoreConfig["pair"];
+      /** Customer languages that can't be used with the keys given. */
+      unavailable?: CustomerLang[];
     }
   | {
       type: "state";
@@ -176,6 +179,10 @@ export type SessionOptions = {
   translator: TranslatorService;
   /** Speech-to-speech engine. Used for the language pairs it supports instead of STT, translate, TTS. */
   live?: LiveTranslator;
+  /** False when there is no STT, translator and TTS pipeline to fall back to (no Sarvam key). */
+  pipeline?: boolean;
+  /** True when words reach a service that may keep them, so the notice must not promise otherwise. */
+  sharesWithGoogle?: boolean;
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
   /** Max wait (ms) for playback to the customer while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
@@ -197,8 +204,6 @@ type LiveLine = {
   seq: number;
   startedMs: number;
   voiceGen: number;
-  /** Index of the first chunk kept back until the line's numbers have been checked. */
-  heldFrom: number | null;
   chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
   /** Sends audio once the listener's earlier voices are done. */
   play: (chunk: { pcm16: Buffer; sampleRate: number; isFinal: boolean }) => void;
@@ -248,6 +253,8 @@ export class CallSession {
   private readonly tts: TtsProvider;
   private readonly translator: TranslatorService;
   private readonly live?: LiveTranslator;
+  private readonly pipeline: boolean;
+  private readonly sharesWithGoogle: boolean;
   private liveStreams: Partial<Record<Direction, LiveStream>> = {};
   private liveLines: Partial<Record<Direction, LiveLine>> = {};
   /** Directions whose live stream failed during this call. */
@@ -326,6 +333,8 @@ export class CallSession {
     this.tts = opts.tts;
     this.translator = opts.translator;
     this.live = opts.live;
+    this.pipeline = opts.pipeline ?? true;
+    this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
     this.emit = opts.emit;
     this.metricsDir = opts.metricsDir;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
@@ -367,7 +376,7 @@ export class CallSession {
   }
 
   private openSttStream(direction: Direction): void {
-    if (this.openLiveStream(direction)) return;
+    if (this.openLiveStream(direction) || !this.pipeline) return;
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     const languageCode = sttCode(lang);
     const gen = this.callGen;
@@ -428,6 +437,19 @@ export class CallSession {
     return true;
   }
 
+  /** Without the pipeline, a language the live engine lacks can't be translated at all. */
+  private refuseUnavailableLanguage(): boolean {
+    if (this.pipeline || this.live?.supports(this.stylistLang, this.shopperLang)) return false;
+    this.emit({
+      type: "notice",
+      level: "error",
+      code: "language_unavailable",
+      message: "This language is not available.",
+      direction: "shopper",
+    });
+    return true;
+  }
+
   private handleLiveEvent(direction: Direction, ev: LiveEvent, gen: number): void {
     if (this.disposed || !this.callActive || this.callGen !== gen) return;
 
@@ -437,6 +459,16 @@ export class CallSession {
       this.liveLines[direction]?.done();
       delete this.liveLines[direction];
       this.liveFailed.add(direction);
+      if (!this.pipeline) {
+        this.emit({
+          type: "notice",
+          level: "error",
+          code: "engine_failed",
+          message: "Gemini is unavailable.",
+          direction,
+        });
+        return;
+      }
       this.emit({
         type: "notice",
         level: "warn",
@@ -462,7 +494,6 @@ export class CallSession {
           seq,
           startedMs: this.now(),
           voiceGen: this.voiceGen,
-          heldFrom: null,
           chunks: [],
           ...this.queueLiveVoice(`${this.callId}-t${seq}`, listener, dstLang, this.voiceGen, gen),
         };
@@ -473,13 +504,9 @@ export class CallSession {
       // Stop Voice silences the rest of the line that was playing.
       if (line.voiceGen !== this.voiceGen) return;
       line.chunks.push({ pcm16: ev.pcm16, sampleRate: ev.sampleRate, isFinal: false });
-      // Once a line mentions an amount, keep the rest back so a wrong one can still be dropped.
-      const amount = (text: string, lang: Lang) => /\p{Nd}/u.test(text) || hasUnlockedNumberWord(text, lang);
-      if (line.heldFrom === null && (amount(ev.sourceText, srcLang) || amount(ev.translatedText, dstLang))) {
-        line.heldFrom = line.chunks.length - 1;
-      }
-      if (line.heldFrom !== null) return;
-      line.play(line.chunks[line.chunks.length - 1]!);
+      // The customer must never hear a wrong price, and the transcript can trail the voice,
+      // so their line is kept back until it is complete and checked.
+      if (listener === "stylist") line.play(line.chunks[line.chunks.length - 1]!);
       return;
     }
 
@@ -490,15 +517,11 @@ export class CallSession {
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
     // The engine cannot lock numbers, so compare what was heard with what was said.
     const wrong = !checkNumbers(translatedText, [], sourceText, srcLang, dstLang);
-    const flags: TurnFlag[] = wrong ? ["check_number", "failed"] : [];
+    // A line for the customer that has no transcript can't be checked.
+    const blocked = listener === "shopper" && (wrong || !translatedText);
+    const flags: TurnFlag[] = blocked ? ["check_number", "failed"] : wrong ? ["check_number"] : [];
     if (!stopped) {
-      if (line.heldFrom !== null) {
-        if (!wrong) {
-          for (const c of line.chunks.slice(line.heldFrom)) {
-            line.play(c);
-          }
-        }
-      }
+      if (listener === "shopper" && !blocked) line.chunks.forEach(line.play);
       // Close the voice the client has queued under this turnId.
       const silence = Buffer.alloc(Math.round(sampleRate / 100) * 2);
       const closing = { pcm16: silence, sampleRate, isFinal: true };
@@ -506,7 +529,18 @@ export class CallSession {
       line.play(closing);
     }
     line.done();
-    if (wrong) this.emitFailure("translation_failed", direction, "number");
+    if (blocked) {
+      this.emitFailure("translation_failed", direction, "number");
+    } else if (wrong) {
+      this.emit({ type: "tick", kind: "check_number" });
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "check_number",
+        message: "Check number on this turn.",
+        direction,
+      });
+    }
 
     const elapsed = this.now() - line.startedMs;
     this.turnMetrics.push({
@@ -515,9 +549,9 @@ export class CallSession {
       seq: line.seq,
       direction,
       timings: { totalMs: elapsed },
-      flagged: wrong,
+      flagged: wrong || blocked,
       numberFlag: wrong,
-      failed: wrong,
+      failed: blocked,
       fallbackUsed: false,
     });
     this.emit({
@@ -538,12 +572,12 @@ export class CallSession {
     });
 
     const askedToRepeat = direction === "shopper" && isSayAgain(sourceText).matched;
-    if (askedToRepeat && !wrong) {
+    if (askedToRepeat && !blocked) {
       void this.replayLastLine("say_again", line.turnId);
       return;
     }
 
-    if (stopped || wrong) {
+    if (stopped || blocked) {
       this.status = "listening";
       this.emitState();
       return;
@@ -658,6 +692,7 @@ export class CallSession {
         // Open ONLY stylist STT stream initially. Shopper stream opens on call.greeting_done.
         this.openSttStream("stylist");
         this.emitState();
+        this.refuseUnavailableLanguage();
         return;
       }
 
@@ -674,9 +709,10 @@ export class CallSession {
         if (typeof msg.shopperName === "string") {
           this.shopperName = msg.shopperName.trim();
         }
+        if (this.refuseUnavailableLanguage()) return;
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
-        const greetingText = renderTemplate(CUSTOMER_LINES[this.shopperLang].greeting, {
+        const greetingText = renderTemplate(greetingFor(this.shopperLang, this.sharesWithGoogle), {
           name: this.shopperName,
         });
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;

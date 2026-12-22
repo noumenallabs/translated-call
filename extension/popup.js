@@ -43,6 +43,8 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
 .menu{position:absolute;z-index:1;pointer-events:auto;width:264px;max-width:calc(100vw - 16px);background:#232828;border-radius:14px;padding:8px;box-shadow:0 2px 16px #0008;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#4a5252 transparent}
 .item{width:100%;height:36px;border-radius:8px;display:flex;align-items:center;gap:7px;padding:0 10px}
 .item:focus{background:#363c3c}
+.item[aria-disabled=true]{color:#6f797b;cursor:default}
+.no{margin-left:auto;font-size:12px}
 .short{padding:4px}
 .short .item{height:26px}
 .short hr{margin:4px 10px}
@@ -145,8 +147,10 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     // --- language list ---
     function openMenu() {
       const own = nameOf(OWNER_LANGS, state.ownerLang);
-      const item = (key, code, label, current) =>
-        `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}" data-key="${key}" data-code="${code}">${label}${current ? `<span class="tick">${icon(CHECK, 20)}</span>` : ''}</button>`;
+      const item = (key, code, label, current) => {
+        const no = key === 'customerLang' && state.unavailable?.includes(code);
+        return `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}"${no ? ' aria-disabled="true"' : ''} data-key="${key}" data-code="${code}">${label}${no ? '<span class="no">Not available</span>' : ''}${current ? `<span class="tick">${icon(CHECK, 20)}</span>` : ''}</button>`;
+      };
       menu = doc.createElement('div');
       menu.className = 'menu';
       menu.setAttribute('role', 'menu');
@@ -173,6 +177,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     root.addEventListener('click', (e) => {
       const item = e.target.closest('.item');
       if (item) {
+        if (item.getAttribute('aria-disabled') === 'true') return;
         const { key, code } = item.dataset;
         closeMenu(true);
         if (state[key] !== code) onSet({ [key]: code });

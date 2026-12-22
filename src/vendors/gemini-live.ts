@@ -42,7 +42,9 @@ export type GeminiLiveOptions = {
 
 /** About five seconds of 16 kHz PCM16, held while a connection is being set up. */
 const MAX_BUFFERED_BYTES = 160_000;
+/** Connections in a row that may die young without translating anything: bad key or model, quota. */
 const MAX_FAILED_CONNECTS = 2;
+const DIED_YOUNG_MS = 30_000;
 const SILENCE_PEAK = 64;
 
 function isSilent(pcm: Buffer): boolean {
@@ -66,6 +68,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       let ready = false;
       let closed = false;
       let failedConnects = 0;
+      let readyAt = 0;
+      let translated = false;
       let buffered: Buffer[] = [];
       let bufferedBytes = 0;
       let sourceText = "";
@@ -100,7 +104,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       }
 
       /** Forget the socket. The next audio frame opens a new one. */
-      function drop(sock: WebSocket): void {
+      function drop(sock: WebSocket, expected = false): void {
         if (ws !== sock) return;
         if (setupTimer) clearTimeout(setupTimer);
         setupTimer = null;
@@ -111,7 +115,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         sock.on("error", () => {});
         sock.terminate();
         endTurn();
-        if (!wasReady) {
+        if (!expected && !translated && (!wasReady || Date.now() - readyAt < DIED_YOUNG_MS)) {
           failedConnects += 1;
           if (failedConnects >= MAX_FAILED_CONNECTS) fail("Gemini Live Translate could not connect.");
         }
@@ -121,6 +125,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         const sock = new WebSocket(url, { headers: { "x-goog-api-key": opts.apiKey } });
         ws = sock;
         ready = false;
+        translated = false;
         setupTimer = setTimeout(() => drop(sock), setupTimeoutMs);
         setupTimer.unref?.();
 
@@ -140,8 +145,14 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           );
         });
         sock.on("message", (data) => onMessage(sock, data.toString()));
-        sock.on("error", () => drop(sock));
-        sock.on("close", () => drop(sock));
+        sock.on("error", (err) => {
+          console.warn(`gemini-live: ${err.message}`);
+          drop(sock);
+        });
+        sock.on("close", (code, reason) => {
+          console.warn(`gemini-live: closed ${code} ${reason.toString().slice(0, 200)}`);
+          drop(sock);
+        });
       }
 
       function send(sock: WebSocket, pcm: Buffer): void {
@@ -167,7 +178,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           if (setupTimer) clearTimeout(setupTimer);
           setupTimer = null;
           ready = true;
-          failedConnects = 0;
+          readyAt = Date.now();
           for (const pcm of buffered) send(sock, pcm);
           buffered = [];
           bufferedBytes = 0;
@@ -176,7 +187,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
         // Sent shortly before the 60-minute session limit.
         if (msg.goAway) {
-          drop(sock);
+          drop(sock, true);
           return;
         }
 
@@ -193,7 +204,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           const pcm16 = Buffer.from(inline.data, "base64");
           // Silence between lines must not hold the turn open or reach the listener.
           if (isSilent(pcm16) && !gapTimer) continue;
-          if (!isSilent(pcm16)) extendTurn();
+          if (!isSilent(pcm16)) {
+            extendTurn();
+            translated = true;
+            failedConnects = 0;
+          }
           const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1]) || 24000;
           onEvent({ type: "audio", pcm16, sampleRate: rate, sourceText, translatedText });
         }

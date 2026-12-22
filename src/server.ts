@@ -15,6 +15,7 @@ import {
   type ServerEvent,
 } from "./session.ts";
 import { createGeminiLiveTranslator, type LiveTranslator } from "./vendors/gemini-live.ts";
+import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
@@ -86,6 +87,8 @@ export type VendorBundle = {
   tts: TtsProvider;
   translator: TranslatorService;
   live?: LiveTranslator;
+  /** False when stt and translator are absent and only `live` translates. */
+  pipeline?: boolean;
 };
 
 export type GatewayServerOptions = {
@@ -132,9 +135,22 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
     };
   }
 
+  if (!config.sarvamApiKey && config.geminiLive) {
+    const absent = (): never => {
+      throw new Error("no_pipeline_without_sarvam");
+    };
+    return {
+      pipeline: false,
+      stt: { openStream: absent },
+      translator: { translate: absent },
+      tts: createGeminiTtsProvider({ apiKey: config.geminiLive.apiKey, model: config.geminiLive.ttsModel }),
+      live: createGeminiLiveTranslator(config.geminiLive),
+    };
+  }
+
   if (!config.sarvamApiKey) {
     throw new Error(
-      "SARVAM_API_KEY is missing. Put your Sarvam key in the .env file and start again.",
+      "No key found. Put SARVAM_API_KEY or GEMINI_API_KEY in the .env file and start again.",
     );
   }
 
@@ -201,6 +217,8 @@ export function createGatewayServer(
       tts: vendors.tts,
       translator: vendors.translator,
       live: vendors.live,
+      pipeline: vendors.pipeline,
+      sharesWithGoogle: config.sharesWithGoogle,
       metricsDir: config.metricsDir || undefined,
       emit: (event) => safeSendWs(ws, event),
     });
@@ -212,6 +230,9 @@ export function createGatewayServer(
       storeId: config.store.storeId,
       version: config.version,
       pair: config.store.pair,
+      ...(vendors.pipeline === false && {
+        unavailable: CUSTOMER_LANGS.filter((lang) => !vendors.live!.supports("en", lang)),
+      }),
     });
     safeSendWs(ws, {
       type: "state",
