@@ -9,6 +9,7 @@ import {
   createSarvamTtsProvider,
   normalizePcmLoudness,
 } from "../src/vendors/sarvam-tts.ts";
+import { withTimeouts } from "../src/vendors/stream-timeout.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
 import type { SttEvent, TtsChunk } from "../src/vendors/types.ts";
 
@@ -76,6 +77,36 @@ class FakeWebSocket implements WebSocketLike {
     for (const fn of this.listeners.get(type) ?? []) fn(ev);
   }
 }
+
+/** The pause lengths asked for with config.update. */
+const updates = (ws: FakeWebSocket) =>
+  ws.sent.map((m) => JSON.parse(m)).filter((m) => m.event === "config.update").map((m) => m.silence_duration_ms);
+
+describe("withTimeouts", () => {
+  const chunk: TtsChunk = { pcm16: Buffer.alloc(2), sampleRate: 24000, isFinal: false };
+  it("gives up on a voice that never starts or stops half-way, and cancels it", async () => {
+    for (const pieces of [0, 2]) {
+      const abort = new AbortController();
+      const got: TtsChunk[] = [];
+      await assert.rejects(async () => {
+        for await (const c of withTimeouts(async function* () {
+          for (let i = 0; i < pieces; i++) yield chunk;
+          await new Promise(() => {});
+        }, abort, 30, 20)) got.push(c);
+      }, /tts_stopped/);
+      assert.equal(got.length, pieces);
+      assert.equal(abort.signal.aborted, true);
+    }
+  });
+  it("doesn't count the time its listener takes", async () => {
+    let got = 0;
+    for await (const _ of withTimeouts(async function* () { yield chunk; yield chunk; }, new AbortController(), 10, 10)) {
+      got++;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(got, 2);
+  });
+});
 
 describe("normalizePcmLoudness", () => {
   it("boosts quiet audio toward -16 LUFS without mutating input", () => {
@@ -199,7 +230,7 @@ describe("createSarvamTtsProvider", () => {
 });
 
 describe("createSarvamSttProvider", () => {
-  it("flushes after 6s continuous speech on next >=250ms pause", () => {
+  it("lets a 250ms pause end the turn after 6s of speech", () => {
     let clock = 0;
     const sockets: FakeWebSocket[] = [];
     const events: SttEvent[] = [];
@@ -229,38 +260,23 @@ describe("createSarvamSttProvider", () => {
 
     ws.open();
     const loud = makeSinePcm(320, 8000, 16000);
-    const silent = new Int16Array(320);
 
     // Speech starts at t=0 and continues past 6000ms
     stream.sendAudio(loud);
+    assert.deepEqual(updates(ws), []);
     clock = 6100;
     stream.sendAudio(loud);
-    assert.equal(
-      ws.sent.filter((m) => JSON.parse(m).event === "flush").length,
-      0,
-      "should not flush while still speaking before pause",
-    );
+    stream.sendAudio(loud);
+    assert.deepEqual(updates(ws), [250], "from now on a short pause ends the turn");
+    assert.equal(ws.sent.some((m) => JSON.parse(m).event === "flush"), false, "flush does nothing with vad endpointing");
 
-    // Pause begins at t=6150, still < 250ms at t=6350
-    clock = 6150;
-    stream.sendAudio(silent);
-    clock = 6350;
-    stream.sendAudio(silent);
-    assert.equal(
-      ws.sent.filter((m) => JSON.parse(m).event === "flush").length,
-      0,
-      "should wait for 250ms pause",
-    );
-
-    // Pause reaches 250ms at t=6400 -> flush!
-    clock = 6400;
-    stream.sendAudio(silent);
-    assert.equal(ws.sent.filter((m) => JSON.parse(m).event === "flush").length, 1);
+    ws.serverMessage({ event: "vad.speech_end" });
+    assert.deepEqual(updates(ws), [250, 600], "the next turn may pause again");
 
     stream.close();
   });
 
-  it("forces flush at 12s hard cap even without any pause", () => {
+  it("ends the turn after 12s even without any pause", () => {
     let clock = 0;
     const sockets: FakeWebSocket[] = [];
     const stt = createSarvamSttProvider({
@@ -286,11 +302,14 @@ describe("createSarvamSttProvider", () => {
     stream.sendAudio(loud);
     clock = 11900;
     stream.sendAudio(loud);
-    assert.equal(ws.sent.filter((m) => JSON.parse(m).event === "flush").length, 0);
+    const silence = () => ws.sent.map((m) => JSON.parse(m)).filter((m) => m.event === "audio_input")
+      .map((m) => Buffer.from(m.audio, "base64")).filter((b) => b.every((x) => x === 0));
+    assert.equal(silence().length, 0);
 
     clock = 12000;
     stream.sendAudio(loud);
-    assert.equal(ws.sent.filter((m) => JSON.parse(m).event === "flush").length, 1);
+    assert.deepEqual(silence().map((b) => b.length / 32), [400], "400ms of silence, more than the 250ms that end a turn");
+    assert.deepEqual(updates(ws), [250]);
 
     stream.close();
   });
@@ -352,12 +371,66 @@ describe("createSarvamSttProvider", () => {
 
     assert.deepEqual(replayed, [recentFrame1, recentFrame2]);
 
-    // Fatal close code 1003 must not trigger reconnect
-    ws2.serverClose(1003);
-    await new Promise((r) => setTimeout(r, 50));
-    assert.equal(sockets.length, 2);
-    assert.equal(events.some((e) => e.type === "error" && e.error === "ws_closed_1003"), true);
+    stream.close();
+  });
 
+  const openStt = (extra: object = {}) => {
+    const sockets: FakeWebSocket[] = [];
+    const events: SttEvent[] = [];
+    const stt = createSarvamSttProvider({
+      apiKey: "sk-test",
+      reconnectDelayMs: 5,
+      refusedDelaysMs: [5, 5],
+      createWebSocket: (url, protocols) => {
+        sockets.push(new FakeWebSocket(url, protocols));
+        return sockets.at(-1)!;
+      },
+      ...extra,
+    });
+    const stream = stt.openStream({ direction: "shopper", languageCode: "te-IN", onEvent: (e) => events.push(e) });
+    return { sockets, events, stream };
+  };
+  const errors = (events: SttEvent[]) => events.filter((e) => e.type === "error").map((e) => e.error);
+  const soon = () => new Promise((r) => setTimeout(r, 30));
+
+  it("tries again after a rate limit (1003), but not for ever", async () => {
+    const { sockets, events, stream } = openStt();
+    for (let i = 0; i < 3; i++) {
+      assert.equal(sockets.length, i + 1);
+      assert.deepEqual(errors(events), []);
+      sockets[i].open();
+      sockets[i].serverClose(1003);
+      await soon();
+    }
+    assert.equal(sockets.length, 3);
+    assert.deepEqual(errors(events), ["ws_closed_1003"]);
+    stream.close();
+  });
+
+  it("gives up at once on a bad key or bad settings", async () => {
+    for (const [code, error] of [[1003, "invalid_subscription_key"], [4000, "invalid_request"]] as const) {
+      const { sockets, events, stream } = openStt();
+      sockets[0].open();
+      sockets[0].serverMessage({ event: "error", code: error, is_fatal: true });
+      sockets[0].serverClose(code);
+      await soon();
+      assert.equal(sockets.length, 1);
+      assert.deepEqual(errors(events), [error, `ws_closed_${code}`]);
+      stream.close();
+    }
+  });
+
+  it("keeps what is said while the first connection opens", () => {
+    const { sockets, stream } = openStt();
+    const frames = [Buffer.from([1, 2]), Buffer.from([3, 4])];
+    for (const f of frames) stream.sendAudio(f);
+    assert.deepEqual(sockets[0].sent, []);
+    sockets[0].open();
+    stream.sendAudio(Buffer.from([5, 6]));
+    assert.deepEqual(
+      sockets[0].sent.map((m) => Buffer.from(JSON.parse(m).audio, "base64")),
+      [...frames, Buffer.from([5, 6])],
+    );
     stream.close();
   });
 

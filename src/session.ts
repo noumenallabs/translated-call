@@ -23,6 +23,7 @@ import {
 } from "./languages.ts";
 import type { Gender, Turn } from "./prompt.ts";
 import { isSayAgain } from "./say-again.ts";
+import { withTimeouts } from "./vendors/stream-timeout.ts";
 import type {
   Direction,
   SttEvent,
@@ -187,6 +188,25 @@ type CachedAudio = {
 
 const MAX_CONTEXT_TURNS = 3;
 const DEFAULT_TURN_TAKING_CAP_MS = 1500;
+/** Lines that may wait behind a slow one, per direction. Older ones are given up. */
+const MAX_WAITING_LINES = 8;
+
+/**
+ * The customer languages in which the privacy notice was made for a call, across its reconnects.
+ * `resumed`: the call began before this process did, so the extension's word is taken for it.
+ * Holds only random ids and language codes.
+ */
+type Notices = { langs: Set<Lang>; resumed: boolean };
+const noticesByCall = new Map<string, Notices>();
+const MAX_REMEMBERED_CALLS = 500;
+
+function noticesFor(callId: string, parentCallId?: string): Notices {
+  const known = parentCallId === undefined ? undefined : noticesByCall.get(parentCallId);
+  const notices = known ?? { langs: new Set<Lang>(), resumed: parentCallId !== undefined };
+  noticesByCall.set(callId, notices);
+  if (noticesByCall.size > MAX_REMEMBERED_CALLS) noticesByCall.delete(noticesByCall.keys().next().value!);
+  return notices;
+}
 
 export class CallSession {
   private readonly store: StoreConfig;
@@ -210,6 +230,7 @@ export class CallSession {
   private paused = false;
   private shopperOpen = false;
   private greetingDone = false;
+  private notices: Notices = { langs: new Set(), resumed: false };
   private duckOriginal = false;
   private status: SessionStatus = "idle";
   private lastTurnMs: number | null = null;
@@ -303,6 +324,7 @@ export class CallSession {
   private openSttStream(direction: Direction): void {
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     const languageCode = sttCode(lang);
+    const gen = this.callGen;
     const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
     if (existing) return;
 
@@ -310,7 +332,7 @@ export class CallSession {
       direction,
       languageCode,
       onEvent: (ev: SttEvent) => {
-        void this.handleSttEvent(ev);
+        if (this.callGen === gen) void this.handleSttEvent(ev);
       },
     });
 
@@ -357,6 +379,7 @@ export class CallSession {
           typeof msg.parentCallId === "string" && msg.parentCallId.trim()
             ? msg.parentCallId.trim()
             : undefined;
+        this.notices = noticesFor(this.callId, this.parentCallId);
         this.metricsPersistedForCall = false;
         this.startMs = this.now();
         this.callActive = true;
@@ -449,14 +472,28 @@ export class CallSession {
             message: "Greeting audio failed. You can retry Greet.",
             direction: "shopper",
           });
+        } else {
+          this.notices.langs.add(this.shopperLang);
         }
         return;
       }
 
       case "call.greeting_done": {
         if (!this.callActive) return;
+        // Nothing the customer says may be used before they heard the notice in their language.
+        if (!this.notices.resumed && !this.notices.langs.has(this.shopperLang)) {
+          this.emit({
+            type: "notice",
+            level: "error",
+            code: "greeting_missing",
+            message: "The customer has not heard the greeting in this language yet.",
+            direction: "shopper",
+          });
+          return;
+        }
         this.greetingDone = true;
         this.shopperOpen = true;
+        this.loopGuard.reset(); // the greeting has been heard; the next voice starts at once
         this.status = this.paused ? "paused" : "listening";
         // Open shopper STT stream ONLY after greeting finishes (SPEC 4.5, 11).
         this.openSttStream("shopper");
@@ -473,6 +510,13 @@ export class CallSession {
       case "call.pause": {
         if (!this.callActive) return;
         this.paused = typeof msg.paused === "boolean" ? msg.paused : !this.paused;
+        if (this.paused) {
+          this.abortInFlight();
+          this.clearPendingTimers();
+          this.pendingQueue = { shopper: [], stylist: [] };
+          this.flushingDirection = { shopper: false, stylist: false };
+          this.shopperSpeaking = false;
+        }
         this.status = this.paused
           ? "paused"
           : this.greetingDone
@@ -786,7 +830,12 @@ export class CallSession {
         }
 
         // Queue lines in the same direction and merge if another arrives while processing.
-        this.pendingQueue[ev.direction].push(text);
+        const waiting = this.pendingQueue[ev.direction];
+        waiting.push(text);
+        if (waiting.length > MAX_WAITING_LINES) {
+          waiting.shift();
+          this.emitFailure("translation_failed", ev.direction);
+        }
         if (!this.flushingDirection[ev.direction]) {
           await this.drainDirectionQueue(ev.direction);
         }
@@ -797,13 +846,15 @@ export class CallSession {
 
   private async drainDirectionQueue(direction: Direction): Promise<void> {
     const gen = this.callGen;
-    this.flushingDirection[direction] = true;
+    const flushing = this.flushingDirection; // replaced when the call is paused or started anew
+    flushing[direction] = true;
     try {
       while (
         this.pendingQueue[direction].length > 0 &&
         this.callActive &&
         !this.disposed &&
-        this.callGen === gen
+        this.callGen === gen &&
+        this.flushingDirection === flushing
       ) {
         // Merge any queued lines in the same direction (SPEC 7.5).
         const mergedText = this.pendingQueue[direction].splice(0).join(" ").trim();
@@ -811,10 +862,20 @@ export class CallSession {
         await this.processFinalTurn(direction, mergedText, gen);
       }
     } finally {
-      if (this.callGen === gen) {
-        this.flushingDirection[direction] = false;
-      }
+      flushing[direction] = false;
     }
+  }
+
+  /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
+  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction): void {
+    this.emit({ type: "tick", kind: "alert" });
+    this.emit({
+      type: "notice",
+      level: "error",
+      code,
+      message: code === "voice_failed" ? "Voice failed. Repeat to retry." : "Please say that again.",
+      direction,
+    });
   }
 
   private async processFinalTurn(
@@ -968,13 +1029,7 @@ export class CallSession {
         failed: true,
         fallbackUsed: false,
       });
-      this.emit({
-        type: "notice",
-        level: "error",
-        code: "translation_failed",
-        message: "Please say that again.",
-        direction,
-      });
+      this.emitFailure("translation_failed", direction);
       this.emit({
         type: "turn.final",
         turnId,
@@ -1041,13 +1096,7 @@ export class CallSession {
         failed: true,
         fallbackUsed: result.fallbackUsed,
       });
-      this.emit({
-        type: "notice",
-        level: "error",
-        code: "translation_failed",
-        message: "Please say that again.",
-        direction,
-      });
+      this.emitFailure("translation_failed", direction);
       this.emit({
         type: "turn.final",
         turnId,
@@ -1166,13 +1215,7 @@ export class CallSession {
     });
 
     if (!ok) {
-      this.emit({
-        type: "notice",
-        level: "error",
-        code: "voice_failed",
-        message: "Voice failed. Repeat to retry.",
-        direction: playbackDirection,
-      });
+      this.emitFailure("voice_failed", playbackDirection);
     }
 
     if (playbackDirection === "shopper" && !this.paused) {
@@ -1200,7 +1243,8 @@ export class CallSession {
       this.pendingShopperWait.texts.push(text);
       this.pendingShopperWait.turnIds.push(turnId);
     }
-    this.schedulePendingShopperFlush();
+    if (this.pendingShopperWait.texts.length >= MAX_WAITING_LINES) void this.flushPendingShopperAudio();
+    else this.schedulePendingShopperFlush();
   }
 
   private schedulePendingShopperFlush(): void {
@@ -1254,13 +1298,9 @@ export class CallSession {
     }
 
     if (!ok) {
-      this.emit({
-        type: "notice",
-        level: "error",
-        code: "voice_failed",
-        message: "Voice failed. Repeat to retry.",
-        direction: "shopper",
-      });
+      const turn = this.turnMetrics.find((t) => `${this.callId}-t${t.seq}` === turnId);
+      if (turn) turn.failed = turn.flagged = true;
+      this.emitFailure("voice_failed", "shopper");
     }
 
     if (!this.paused) {
@@ -1331,7 +1371,7 @@ export class CallSession {
     if (this.lastCustomerText) {
       const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
       const pace = getPaceForListener(this.store, "shopper");
-      await this.synthesizeAndEmit({
+      const ok = await this.synthesizeAndEmit({
         turnId,
         direction: "shopper",
         lang: this.shopperLang,
@@ -1343,6 +1383,9 @@ export class CallSession {
         callGen: gen,
         voiceGen,
       });
+      if (!ok && !this.disposed && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
+        this.emitFailure("voice_failed", "shopper");
+      }
       if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
         this.status = "your_turn";
         this.emit({ type: "tick", kind: "your_turn" });
@@ -1396,13 +1439,17 @@ export class CallSession {
     this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), estimatedDurationMs);
 
     try {
-      const stream: AsyncIterable<TtsChunk> = this.tts.synthesize({
-        text: opts.text,
-        languageCode,
-        voice: opts.voice,
-        pace: opts.pace,
-        signal: abort.signal,
-      });
+      const stream: AsyncIterable<TtsChunk> = withTimeouts(
+        () =>
+          this.tts.synthesize({
+            text: opts.text,
+            languageCode,
+            voice: opts.voice,
+            pace: opts.pace,
+            signal: abort.signal,
+          }),
+        abort,
+      );
 
       for await (const chunk of stream) {
         if (
@@ -1465,7 +1512,7 @@ export class CallSession {
         this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), actualDurationMs);
       }
 
-      return firstSeen;
+      return totalSamples > 0;
     } catch {
       return false;
     } finally {

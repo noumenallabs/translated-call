@@ -1,7 +1,7 @@
 // Translation wrapper with number lock, 2.0s primary timeout, and one fallback retry (SPEC 7.4).
 // Privacy: never logs or leaks source/translated text content in errors.
 import {
-  checkPlaceholders,
+  checkNumbers,
   hasUnlockedNumberWord,
   formatNumber,
   lockNumbers,
@@ -18,8 +18,6 @@ export type CreateTranslatorOptions = {
   timeoutMs?: number;
   storeWords?: string[];
 };
-
-const STRAY_PLACEHOLDER = /⟦\s*N\d+\s*⟧/g;
 
 function sanitizeErrorCode(err: unknown, timedOut: boolean): string {
   if (timedOut) return "timeout";
@@ -59,7 +57,11 @@ async function callWithTimeout(
   timer.unref?.();
 
   try {
-    const raw = await candidate.translate(input, controller.signal);
+    // Not every candidate stops when told to, so don't wait for it either.
+    const raw = await Promise.race([
+      candidate.translate(input, controller.signal),
+      new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })),
+    ]);
     const trimmed = raw.trim();
     if (!trimmed) {
       throw new Error("empty_translation");
@@ -109,7 +111,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         };
       }
 
-      const { masked, numbers } = lockNumbers(sourceText, req.src);
+      const { masked, numbers, unsure } = lockNumbers(sourceText, req.src);
       const speakerRole = req.direction;
       const listenerRole = req.direction === "shopper" ? "stylist" : "shopper";
 
@@ -126,33 +128,33 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         storeWords,
       };
 
-      const flags: TranslationFlag[] = [];
-      let rawOutput: string | null = null;
-      let fallbackUsed = false;
-      let primaryError: string | undefined;
-      let fallbackError: string | undefined;
-
-      try {
-        rawOutput = await callWithTimeout(primary, input, timeoutMs, req.signal);
-      } catch (err) {
-        primaryError = err instanceof Error ? err.message : "translation_error";
-      }
-
-      if (rawOutput === null && fallback && !req.signal?.aborted) {
-        fallbackUsed = true;
-        flags.push("fallback");
+      // A price that is wrong, missing or invented must never be spoken: such a translation counts as failed.
+      const attempt = async (candidate: Candidate): Promise<{ output: string } | { error: string }> => {
         try {
-          rawOutput = await callWithTimeout(fallback, input, timeoutMs, req.signal);
+          const output = await callWithTimeout(candidate, input, timeoutMs, req.signal);
+          return checkNumbers(output, numbers, masked, req.src, req.dst) ? { output } : { error: "numbers_changed" };
         } catch (err) {
-          fallbackError = err instanceof Error ? err.message : "translation_error";
+          return { error: err instanceof Error ? err.message : "translation_error" };
+        }
+      };
+
+      const flags: TranslationFlag[] = [];
+      const errorParts: string[] = [];
+      let result = await attempt(primary);
+      let fallbackUsed = false;
+      if ("error" in result) {
+        errorParts.push(`primary:${result.error}`);
+        if (fallback && !req.signal?.aborted) {
+          fallbackUsed = true;
+          flags.push("fallback");
+          result = await attempt(fallback);
+          if ("error" in result) errorParts.push(`fallback:${result.error}`);
         }
       }
 
       const durationMs = Math.max(0, Date.now() - startMs);
 
-      if (rawOutput === null) {
-        const errorParts = [`primary:${primaryError ?? "failed"}`];
-        if (fallback) errorParts.push(`fallback:${fallbackError ?? "failed"}`);
+      if ("error" in result) {
         return {
           sourceText,
           translatedText: "",
@@ -165,18 +167,14 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         };
       }
 
-      const check = checkPlaceholders(rawOutput, numbers);
       // Prices said in words can only be locked in some languages; ask the owner to confirm the rest.
-      if (!check.ok || hasUnlockedNumberWord(masked, req.src)) {
+      if (unsure || hasUnlockedNumberWord(masked, req.src)) {
         flags.push("check_number");
       }
 
-      const restored = restoreNumbers(rawOutput, numbers);
+      const restored = restoreNumbers(result.output, numbers);
       const displayText = normalizeDisplayText(restored, numbers);
-      const translatedText = restored
-        .replace(STRAY_PLACEHOLDER, "")
-        .replace(/\s{2,}/g, " ")
-        .trim();
+      const translatedText = restored.replace(/\s{2,}/g, " ").trim();
 
       return {
         sourceText,

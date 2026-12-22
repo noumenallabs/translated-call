@@ -1,6 +1,14 @@
-// Echo / feedback loop guard for both directions (SPEC 6.4).
-// Compares incoming transcripts against lines played in the last 10 s for that direction.
-// Uses threshold 0.8 normally, and 0.6 while that direction's voice is playing + 1 s grace.
+// Drops a transcript that is our own voice coming back through a microphone (SPEC 6.4).
+//
+// The only echo that can be recognised by its words is a line played towards that same microphone: the
+// customer's phone hears our customer-language voice, the owner's laptop our owner-language voice. The
+// laptop also plays the customer's own voice, but that comes back in another language and script than we
+// played, so it can't be told from speech here (the browser's echo cancellation has to deal with it).
+//
+// Dropping a real answer is worse than translating an echo, so only text heard during or right after
+// playback is dropped, and never a short reply with a price or a question in it.
+import { isNativeNumber } from "./number-words.ts";
+import { numberValues } from "./numbers.ts";
 
 export type LoopDirection = "shopper" | "stylist";
 
@@ -17,15 +25,25 @@ export type LoopGuard = {
   reset(): void;
 };
 
-const WINDOW_MS = 10_000;
+// The page plays the line a little later than we send it, and the transcript follows the pause after it.
+const ECHO_TAIL_MS = 4_000;
 const PLAYING_TAIL_MS = 1_000;
 const NORMAL_THRESHOLD = 0.8;
 const PLAYING_THRESHOLD = 0.6;
 // Short 1-2 word acknowledgements (e.g. "ठीक है", "సరే") frequently mirror what was just played.
 const MIN_DROP_TOKENS = 3;
+const SHORT_REPLY_TOKENS = 6;
+const QUESTION_WORDS = new Set(
+  ("how what which when where why " +
+    "ఎంత ఏమిటి ఏంటి ఏది ఎప్పుడు ఎక్కడ ఎందుకు ఎన్ని क्या कितना कितनी कितने कब कहाँ क्यों कौन कौनसा " +
+    "என்ன எவ்வளவு எப்போ எங்க எங்கே ஏன் எத்தனை ಎಷ್ಟು ಏನು ಯಾವ ಯಾವಾಗ ಎಲ್ಲಿ ಯಾಕೆ എത്ര എന്ത് എന്താ ഏത് എപ്പോൾ എവിടെ " +
+    "काय किती कधी कुठे कोणता कोणती का কত কী কি কোন কবে কোথায় કેટલા કેટલી કેટલું શું ક્યારે ક્યાં કયો કઈ " +
+    "ਕੀ ਕਿੰਨਾ ਕਿੰਨੇ ਕਿੰਨੀ ਕਦੋਂ ਕਿੱਥੇ ਕਿਹੜਾ କେତେ କଣ କେବେ କେଉଁ କେଉଁଠି").normalize("NFC").split(" "),
+);
 
 type PlayedEntry = {
   norm: string;
+  numbers: string;
   tokens: Set<string>;
   playedAtMs: number;
   endsAtMs: number;
@@ -76,6 +94,8 @@ function tokenJaccard(a: Set<string>, b: Set<string>): number {
   return union === 0 ? 0 : inter / union;
 }
 
+const numbersIn = (text: string) => numberValues(text).join(" ");
+
 export function createLoopGuard(): LoopGuard {
   const history: Record<LoopDirection, PlayedEntry[]> = {
     shopper: [],
@@ -84,7 +104,7 @@ export function createLoopGuard(): LoopGuard {
 
   function prune(direction: LoopDirection, nowMs: number): void {
     history[direction] = history[direction].filter(
-      (entry) => nowMs - entry.playedAtMs <= WINDOW_MS || nowMs <= entry.endsAtMs + PLAYING_TAIL_MS,
+      (entry) => nowMs <= entry.endsAtMs + ECHO_TAIL_MS,
     );
   }
 
@@ -93,12 +113,20 @@ export function createLoopGuard(): LoopGuard {
       prune(direction, nowMs);
       const norm = normalize(text);
       if (!norm) return;
-      const tokens = new Set(norm.split(" "));
+      const last = history[direction].at(-1);
+      // Recorded when its voice starts to arrive, and again once its length is known.
+      if (last?.norm === norm && nowMs <= last.endsAtMs) {
+        last.endsAtMs = Math.max(last.playedAtMs, nowMs) + Math.max(0, durationMs);
+        return;
+      }
+      // Lines are played one after the other.
+      const startsAtMs = Math.max(nowMs, last?.endsAtMs ?? 0);
       history[direction].push({
         norm,
-        tokens,
-        playedAtMs: nowMs,
-        endsAtMs: nowMs + Math.max(0, durationMs),
+        numbers: numbersIn(text),
+        tokens: new Set(norm.split(" ")),
+        playedAtMs: startsAtMs,
+        endsAtMs: startsAtMs + Math.max(0, durationMs),
       });
     },
 
@@ -114,7 +142,11 @@ export function createLoopGuard(): LoopGuard {
       if (!norm || entries.length === 0) {
         return { drop: false, similarity: 0, threshold };
       }
-      const tokens = new Set(norm.split(" "));
+      const words = norm.split(" ");
+      const tokens = new Set(words);
+      const numbers = numbersIn(text);
+      const isShortAnswer = words.length <= SHORT_REPLY_TOKENS &&
+        (/[?？\p{Nd}]/u.test(text) || numbers !== "" || words.some((w) => QUESTION_WORDS.has(w) || isNativeNumber(w)));
 
       let maxSim = 0;
       let matchedDrop = false;
@@ -132,7 +164,9 @@ export function createLoopGuard(): LoopGuard {
         // Require at least MIN_DROP_TOKENS to avoid dropping brief acknowledgements ("ठीक है", "సరే").
         // Use strict > for PLAYING_THRESHOLD so an exact 3/5 (0.6) price echo is not dropped.
         const exceedsThreshold = entryIsPlaying ? sim > entryThreshold : sim >= entryThreshold;
-        if (tokens.size >= MIN_DROP_TOKENS && exceedsThreshold) {
+        // The same sentence with another price is a counter-offer.
+        const canBeEcho = nowMs >= entry.playedAtMs && !isShortAnswer && (numbers === "" || numbers === entry.numbers);
+        if (canBeEcho && tokens.size >= MIN_DROP_TOKENS && exceedsThreshold) {
           if (!matchedDrop || sim > matchedSim || (sim === matchedSim && entryIsPlaying && !hitPlaying)) {
             matchedDrop = true;
             matchedSim = sim;
