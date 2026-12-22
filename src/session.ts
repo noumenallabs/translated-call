@@ -226,6 +226,25 @@ type SpeakOptions = {
   onFirstChunk?: () => void;
 };
 
+const CLOCK_TIME = /(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])/g;
+
+/**
+ * The number check for a line made without placeholders. Clock times that both sides write as
+ * digits are compared exactly and set aside; checkNumbers only reads them loosely.
+ */
+export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): boolean {
+  const times = (text: string) =>
+    [...text.matchAll(CLOCK_TIME)].map((m) => `${Number(m[1])}:${m[2]}`).sort().join(" ");
+  const before = times(heard);
+  const after = times(said);
+  if (before && after) {
+    if (before !== after) return false;
+    heard = heard.replace(CLOCK_TIME, " ");
+    said = said.replace(CLOCK_TIME, " ");
+  }
+  return checkNumbers(said, [], heard, src, dst);
+}
+
 const MAX_CONTEXT_TURNS = 3;
 const DEFAULT_TURN_TAKING_CAP_MS = 1500;
 /** Lines that may wait behind a slow one, per direction. Older ones are given up. */
@@ -516,7 +535,7 @@ export class CallSession {
     const stopped = line.voiceGen !== this.voiceGen;
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
     // The engine cannot lock numbers, so compare what was heard with what was said.
-    const wrong = !checkNumbers(translatedText, [], sourceText, srcLang, dstLang);
+    const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
     // A line for the customer that has no transcript can't be checked.
     const blocked = listener === "shopper" && (wrong || !translatedText);
     const flags: TurnFlag[] = blocked ? ["check_number", "failed"] : wrong ? ["check_number"] : [];

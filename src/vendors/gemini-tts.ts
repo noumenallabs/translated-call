@@ -1,8 +1,12 @@
 // Gemini text to speech, used for the spoken notice when there is no Sarvam key.
 // https://ai.google.dev/gemini-api/docs/generate-content/speech-generation
 //
-// Only fixed lines are spoken with it, so each is kept in memory and asked for once.
+// Only fixed lines are spoken with it, so each is kept in memory and asked for once. The free tier
+// allows very few requests a day, so lines marked safe to store (no names) are also kept on disk.
 
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { TtsChunk, TtsProvider } from "./types.ts";
 
 export const GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -14,14 +18,46 @@ export function createGeminiTtsProvider(opts: {
   model?: string;
   url?: string;
   fetch?: typeof fetch;
+  cacheDir?: string;
+  /** Which lines may be written to disk. */
+  mayStore?: (text: string) => boolean;
 }): TtsProvider {
   const model = opts.model ?? DEFAULT_GEMINI_TTS_MODEL;
   const request = opts.fetch ?? fetch;
   const spoken = new Map<string, TtsChunk[]>();
+  const fileFor = (text: string) =>
+    opts.cacheDir && opts.mayStore?.(text)
+      ? join(opts.cacheDir, `${createHash("sha256").update(`${model}\n${VOICE}\n${text}`).digest("hex")}.pcm`)
+      : null;
+
+  /** The file is the sample rate on one line, then the PCM16. */
+  async function stored(file: string): Promise<TtsChunk[] | null> {
+    try {
+      const data = await readFile(file);
+      const end = data.indexOf(10);
+      const sampleRate = Number(data.subarray(0, end));
+      if (end < 0 || !sampleRate) return null;
+      return [{ pcm16: data.subarray(end + 1), sampleRate, isFinal: true }];
+    } catch {
+      return null;
+    }
+  }
+
+  async function store(file: string, chunks: TtsChunk[]): Promise<void> {
+    try {
+      await mkdir(opts.cacheDir!, { recursive: true });
+      const audio = Buffer.concat([Buffer.from(`${chunks[0]!.sampleRate}\n`), ...chunks.map((c) => c.pcm16)]);
+      await writeFile(`${file}.tmp`, audio);
+      await rename(`${file}.tmp`, file);
+    } catch {
+      console.warn("gemini-tts: could not save the greeting audio");
+    }
+  }
 
   return {
     async *synthesize({ text, signal }) {
-      const known = spoken.get(text);
+      const file = fileFor(text);
+      const known = spoken.get(text) ?? (file ? await stored(file) : null);
       if (known) {
         yield* known;
         return;
@@ -70,6 +106,7 @@ export function createGeminiTtsProvider(opts: {
       held.isFinal = true;
       chunks.push(held);
       spoken.set(text, chunks);
+      if (file) await store(file, chunks);
       yield held;
     },
   };

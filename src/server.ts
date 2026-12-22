@@ -7,8 +7,8 @@ import { claude } from "./candidates/claude.ts";
 import { gemini } from "./candidates/gemini.ts";
 import { sarvamChat, sarvamTranslate } from "./candidates/sarvam.ts";
 import type { Candidate } from "./candidates/types.ts";
-import { loadConfig, type AppConfig } from "./config.ts";
-import { CUSTOMER_LANGS, LANGS, OWNER_LANGS } from "./languages.ts";
+import { loadConfig, renderTemplate, type AppConfig } from "./config.ts";
+import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
 import {
   CallSession,
   type ClientMessage,
@@ -139,11 +139,18 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
     const absent = (): never => {
       throw new Error("no_pipeline_without_sarvam");
     };
+    const nameless = new Set(CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, true), {})));
     return {
       pipeline: false,
       stt: { openStream: absent },
       translator: { translate: absent },
-      tts: createGeminiTtsProvider({ apiKey: config.geminiLive.apiKey, model: config.geminiLive.ttsModel }),
+      tts: createGeminiTtsProvider({
+        apiKey: config.geminiLive.apiKey,
+        model: config.geminiLive.ttsModel,
+        cacheDir: "cache/notices",
+        // Only greetings with no name in them.
+        mayStore: (text) => nameless.has(text),
+      }),
       live: createGeminiLiveTranslator(config.geminiLive),
     };
   }

@@ -35,7 +35,7 @@ export type GeminiLiveOptions = {
   apiKey: string;
   model?: string;
   url?: string;
-  /** Quiet time after the last translated audio or text that ends a line. */
+  /** Quiet time, in the translation and in what is heard, that ends a line. */
   turnGapMs?: number;
   setupTimeoutMs?: number;
 };
@@ -57,7 +57,8 @@ function isSilent(pcm: Buffer): boolean {
 export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTranslator {
   const model = opts.model ?? DEFAULT_GEMINI_LIVE_MODEL;
   const url = opts.url ?? GEMINI_LIVE_URL;
-  const turnGapMs = opts.turnGapMs ?? 900;
+  // Real calls showed 900 ms cutting Telugu sentences in two.
+  const turnGapMs = opts.turnGapMs ?? 1500;
   const setupTimeoutMs = opts.setupTimeoutMs ?? 5000;
 
   return {
@@ -193,7 +194,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
         const content = msg.serverContent;
         if (!content) return;
-        if (content.inputTranscription?.text) sourceText += content.inputTranscription.text;
+        if (content.inputTranscription?.text) {
+          sourceText += content.inputTranscription.text;
+          // Still talking: a pause in the translation is not the end of the line.
+          if (gapTimer) extendTurn();
+        }
         if (content.outputTranscription?.text) {
           translatedText += content.outputTranscription.text;
           extendTurn();

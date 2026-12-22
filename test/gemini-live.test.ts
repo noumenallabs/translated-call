@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { describe, it } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig, loadStoreConfig, renderTemplate } from "../src/config.ts";
-import { CallSession, type ServerEvent } from "../src/session.ts";
+import { CallSession, sameNumbers, type ServerEvent } from "../src/session.ts";
 import { createGeminiLiveTranslator, type LiveEvent } from "../src/vendors/gemini-live.ts";
 import { createGeminiTtsProvider } from "../src/vendors/gemini-tts.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
@@ -287,5 +290,57 @@ describe("Gemini speech", () => {
       assert.deepEqual(got, [[4, false], [6, true]]);
     }
     assert.equal(requests, 1);
+  });
+});
+
+describe("what a real run turned up", () => {
+  it("keeps a line open while the speaker is still being transcribed", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 80 }).open({
+      target: "hi",
+      onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    const ws = g.sockets[0]!.ws;
+    g.say(ws, g.audio(loud));
+    for (let i = 0; i < 6; i++) {
+      await sleep(30);
+      g.say(ws, { inputTranscription: { text: "word " } });
+    }
+    assert.equal(events.some((e) => e.type === "turn_end"), false);
+    await until(() => events.some((e) => e.type === "turn_end"));
+    stream.close();
+    g.close();
+  });
+
+  it("passes the same clock time and blocks a different one", () => {
+    assert.equal(sameNumbers("pay by 5:30", "शाम 5:30 बजे तक", "en", "hi"), true);
+    assert.equal(sameNumbers("pay by 5:30", "शाम 6:30 बजे तक", "en", "hi"), false);
+    assert.equal(sameNumbers("pay 1500 by 5:30", "5:30 बजे तक 500 दें", "en", "hi"), false);
+  });
+
+  it("keeps a nameless greeting on disk, and no other line", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "notices-"));
+    let requests = 0;
+    const provider = () =>
+      createGeminiTtsProvider({
+        apiKey: "k",
+        cacheDir: dir,
+        mayStore: (text) => text === "hello",
+        fetch: async () => {
+          requests++;
+          const inlineData = { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(8).toString("base64") };
+          return new Response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ inlineData }] } }] })}\n`);
+        },
+      });
+    for (const text of ["hello", "hello", "hello Asha", "hello Asha"]) {
+      for await (const c of provider().synthesize({ text, languageCode: "hi-IN", voice: "", pace: 1 })) {
+        assert.equal(c.pcm16.length, 8);
+      }
+    }
+    assert.equal(requests, 3);
+    assert.equal(readdirSync(dir).length, 1);
+    rmSync(dir, { recursive: true });
   });
 });
