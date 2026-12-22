@@ -166,12 +166,7 @@ describe("CallSession with a live engine", () => {
   });
 
   it("needs a key when selected", () => {
-    const env = {
-      SARVAM_API_KEY: "s",
-      STORE_LINK_TOKEN: "x".repeat(32),
-      STORE_PIN: "123456",
-      TRANSLATION_ENGINE: "gemini-live",
-    };
+    const env = { SARVAM_API_KEY: "s", TRANSLATION_ENGINE: "gemini-live" };
     assert.throws(() => loadConfig(env), /GEMINI_API_KEY/);
     assert.equal(loadConfig({ ...env, GEMINI_API_KEY: "g" }).geminiLive?.apiKey, "g");
     assert.equal(loadConfig({ ...env, TRANSLATION_ENGINE: "sarvam" }).geminiLive, undefined);
