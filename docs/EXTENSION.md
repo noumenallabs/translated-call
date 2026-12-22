@@ -1,0 +1,84 @@
+# Translation inside WhatsApp Web: how the parts fit
+
+The owner starts a call in WhatsApp Web. A small popup shows on the call with a voice animation, an on/off
+toggle and a language list. Everything else happens in the background. There is no separate website.
+
+```
+WhatsApp Web tab (page world)       extension                              laptop
+page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebSocket --> src/server.ts
+                                    popup.js (draws the popup)
+```
+
+| File | Job |
+|---|---|
+| `extension/page.js` | Page world. Swaps WhatsApp's microphone for a mix we control, taps the customer's voice, plays translated voices, reports the call state. No network, no UI. |
+| `extension/relay.js` | Isolated world. Passes messages between `page.js` and `background.js`; mounts the popup where the call shows. |
+| `extension/popup.js` | Isolated world. Draws the popup into a given document. Knows nothing about audio or network. |
+| `extension/background.js` | Service worker. Decides what happens: one WebSocket per call, greeting, on/off, languages, reconnecting. |
+| `extension/languages.js` | Language codes and names (a test keeps it equal to `src/languages.ts`). |
+
+"owner" is the person using the laptop and "customer" the person called. On the server's WebSocket they are `stylist` and `shopper`.
+
+## What WhatsApp Web does (read from its live code, 2026-12-22)
+
+- Call audio does **not** arrive as RTCPeerConnection tracks. Its wasm engine plays through an `AudioWorkletNode` connected to
+  `AudioContext.destination`, or to a `MediaStreamAudioDestinationNode` feeding an `<audio>` element.
+- It opens the microphone with `getUserMedia`, in the tab or in the pop-out window (`targetWindow`).
+- `window.require('WAWebCallCollection')` holds `activeCall` and fires `change:activeCall` and `change:isInConnectedCall`.
+  `activeCall.selfMicMuted` is the owner's mute. `require` returns null until the module has loaded.
+- The call shows in a player inside the tab, a pop-out window (`/call/popout…` or `about:blank`), or a Document
+  picture-in-picture window. The call code always runs in the tab.
+- Its content security policy blocks the page from reaching our server. The extension's service worker is not blocked.
+
+## Rules that must hold
+
+1. Translation on: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
+2. Off means off: no audio leaves the browser, and the server session for the call is ended.
+3. Nothing from the customer is sent until the spoken notice (greeting) in their language has finished playing.
+   It plays once per call and customer language, by itself, as soon as the call is connected and translation is on.
+4. Muted in WhatsApp: the owner's voice is not sent for translation.
+5. If translation breaks (server gone, extension reloaded), the owner's own voice comes back and the popup says so. Never a silent call.
+6. No text, names or audio are stored or logged. Only the on/off choice's languages are remembered (`chrome.storage.local`).
+7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
+
+## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
+
+From the page, `{ __tc: 'page', type, ... }`:
+
+| type | fields | meaning |
+|---|---|---|
+| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean` | sent on every change and in answer to `hello` |
+| `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted or while a translation plays to the owner |
+| `level` | `value: 0..1` | loudest of all voices, about 15 a second while connected |
+| `voice-end` | `to: 'owner' \| 'customer'`, `id` | the queued voice with this id has finished playing |
+
+To the page, `{ __tc: 'ext', type, ... }`:
+
+| type | fields | meaning |
+|---|---|---|
+| `hello` | | ask for the current `call` |
+| `translate` | `on: boolean` | which voice the customer hears. The page starts at `false` |
+| `voice` | `to`, `id`, `pcm`, `sampleRate`, `last: boolean` | queue a translated voice; `last` closes the id |
+| `stop` | | drop everything queued |
+| `tick` | `kind: 'check_number' \| 'alert'` | small sound in the owner's ear only |
+
+## Messages: relay.js <-> background.js (port named `call`)
+
+The relay forwards the page's messages as they are. It also sends `{ type: 'window', kind: 'tab' \| 'popout' }` when it connects,
+and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang? }`. The background sends the page's messages above plus:
+
+| type | fields |
+|---|---|
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `popout: boolean` (a pop-out window is open) |
+| `level` | `value` |
+
+## popup.js
+
+Sets `globalThis.TcPopup = { mount(doc, { onSet }) }`. `mount` returns `{ update(state), level(value), remove() }`, where `state` is the message above.
+It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
+
+## Reaching the server
+
+`background.js` connects to `ws://127.0.0.1:8080/ws`. The server lets it in without a PIN only when the connection is from the same
+computer, is not behind a proxy, and the `Origin` is `chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi`. That id is fixed by `key` in the manifest,
+and a web page can't fake its origin. Any other client still needs the link code and PIN.
