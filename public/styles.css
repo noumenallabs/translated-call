@@ -648,8 +648,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .live-layout {
   height: 100vh;
-  display: grid;
-  grid-template-rows: auto auto 1fr auto auto;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
@@ -845,6 +845,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 /* Main 2-column workspace */
 .live-main {
+  flex: 1;
   display: grid;
   grid-template-columns: 1fr;
   gap: 16px;
