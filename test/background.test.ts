@@ -395,7 +395,10 @@ it("picks the call up after Chrome restarts the worker, without greeting again",
   const server = await startServer();
   const { worker, tab } = await startCall(server);
   worker.kill();
-  assert.deepEqual(worker.storage.session, { call: { id: "call-1", on: true, greeted: ["hi"] } });
+  assert.deepEqual(worker.storage.session, {
+    call: { id: "call-1", on: true, greeted: ["hi"], serverId: worker.storage.session.call.serverId },
+  });
+  assert.ok(worker.storage.session.call.serverId);
 
   const next = startWorker(server.port, worker.storage);
   const again = next.open();
@@ -599,4 +602,113 @@ it("does nothing outside calls", async () => {
   assert.equal(worker.sockets.size, 0);
   assert.equal(tab.last("translate")!.on, false);
   assert.equal(tab.last("state")!.call, false);
+});
+
+it("gives the voice back when the server keeps crashing", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  let crashing = true;
+  const crash = (async () => {
+    while (crashing) {
+      await sleep(150); // 1.5 s for the worker
+      await server.stop();
+      await server.start();
+    }
+  })();
+  await until(() => tab.last("state")!.problem === "Translator isn't running", "problem");
+  assert.equal(tab.last("translate")!.on, false);
+  const told = tab.of("translate").length;
+  await sleep(600);
+  assert.equal(tab.of("translate").length, told, "no flapping");
+  crashing = false;
+  await crash;
+  await until(() => tab.last("translate")!.on, "back by itself");
+});
+
+it("gives the voice back within seconds when the greeting is late, and switches over once it is there", async () => {
+  const server = await startServer((mock) => ({
+    tts: {
+      async *synthesize(opts) {
+        await sleep(900); // 9 s for the worker
+        yield* mock.tts.synthesize(opts);
+      },
+    },
+  }));
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  const start = Date.now();
+  tab.call("connected");
+  await until(() => tab.last("state")?.problem === "Greeting is delayed", "problem");
+  assert.ok(Date.now() - start < 600);
+  assert.equal(tab.last("translate")!.on, false);
+  await until(() => worker.count("call.greeting_done"), "greeting");
+  const types = tab.got.map((m) => (m.type === "translate" ? `translate ${m.on}` : m.type));
+  assert.ok(types.lastIndexOf("translate true") < types.indexOf("voice"), "switched over before it plays");
+  assert.equal(tab.last("state")!.problem, null);
+});
+
+it("doesn't take an empty greeting for the notice", async () => {
+  const server = await startServer(() => ({
+    tts: {
+      async *synthesize() {
+        yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: true };
+      },
+    },
+  }));
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  tab.call("connected");
+  await until(() => tab.last("state")?.problem === "Greeting didn't play", "problem");
+  assert.equal(worker.count("call.greeting_done"), 0);
+  assert.equal(tab.last("state")!.on, false);
+  tab.send({ type: "set", on: true });
+  await until(() => worker.count("call.greet") >= 3, "one click tries again");
+});
+
+it("forgets a greeting in another language when switched back during it", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  tab.playsVoices = false;
+  tab.send({ type: "set", customerLang: "ta" });
+  await until(() => tab.greetings().length === 2, "Tamil greeting");
+  tab.send({ type: "set", customerLang: "hi" });
+  await until(() => worker.count("call.greeting_done") === 2, "back to Hindi");
+  await sleep(2600);
+  tab.say("customer");
+  assert.equal(tab.greetings().length, 2);
+  await until(() => tab.last("state")!.problem === null, "no problem");
+  assert.equal(tab.last("state")!.problem, null);
+  assert.equal(tab.last("translate")!.on, true);
+});
+
+it("translates the customer after a worker restart, and greets again if the server was restarted without knowing", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  worker.kill();
+  const next = startWorker(server.port, worker.storage);
+  const again = next.open();
+  again.call("connected");
+  await until(() => next.count("call.greeting_done"), "picked up");
+  await sleep(50);
+  server.hears("shopper", "नमस्ते जी, आवाज़ आ रही है?");
+  await until(() => again.of("voice").some((m) => m.to === "owner" && m.last), "the customer's line");
+  assert.equal(tab.greetings().length + again.greetings().length, 1);
+
+  next.kill();
+  delete next.storage.session.call.serverId;
+  const third = startWorker(server.port, next.storage);
+  const later = third.open();
+  later.call("connected");
+  await until(() => later.greetings().length === 1, "greeted again");
+  await until(() => third.count("call.greeting_done") === 2, "open");
+});
+
+it("says so when WhatsApp has a microphone we can't switch", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false, raw: true });
+  await until(() => !tab.last("translate")!.on, "own voice");
+  assert.deepEqual([tab.last("state")!.status, tab.last("state")!.problem], ["off", "Can't use this microphone"]);
+  tab.call("connected");
+  await until(() => tab.last("translate")!.on, "translating again");
 });

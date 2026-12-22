@@ -48,9 +48,12 @@ used only for that. Wait until it ends, then speak in short sentences. Nothing t
 |---|---|
 | Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
-| Greeting didn't play | The customer hears your own voice. Switch off and on to try again. |
-| Speech service isn't working, Translation isn't working | The customer hears your own voice. Check the internet connection and your Sarvam credit, then switch off and on. |
-| Check the number | A price or size may be wrong. Say it again. |
+| Greeting is delayed | The customer hears your own voice until the greeting is ready. It then starts by itself. |
+| Greeting didn't play | Translation has switched off and the customer hears your own voice. Switch on to try again. |
+| Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
+| Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
+| Reconnecting | Wait a few seconds, then say it again. |
+| Check the number | A price or size may be wrong. Confirm it with the customer. |
 | Not translated. Say it again | The customer didn't hear your last sentence. |
 | Missed that. Ask them again | The customer's last sentence couldn't be translated. |
-| Translation stopped | Reload WhatsApp Web after the call. |
+| Translation stopped, Stopped. Reload the tab later | Reload WhatsApp Web after the call. |
