@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseCsv } from "../src/csv.ts";
 import type { Lang } from "../src/languages.ts";
-import { checkNumbers, hasUnlockedNumberWord, lockNumbers } from "../src/numbers.ts";
+import { checkNumbers, hasUnlockedNumberWord, lockNumbers, restoreNumbers } from "../src/numbers.ts";
 
 type Case = [said: string, src: Lang, translation: string, dst: Lang];
 const passes = ([said, src, translation, dst]: Case) => {
@@ -35,6 +35,10 @@ const WRONG: Case[] = [
   // Only the scale is understood
   ["மூணாஞ்சாயிரம் ரூபாய்", "ta", "500 rupees", "en"],
   ["மூணாஞ்சாயிரம் ரூபாய்", "ta", "okay", "en"],
+  ["மூணாஞ்சாயிரம் ரூபாய்", "ta", "5,000 rupees", "en"],
+  ["எழுநூத்தி அம்பது ரூபாய்", "ta", "7500 rupees", "en"],
+  ["പന്തീരായിരം രൂപ", "ml", "1,20,000 rupees", "en"],
+  ["முந்நூத்தம்பது ரூபாய்", "ta", "okay", "en"],
   // Two prices swapped, locked and in words
   ["saree 500 rupees, blouse 900 rupees", "en", "साड़ी ⟦N2⟧, ब्लाउज़ ⟦N1⟧", "hi"],
   ["saree 500, blouse 900", "en", "साड़ी ⟦N2⟧, ब्लाउज़ ⟦N1⟧", "hi"],
@@ -116,7 +120,20 @@ const RIGHT: Case[] = [
   ["ପାଞ୍ଚଶହ ଟଙ୍କା କମ କରନ୍ତୁ", "od", "please reduce it by 500 rupees", "en"],
   ["பதினஞ்சாயிரம் ரொம்ப அதிகம்", "ta", "fifteen thousand is too much", "en"],
   ["ஆயிரத்து ஐநூற்று ஐம்பது ரூபாய்", "ta", "1,550 rupees", "en"],
-  ["மூணாஞ்சாயிரம் ரூபாய்", "ta", "5,000 rupees", "en"],
+  ["எழுநூத்தி அம்பது ரூபாய்", "ta", "750 rupees", "en"],
+  ["இருநூத்தம்பது ரூபாய்", "ta", "250 rupees", "en"],
+  ["முந்நூத்தம்பது ரூபாய்", "ta", "350 rupees", "en"],
+  ["நானூத்தம்பது ரூபாய்", "ta", "450 rupees", "en"],
+  ["ஐநூத்தம்பது ரூபாய்", "ta", "550 rupees", "en"],
+  ["அறுநூத்தம்பது ரூபாய்", "ta", "650 rupees", "en"],
+  ["எழுநூத்தம்பது ரூபாய்", "ta", "750 rupees", "en"],
+  ["எண்ணூத்தம்பது ரூபாய்", "ta", "850 rupees", "en"],
+  ["தொள்ளாயிரத்தம்பது ரூபாய்", "ta", "950 rupees", "en"],
+  ["நூத்தம்பது ரூபாய்", "ta", "150 rupees", "en"],
+  ["முந்நூற்றைம்பது ரூபாய்", "ta", "350 rupees", "en"],
+  ["பன்னீராயிரம் ரூபாய்", "ta", "12,000 rupees", "en"],
+  ["പന്തീരായിരം രൂപ", "ml", "12,000 rupees", "en"],
+  ["फक्त हजार रुपये", "mr", "only 1,000 rupees", "en"],
   ["ಸಾವಿರದ ಐನೂರು ರೂಪಾಯಿಗೆ ಕೊಡ್ತೀರಾ?", "kn", "₹1,500 కి ఇస్తారా?", "te"],
   ["ಐದಾರು ಸಾವಿರ ಆಗುತ್ತಾ?", "kn", "will it be five to six thousand?", "en"],
   ["പതിനയ്യായിരം രൂപ കൂടുതലാണ്", "ml", "15,000 rupees is too much", "en"],
@@ -166,4 +183,14 @@ test("amounts next to each other, 'k' and 'सो' are read as said", () => {
   for (const [s, lang, expected] of cases) assert.deepEqual(values(s, lang), expected, s);
   assert.equal(lockNumbers("a few thousand rupees", "en").unsure, true);
   assert.equal(hasUnlockedNumberWord("मूणा हजार रुपये", "mr"), true);
+});
+
+test("a half saree is a garment, and half past five is a time", () => {
+  assert.deepEqual(lockNumbers("half saree set for the wedding", "en").numbers, []);
+  assert.deepEqual(lockNumbers("half metre", "en").numbers.map((x) => x.value), [0.5]);
+  const said = (line: string, src: Lang, translation: string) => restoreNumbers(translation, lockNumbers(line, src).numbers);
+  assert.equal(said("ఐదున్నరకి రండి", "te", "⟦N1⟧ बजे आइए"), "5:30 बजे आइए");
+  assert.equal(said("साढ़े पाँच बजे आइए", "hi", "come at ⟦N1⟧."), "come at 5:30.");
+  assert.equal(said("साढ़े पाँच मीटर", "hi", "⟦N1⟧ metres"), "5.5 metres");
+  assert.equal(said("साढ़े पाँच घंटे", "hi", "⟦N1⟧ hours"), "5.5 hours");
 });
