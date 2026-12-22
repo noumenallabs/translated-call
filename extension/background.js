@@ -10,10 +10,13 @@ const OWNER_LANGS = ['en', 'te'];
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const PING_EVERY = 2 * SECOND;
-const SERVER_SILENT = 8 * SECOND;
+const SERVER_SILENT = 4 * SECOND;
 const RETRY_DELAYS = [500, 1000, 2000];
-const PATIENCE = 4 * SECOND; // without a server for this long, the owner's own voice comes back
+// Without a translator that works for this long, the owner's own voice comes back. It works once a voice has come
+// from it, or once the connection has held this long: a server that keeps crashing also accepts connections.
+const PATIENCE = 4 * SECOND;
 const GREETING_STALL = 10 * SECOND;
+const GREETING_SHORTEST = 1 * SECOND; // less than this can't have been the whole notice
 const CUSTOMER_UNHEARD = 15 * SECOND;
 const NOTE_SHOWN = 6 * SECOND;
 const RECONNECT_WHEN_QUIET = 50 * MINUTE;
@@ -22,10 +25,11 @@ const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
 const langs = { customerLang: 'hi', ownerLang: 'en' };
-let saved = null; // { id, on, greeted }: enough to pick the call up again if this worker is restarted
+let saved = null; // { id, on, greeted, serverId }: enough to pick the call up again if this worker is restarted
 
 // One call at a time: { port, id, connected, on, greeted, greeting, context, failed, offline, ... }.
-// `on` is what the owner wants. `failed` and `offline` say why it isn't happening.
+// `on` is what the owner wants. `offline` says why it isn't happening for now, and `raw` that WhatsApp got a microphone we
+// can't switch. `failed` is why it was switched off for them. `downSince`: when the translator last stopped working.
 let call = null;
 // One WebSocket: { ws, ready, pair, open, ... }. `open` means the customer's voice may be sent.
 let link = null;
@@ -84,7 +88,7 @@ function fromRelay(port, m) {
     case 'set':
       if (setLangs(m)) {
         chrome.storage.local.set({ ...langs });
-        if (call) call.failed = '';
+        if (call?.failed) Object.assign(call, { failed: '', on: true }); // choosing a language is trying again
       }
       if (call && typeof m.on === 'boolean' && (isCall || relay.kind === 'popout')) {
         call.on = m.on;
@@ -119,17 +123,19 @@ function followCall() {
     call = null;
   }
   if (relay) {
-    const { id, state, muted } = relay.call;
+    const { id, state, muted, raw } = relay.call;
     if (!call) {
-      const known = id && saved?.id === id ? saved : { on: true, greeted: [] };
+      const known = id && saved?.id === id ? saved : { on: true, greeted: [], serverId: undefined };
       call = { port, id, connected: false, on: known.on, greeted: [...known.greeted], greeting: null, context: [],
-        failed: '', offline: false, unheard: false, note: '', misses: 0, customerAt: 0 };
+        serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, note: '', misses: 0, customerAt: 0 };
     }
     call.port = port;
     call.id = id ?? call.id;
     call.connected = state === 'connected';
     if (call.muted && !muted && call.greeting?.last) waitForGreeting(GREETING_STALL + call.greeting.ms);
     call.muted = muted;
+    if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
+    call.raw = Boolean(raw);
     save();
   }
   update();
@@ -137,7 +143,7 @@ function followCall() {
 
 function save() {
   if (!call.id) return;
-  saved = { id: call.id, on: call.on, greeted: call.greeted };
+  saved = { id: call.id, on: call.on, greeted: call.greeted, serverId: call.serverId };
   chrome.storage.session.set({ call: saved });
 }
 
@@ -149,7 +155,7 @@ function forget() {
 /* ---------- what should be happening now ---------- */
 
 function update() {
-  if (!call?.on || call.failed) hangUp();
+  if (!call?.on || call.raw) hangUp();
   else if (!link) connect();
   show();
   if (link?.ready && call.connected) startSession();
@@ -158,7 +164,7 @@ function update() {
 
 /** Tells every window what changed. */
 function show() {
-  const translating = Boolean(call?.on && !call.failed && !call.offline);
+  const translating = Boolean(call?.on && !call.raw && !call.offline);
   const popout = [...relays.values()].some((r) => r.kind === 'popout');
   // Until a tab has answered `hello` we don't know its call. Saying "off" would let the owner's own voice
   // through, and hide the popup, each time Chrome restarts this worker during a call.
@@ -175,7 +181,7 @@ function show() {
       call: mine,
       on: mine ? call.on : true,
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
-      problem: mine && call.on ? problem() : null,
+      problem: mine && (call.on || call.failed) ? problem() : null,
       ...langs,
       popout,
     };
@@ -189,7 +195,8 @@ function show() {
 
 function problem() {
   return call.failed
-    || (call.offline && "Translator isn't running")
+    || (call.raw && "Can't use this microphone")
+    || call.offline
     || (call.unheard && "Can't hear the customer")
     || call.note
     || null;
@@ -208,9 +215,11 @@ function note(text) {
   show();
 }
 
-/** Gives the owner's own voice back until they change the switch or a language. */
+/** Switches off and says why. The owner can switch on again. */
 function fail(text) {
   call.failed = text;
+  call.on = false;
+  save();
   toPage({ type: 'tick', kind: 'alert' });
   update();
 }
@@ -231,7 +240,7 @@ function toPage(m) {
 
 function connect() {
   if (retryTimer) return;
-  if (!call.offline && !patienceTimer) patienceTimer = setTimeout(giveOwnVoiceBack, PATIENCE);
+  losePatience();
 
   const ws = new WebSocket(SERVER);
   const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
@@ -274,20 +283,51 @@ function dropLink() {
 function lost(l) {
   if (link !== l) return;
   dropLink();
+  call.downSince ||= l.heardAt;
   retryTimer = setTimeout(() => {
     retryTimer = undefined;
     update();
   }, RETRY_DELAYS[Math.min(attempts++, RETRY_DELAYS.length - 1)]);
-  if (!call.offline && !patienceTimer) patienceTimer = setTimeout(giveOwnVoiceBack, PATIENCE);
+  losePatience();
   show();
 }
 
-function giveOwnVoiceBack() {
-  patienceTimer = undefined;
-  call.offline = true;
+function losePatience() {
+  call.downSince ||= Date.now();
+  clearTimeout(patienceTimer);
+  const left = call.downSince + PATIENCE - Date.now();
+  if (left > 0) {
+    patienceTimer = setTimeout(() => {
+      if (!link?.ready) noTranslator(); // else it works soon, or is lost again
+    }, left);
+  } else if (!link?.ready) noTranslator();
+}
+
+function noTranslator() {
   cancelGreeting();
+  giveOwnVoiceBack("Translator isn't running");
+}
+
+/** Keeps trying: translation comes back by itself unless the owner switches it off. */
+function giveOwnVoiceBack(why) {
+  if (call.offline) return;
+  call.offline = why;
   toPage({ type: 'tick', kind: 'alert' });
-  show(); // and keep trying: translation comes back by itself unless the owner switches it off
+  show();
+}
+
+function works() {
+  attempts = 0;
+  call.downSince = 0;
+  if (!call.offline || call.greeting) return; // the greeting switches it back on when it is there
+  resume();
+}
+
+/** The sound is there because the owner may be talking, and their own voice stops here. */
+function resume() {
+  call.offline = '';
+  toPage({ type: 'tick', kind: 'alert' });
+  show();
 }
 
 /** Off, failed or over: nothing more is sent and nothing more is played. */
@@ -304,7 +344,9 @@ function hangUp() {
     toPage({ type: 'stop' });
   }
   cancelGreeting();
-  call.offline = call.unheard = false;
+  call.offline = '';
+  call.downSince = 0;
+  call.unheard = false;
   call.note = '';
   call.misses = 0;
 }
@@ -340,6 +382,7 @@ function startSession() {
     else toPage({ type: 'stop' });
     link.voices.clear();
   }
+  if (call.greeting && call.greeting.lang !== customerLang) cancelGreeting();
   link.pair = { customerLang, ownerLang };
   link.open = false;
   link.quiet = false;
@@ -358,14 +401,23 @@ function greet(attempt) {
   if (attempt > 1) send({ type: 'call.stop_voice' });
   toPage({ type: 'stop' });
   link.voices.clear();
-  call.greeting = { lang: langs.customerLang, attempt, id: null, last: false, ms: 0 };
-  waitForGreeting(GREETING_STALL);
+  const since = call.greeting?.since ?? Date.now();
+  call.greeting = { lang: langs.customerLang, attempt, since, id: null, last: false, ms: 0, held: [] };
+  waitForGreeting(call.offline ? GREETING_STALL : Math.max(0, since + PATIENCE - Date.now()));
   send({ type: 'call.greet' });
 }
 
 function waitForGreeting(ms) {
   clearTimeout(greetingTimer);
-  greetingTimer = setTimeout(greetingFailed, ms);
+  greetingTimer = setTimeout(greetingLate, ms);
+}
+
+/** Slow at first: the owner's own voice comes back, and the same greeting is still welcome. Then it has failed. */
+function greetingLate() {
+  if (!call?.greeting) return;
+  if (call.offline || call.greeting.ms) return greetingFailed();
+  giveOwnVoiceBack('Greeting is delayed');
+  waitForGreeting(GREETING_STALL - PATIENCE);
 }
 
 function greetingFailed() {
@@ -445,14 +497,14 @@ function fromServer(m) {
   switch (m.type) {
     case 'session.ready':
       link.ready = true;
-      attempts = 0;
-      clearTimeout(patienceTimer);
-      patienceTimer = undefined;
-      call.offline = false;
+      link.timers.push(setTimeout(works, PATIENCE));
       update();
       break;
     case 'state':
-      if (m.callId) call.serverId = m.callId;
+      if (m.callId && m.callId !== call.serverId) {
+        call.serverId = m.callId;
+        save();
+      }
       link.quiet = m.status === 'listening' || m.status === 'your_turn';
       reconnectIfQuiet();
       break;
@@ -477,31 +529,49 @@ function fromServer(m) {
 
 function playVoice(m) {
   const to = m.direction === 'shopper' ? 'customer' : 'owner'; // who should hear it
+  const voice = { type: 'voice', to, id: m.turnId, pcm: m.pcmBase64, sampleRate: m.sampleRate, last: m.isFinal };
   if (m.isGreeting) {
     const g = call.greeting;
     if (!g) return;
     g.id = m.turnId;
-    g.last = m.isFinal;
     g.ms += (m.pcmBase64.length * 3) / 8 / (m.sampleRate / 1000);
+    if (m.isFinal && g.ms < GREETING_SHORTEST) return greetingFailed();
+    g.last = m.isFinal;
     waitForGreeting(GREETING_STALL + (g.last ? g.ms : 0));
-  } else if (to === 'customer') {
-    call.misses = 0;
+    if (call.offline) {
+      // The owner's own voice stays until the whole greeting is here.
+      g.held.push(voice);
+      if (!g.last) return;
+      resume();
+      for (const part of g.held.slice(0, -1)) toPage(part);
+    }
+    if (g.last) call.downSince = 0;
+  } else {
+    if (to === 'customer') call.misses = 0;
+    call.downSince = 0;
   }
   if (m.isFinal) link.voices.delete(m.turnId);
   else link.voices.set(m.turnId, to);
-  toPage({ type: 'voice', to, id: m.turnId, pcm: m.pcmBase64, sampleRate: m.sampleRate, last: m.isFinal });
+  toPage(voice);
 }
 
-function noticed({ code, direction, message }) {
+function noticed({ code, direction, message, reason }) {
   switch (code) {
     case 'greeting_tts_failed':
       greetingFailed();
+      break;
+    case 'greeting_missing':
+      // The server was restarted and doesn't know that this customer was greeted.
+      link.open = false;
+      call.greeted = call.greeted.filter((lang) => lang !== langs.customerLang);
+      greet(1);
       break;
     case 'check_number':
       note('Check the number');
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
+      else if (reason === 'number') note('Not translated. Say it again'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {
@@ -516,6 +586,7 @@ function noticed({ code, direction, message }) {
       const drops = link.drops[direction].filter((at) => Date.now() - at < 10 * SECOND);
       link.drops[direction] = [...drops, Date.now()];
       if (drops.length >= 3) fail("Speech service isn't working");
+      else if (drops.length) note('Reconnecting');
       break;
     }
     case 'stt_error':

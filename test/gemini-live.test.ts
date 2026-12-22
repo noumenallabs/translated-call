@@ -145,6 +145,7 @@ describe("CallSession with a live engine", () => {
     // The price came out wrong, so only the closing silence reaches the customer.
     assert.deepEqual(voice.map((e) => [e.direction, e.isFinal]), [["shopper", true]]);
     assert.ok(events.some((e) => e.type === "tick" && e.kind === "alert"));
+    assert.ok(events.some((e) => e.type === "notice" && e.reason === "number"));
 
     // A right price is played once it has been checked.
     events.length = 0;

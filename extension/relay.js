@@ -27,6 +27,7 @@
   }
 
   let port = null;
+  let gone = false; // the extension that this script belongs to
   let downTimer = 0;
   let retryTimer = 0;
   let lookTimer = 0;
@@ -43,7 +44,8 @@
     const { __tc, ...message } = e.data;
     if (!send(message) && message.type === 'call' && message.state === 'none') {
       state = { ...state, call: false };
-      show();
+      if (gone) leave();
+      else show();
     }
   }
 
@@ -101,11 +103,21 @@
     retryTimer = setTimeout(connect, RETRY_MS);
   }
 
-  /** The extension was reloaded or removed: leave WhatsApp as if we were never here. */
+  /** The extension was reloaded or removed. Say so for as long as this call lasts, then leave WhatsApp alone. */
   function quit() {
     port = null;
+    gone = true;
     for (const timer of [downTimer, retryTimer]) clearTimeout(timer);
     ownVoiceBack();
+    if (state.call) {
+      if (state.on) toPage({ type: 'tick', kind: 'alert' });
+      state = { ...state, on: false, status: 'off', problem: 'Stopped. Reload the tab later' };
+      return show();
+    }
+    leave();
+  }
+
+  function leave() {
     state = { call: false };
     show();
     watcher.disconnect();
@@ -131,15 +143,18 @@
     const doc = whereToDraw();
     if (view && (view.doc !== doc || view.popup.host.parentNode !== doc.documentElement)) {
       view.popup.remove();
+      view.listeners.abort();
       view = null;
       follow([]);
     }
     if (doc?.documentElement && !view) {
       const popup = TcPopup.mount(doc, { onSet: choose });
-      view = { doc, popup, since: Date.now() };
-      doc.defaultView.addEventListener('resize', place);
+      const listeners = new AbortController();
+      const { signal } = listeners;
+      view = { doc, popup, since: Date.now(), listeners };
+      doc.defaultView.addEventListener('resize', place, { signal });
       // WhatsApp's menus open and close on these.
-      for (const type of ['pointerup', 'keyup']) doc.defaultView.addEventListener(type, placeSoon, true);
+      for (const type of ['pointerup', 'keyup']) doc.defaultView.addEventListener(type, placeSoon, { capture: true, signal });
     }
     clearInterval(lookTimer);
     if (doc) lookTimer = setInterval(look, LOOK_MS);
@@ -153,7 +168,10 @@
   }
 
   function choose(change) {
-    if (!send({ type: 'set', ...change })) Object.assign(missed, change);
+    if (gone || send({ type: 'set', ...change })) return;
+    Object.assign(missed, change); // sent once the worker is back
+    state = { ...state, ...change };
+    show();
   }
 
   // --- place ---
@@ -188,14 +206,17 @@
     } else if (Date.now() - since > PLAYER_MS) {
       point = { x: win.innerWidth / 2, bottom: win.innerHeight - BAR_HEIGHT - GAP };
     }
-    if (point && !popup.isOpen() && isCovered(doc, popup.host, point.x, point.bottom - pill / 2)) point = null;
+    if (point && isCovered(doc, popup.host, call?.bar, point.x, point.bottom - pill / 2)) point = null;
     popup.place(point);
   }
 
   /** One of WhatsApp's own menus or dialogs is open where the popup sits. */
-  function isCovered(doc, host, x, y) {
+  function isCovered(doc, host, bar, x, y) {
     const under = [-100, 0, 100].map((dx) => doc.elementsFromPoint(x + dx, y).find((el) => el !== host));
-    return under.some((el) => el?.closest('[role="menu"],[role="listbox"],[role="dialog"],[popover],[id$="popover-portal"],#wa-popovers-bucket'));
+    return under.some((el) => {
+      const over = el?.closest('[role="menu"],[role="listbox"],[role="dialog"],[popover],[id$="popover-portal"],#wa-popovers-bucket');
+      return over && !over.contains(bar ?? null); // the call itself can be a dialog
+    });
   }
 
   function placeSoon() {

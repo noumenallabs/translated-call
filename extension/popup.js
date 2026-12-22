@@ -40,9 +40,13 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
 .sw:after{content:'';position:absolute;top:3px;left:19px;width:16px;height:16px;border-radius:50%;background:#0a1014;transition:all .15s}
 .off .sw{background:none;box-shadow:inset 0 0 0 2px #8a9496}
 .off .sw:after{left:4px;top:5px;width:12px;height:12px;background:#8a9496}
-.menu{position:absolute;pointer-events:auto;width:264px;max-width:calc(100vw - 16px);background:#232828;border-radius:14px;padding:8px;box-shadow:0 2px 16px #0008;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#4a5252 transparent}
+.menu{position:absolute;z-index:1;pointer-events:auto;width:264px;max-width:calc(100vw - 16px);background:#232828;border-radius:14px;padding:8px;box-shadow:0 2px 16px #0008;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#4a5252 transparent}
 .item{width:100%;height:36px;border-radius:8px;display:flex;align-items:center;gap:7px;padding:0 10px}
 .item:focus{background:#363c3c}
+.short{padding:4px}
+.short .item{height:26px}
+.short hr{margin:4px 10px}
+.short .head{padding:0 10px}
 .tick{margin-left:auto;color:#21c063}
 hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
 .head{color:#9aa4a6;font-size:13px;padding:2px 10px 4px}
@@ -121,14 +125,20 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       pop.style.top = `${popTop}px`;
       if (!menu) return;
       menu.style.maxHeight = '';
+      menu.classList.remove('short');
       const wanted = menu.offsetHeight;
       const popBottom = popTop + pop.offsetHeight;
       const above = popTop - 2 * EDGE;
       const below = height - popBottom - 2 * EDGE;
       const up = wanted <= above || above >= below;
-      const size = Math.min(wanted, up ? above : below);
-      menu.style.maxHeight = `${size}px`;
-      menu.style.top = `${up ? popTop - EDGE - size : popBottom + EDGE}px`;
+      if (wanted <= Math.max(above, below)) {
+        menu.style.top = `${up ? popTop - EDGE - wanted : popBottom + EDGE}px`;
+      } else {
+        // A small window: over the pill, and tighter.
+        menu.classList.add('short');
+        menu.style.maxHeight = `${height - 2 * EDGE}px`;
+        menu.style.top = `${clamp(popBottom - menu.offsetHeight, menu.offsetHeight, height)}px`;
+      }
       menu.style.left = `${clamp(spot.x - menu.offsetWidth / 2, menu.offsetWidth, width)}px`;
     }
 
@@ -170,8 +180,9 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
         if (menu) closeMenu(true);
         else openMenu();
       } else if (e.target.closest('.sw')) {
+        closeMenu();
         onSet({ on: !state.on });
-      }
+      } else if (!e.target.closest('.menu')) closeMenu();
     });
     root.addEventListener('pointermove', (e) => {
       const item = e.target.closest('.item');
@@ -184,7 +195,11 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       if (!menu && e.target.matches(':focus-visible')) root.classList.add('keys');
     });
     root.addEventListener('keydown', (e) => {
-      if (!menu) return;
+      if (!menu) {
+        if (!e.target.closest('.lang') || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+        e.preventDefault();
+        return openMenu();
+      }
       const items = [...menu.querySelectorAll('.item')];
       const at = items.indexOf(shadow.activeElement);
       let next;
@@ -218,14 +233,22 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     };
     win.addEventListener('pointerdown', onOutside, true);
     win.addEventListener('keydown', onEscape, true);
+    // In full screen only the top layer shows.
+    const onFullscreen = () => {
+      const full = !!doc.fullscreenElement;
+      host.popover = full ? 'manual' : null;
+      if (full) host.showPopover();
+    };
     win.addEventListener('resize', layout);
+    doc.addEventListener('fullscreenchange', onFullscreen);
     calm.addEventListener('change', animate);
     // Outside <body>, whose content WhatsApp replaces.
     doc.documentElement.append(host);
+    onFullscreen();
 
     function update(next) {
       state = { ...state, ...next };
-      const live = state.on && state.status === 'live' && !state.problem;
+      const live = state.on && state.status === 'live';
       pop.classList.toggle('off', !state.on);
       pop.classList.toggle('live', live);
       pop.classList.toggle('busy', state.on && !live && !state.problem);
@@ -264,6 +287,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
         win.removeEventListener('pointerdown', onOutside, true);
         win.removeEventListener('keydown', onEscape, true);
         win.removeEventListener('resize', layout);
+        doc.removeEventListener('fullscreenchange', onFullscreen);
         calm.removeEventListener('change', animate);
         host.remove();
       },

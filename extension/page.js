@@ -24,10 +24,11 @@
   }
   Object.defineProperty(window, KEY, { value: hookMicrophone });
 
-  const none = { state: 'none', id: null, muted: false };
+  const none = { state: 'none', id: null, muted: false, raw: false };
   let call = none;
   let on = false; // translation: the customer hears only the translated voice
   let mixer = null; // { ctx, voice, translated }, while there is a call
+  let raw = null; // the real microphone, when WhatsApp got it because ours failed
   const mics = new Set(); // microphones WhatsApp has open for the call, the newest last
   const outputs = new Set(); // WhatsApp's connected playback nodes for the call, the newest last
   const toCustomer = createPlayer('customer');
@@ -47,7 +48,12 @@
     const native = devices.getUserMedia;
     devices.getUserMedia = function getUserMedia(constraints) {
       const opening = native.apply(this, arguments);
-      return isForCall(constraints) ? opening.then((real) => mix(real).catch(() => real)) : opening;
+      if (!isForCall(constraints)) return opening;
+      return opening.then((real) => mix(real, !constraints.audio.sampleRate).catch(() => {
+        raw = real.getAudioTracks()[0];
+        update();
+        return real;
+      }));
     };
   }
 
@@ -60,13 +66,13 @@
     return Boolean(audio && (audio.sampleRate || calls?.activeCall || calls?.pendingOutgoingCall));
   }
 
-  async function mix(stream) {
+  async function mix(stream, plain) {
     const real = stream.getAudioTracks()[0];
     if (!real) return stream;
     const { ctx, voice, translated } = await openMixer();
     const source = ctx.createMediaStreamSource(new MediaStream([real]));
     const own = ctx.createGain();
-    own.gain.value = on ? 0 : 1;
+    own.gain.value = ownVoice({ plain });
     const out = ctx.createMediaStreamDestination();
     out.channelCount = 1;
     source.connect(own).connect(out);
@@ -74,7 +80,7 @@
 
     const track = out.stream.getAudioTracks()[0];
     const stop = track.stop.bind(track);
-    const mic = { real, own };
+    const mic = { real, own, plain };
     const stopListening = listen(source, voice, (sound) => mic === newest(mics) && heard('owner', sound));
     function close() {
       if (!mics.delete(mic)) return;
@@ -102,6 +108,11 @@
     };
     real.addEventListener('ended', mic.lost);
     return new MediaStream([track, ...stream.getVideoTracks()]);
+  }
+
+  /** A plain microphone opened while it still rings is for a voice note, not for the call. */
+  function ownVoice({ plain }) {
+    return on && !(plain && call.state === 'ringing') ? 0 : 1;
   }
 
   async function openMixer() {
@@ -143,7 +154,7 @@
     if (!mixer) return;
     const { ctx, voice, translated } = mixer;
     fade(translated.gain, on ? 1 : 0, ctx);
-    for (const mic of mics) fade(mic.own.gain, on ? 0 : 1, ctx);
+    for (const mic of mics) fade(mic.own.gain, ownVoice(mic), ctx);
     // Without a microphone, or muted in WhatsApp, the customer hears nothing. Translated voices wait instead of getting lost.
     toCustomer.playInto(mics.size && !call.muted ? { ctx, node: voice } : null);
     if (!mics.size && call.state === 'none') {
@@ -230,6 +241,7 @@
   function followOutput() {
     const output = newest(outputs);
     toOwner.playInto(output ? { ctx: output.ctx, node: output.voice } : null);
+    if (output && waitingTick) tick(waitingTick);
     update();
   }
 
@@ -244,8 +256,11 @@
     gain.setTargetAtTime(1, end ? end + ECHO : now, 0.06);
   }
 
+  let waitingTick = null;
+
   function tick(kind) {
     const output = newest(outputs);
+    waitingTick = output ? null : kind; // while it rings there is nothing to play it in
     if (!output) return;
     const { ctx, voice } = output;
     for (const [at, hertz] of kind === 'alert' ? [[0, 440], [0.16, 392]] : [[0, 880], [0.12, 740]]) {
@@ -498,20 +513,22 @@
     modelId ??= model.id ? String(model.id) : null; // it can change when an outgoing call meets an incoming one
     // Between two calls isInConnectedCall can still be about the first.
     const isConnected = calls.isInConnectedCall && !RINGING.includes(state);
-    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted) };
+    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw() };
   }
+
+  const isRaw = () => raw?.readyState === 'live';
 
   /** Without WhatsApp's own word for it: a call is when its playback and its microphone are both open. */
   function guessCall() {
-    if (!mics.size || !outputs.size) return none;
+    if (!(mics.size || isRaw()) || !outputs.size) return none;
     if (call.state === 'none') guesses++;
-    return { state: 'connected', id: `guess-${guesses}`, muted: false };
+    return { state: 'connected', id: `guess-${guesses}`, muted: false, raw: isRaw() };
   }
 
   function update() {
     try {
       const next = readCall();
-      if (next.state === call.state && next.id === call.id && next.muted === call.muted) return;
+      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw) return;
       const isSame = next.state !== 'none' && (next.id === call.id || call.id === null);
       if (!isSame && call.state !== 'none') setCall(none);
       if (next.state !== 'none') setCall(next);
@@ -522,6 +539,7 @@
 
   function setCall(next) {
     call = next;
+    if (call.state === 'none') waitingTick = null;
     post({ type: 'call', ...call });
     if (call.state === 'none') translate(false);
     else apply();

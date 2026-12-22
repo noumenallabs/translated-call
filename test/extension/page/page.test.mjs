@@ -355,7 +355,36 @@ describe('page.js', { concurrency: 3 }, () => {
     silent(loudness(await wa.hear('customer'), MIC), 'owner');
     await wa.run(async () => { wa.stream.getTracks().forEach((t) => t.stop()); await wa.stopPlayback(); });
     await wait(100);
-    assert.deepEqual((await wa.said('call')).map((m) => [m.state, m.id]), [['connected', 'call-1'], ['none', null]]);
+    const [connected, over] = await wa.said('call');
+    assert.deepEqual([connected.state, over.state, over.id], ['connected', 'none', null]);
+    assert.match(connected.id, /^guess-/);
+  });
+
+  check('says so when WhatsApp ends up with the real microphone', {}, async (wa) => {
+    await wa.run(async () => {
+      wa.setCall('A', 6);
+      const { createMediaStreamSource } = AudioContext.prototype;
+      AudioContext.prototype.createMediaStreamSource = () => { throw new Error('broken'); };
+      wa.stream = await navigator.mediaDevices.getUserMedia(wa.constraints);
+      AudioContext.prototype.createMediaStreamSource = createMediaStreamSource;
+    });
+    await wait(50);
+    assert.equal((await wa.said('call')).at(-1).raw, true);
+    assert.equal(await wa.run(() => wa.stream.getAudioTracks()[0] === wa.real.at(-1)), true);
+    await wa.run(async () => { const old = wa.stream; await wa.capture(); old.getTracks().forEach((t) => t.stop()); });
+    await wait(1100);
+    assert.equal((await wa.said('call')).at(-1).raw, false);
+  });
+
+  check('a voice note recorded while it rings keeps the voice, a call microphone does not', {}, async (wa) => {
+    await wa.run(() => wa.setCall('A', 3));
+    await wa.tell('translate', { on: true });
+    await wa.run(() => wa.capture(navigator.mediaDevices, { audio: true }));
+    await wait(200);
+    near(steady(await wa.hear('customer'), MIC), 0.3, 'owner in a voice note');
+    await wa.run(() => wa.capture());
+    await wait(200);
+    silent(loudness(await wa.hear('customer'), MIC), 'owner in the call');
   });
 
   check('ticks are for the owner', {}, async (wa) => {

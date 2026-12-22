@@ -38,9 +38,11 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 3. Nothing from the customer is sent until the spoken notice (greeting) in their language has finished playing.
    It plays once per call and customer language, by itself, as soon as the call is connected and translation is on.
 4. Muted in WhatsApp: the owner's voice is not sent for translation.
-5. If translation breaks (server gone, extension reloaded), the owner's own voice comes back and the popup says so. Never a silent call.
+5. If translation breaks (server gone or crashing, extension reloaded, a late greeting, a microphone we can't switch), the owner's
+   own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
+   when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
 6. No text, names or audio are stored or logged. Only the two languages are remembered (`chrome.storage.local`).
-   While a call lasts, `chrome.storage.session` (memory only) holds its id, on/off and which languages were greeted, in case Chrome restarts the worker.
+   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, on/off and which languages were greeted, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
@@ -49,7 +51,7 @@ From the page, `{ __tc: 'page', type, ... }`:
 
 | type | fields | meaning |
 |---|---|---|
-| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean` | sent on every change and in answer to `hello` |
+| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed) | sent on every change and in answer to `hello` |
 | `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted or while a translation plays to the owner |
 | `level` | `value: 0..1` | loudest of all voices, about 15 a second while connected |
 | `voice-end` | `to: 'owner' \| 'customer'`, `id` | the queued voice with this id has finished playing. Not sent for dropped voices. Late while the owner is muted or WhatsApp has no microphone open, because voices for the customer wait then |
@@ -85,7 +87,11 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
 ## Reaching the server
 
+The server remembers which calls it greeted. After it was restarted it answers `call.greeting_done` with the notice
+`greeting_missing`, and the greeting plays again. A line it holds back because a number doesn't match comes as the notice
+`translation_failed` with `reason: 'number'`; the owner is asked to say it again, and it doesn't count as a broken service.
+
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only
 when it comes from the same computer, not through a proxy, and its `Origin` is
 `chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi`. That id is fixed by `key` in the manifest, and a web page can't fake its
-origin. Everything else is refused.
+origin. Everything else is refused. Another program on the same computer can fake it, and could then use up Sarvam credit.

@@ -20,7 +20,7 @@ run `npm install` and `npm start`, load the `extension` folder in Chrome, and tr
 - **Voices.** Sarvam has no female Tamil voice and no Malayalam or Odia voices, so those borrow one from another language. Listen first, or
   set others under `voices` in the store config.
 - **Prices.** Numbers said by the owner, and by Hindi customers, are locked before translation. In the other languages only digits are; a
-  price said in words is translated normally and marked "Check the number" when it includes hundred, thousand or lakh.
+  price said in words is checked afterwards and marked "Check the number". A line whose number is missing, changed or added is not spoken.
 - **Privacy.** Audio goes to Sarvam, and text to Sarvam, Gemini or Claude, depending on which keys are set. Set Sarvam's data retention to
   0 days. This project keeps no names, words or audio, only call times and counts in `metrics/`.
 
@@ -49,6 +49,7 @@ note, checks before a pilot), [`docs/ENGINEERING-PLAN.md`](docs/ENGINEERING-PLAN
 ```bash
 npm run dev:mock     # no keys: beeps instead of voices, and speech isn't recognised
 npm test
+npm run test:extension   # in Chrome, with a stand-in WhatsApp call; needs Playwright
 npm run typecheck
 ```
 

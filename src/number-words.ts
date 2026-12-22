@@ -1,12 +1,81 @@
-// Number words of the customer languages that numbers.ts does not lock. They are only used to notice
-// an amount said in words and to compare it with the translation; nothing here is ever spoken.
+// Reading number words: how the parts of an amount add up, and the words of the customer languages that
+// numbers.ts does not lock. Those are only used to notice an amount said in words and to compare it with
+// the translation; nothing here is ever spoken.
 // Written by Claude; an unknown spelling makes a line be flagged or refused, never spoken with a guess.
 import type { Lang } from "./languages.ts";
 
 export type NativeLang = Exclude<Lang, "en" | "te" | "hi">;
 
-/** null: certainly a number, but which one is unclear. */
-export type NativeWord = { kind: "unit" | "scale"; value: number | null; ambiguous?: boolean };
+/**
+ * "five", "thousand", "साडे" (a half more than what follows), "-அரை" (and a half), "point".
+ * unread: surely an amount, but only its scale is clear.
+ */
+export type Part = {
+  kind: "unit" | "scale" | "before" | "after" | "point" | "unread";
+  value: number;
+  ambiguous?: boolean;
+  /** "Thousands": many, not an amount. */
+  vague?: boolean;
+};
+
+/** Adds up the parts of one amount. `add` refuses a part that begins another one: "5 6", "500 600". */
+export class Amount {
+  total = 0;
+  /** What the next "thousand" multiplies. */
+  current: number | null = null;
+  /** The bare number just read, until a scale word closes it. */
+  last: number | null = null;
+  ahead = 0;
+  /** The last scale word, and the largest. */
+  lastScale = 0;
+  largest = 0;
+  unread = false;
+
+  clone(): Amount {
+    return Object.assign(new Amount(), this);
+  }
+
+  /** `tens`: whether "twenty" + "five" may be two words, as in English but not in Hindi. */
+  canAdd(v: number, tens = true): boolean {
+    const last = this.last;
+    return last === null || (tens && last >= 20 && last <= 90 && last % 10 === 0 && v >= 1 && v <= 9) ||
+      (last >= 100 && last % 100 === 0 && v < 100);
+  }
+
+  add({ kind, value: v }: Part, tens = true): boolean {
+    if (kind === "unread") {
+      this.unread = true;
+      this.largest = Math.max(this.largest, v);
+    } else if (kind === "before") {
+      if (this.last !== null) return false;
+      this.ahead = v;
+    } else if (kind === "after") {
+      if (this.last === null || !Number.isInteger(this.last)) return false;
+      this.current! += v;
+      this.last += v;
+    } else if (kind === "unit") {
+      if (!this.canAdd(v, tens)) return false;
+      this.current = (this.current ?? 0) + v + this.ahead * (v >= 100 ? 100 : 1); // पावणे दोनशे = 175
+      this.ahead = 0;
+      this.last = v;
+    } else if (kind === "scale") {
+      // "पाँच सौ छह सौ", "दो हज़ार तीन हज़ार" are two amounts.
+      if (this.last !== null && (v === this.lastScale || (this.lastScale >= 1000 && v > this.lastScale))) return false;
+      const times = this.current || 1 + this.ahead; // सवा सौ = 125
+      if (v === 100) this.current = times * 100;
+      else { this.total += times * v; this.current = null; }
+      this.ahead = 0;
+      this.last = null;
+      this.lastScale = v;
+      this.largest = Math.max(this.largest, v);
+    }
+    return true;
+  }
+
+  get value(): number {
+    return this.total + (this.current ?? 0);
+  }
+}
 
 type Table = {
   /** Words for 0, 1, 2, ... separated by spaces; spellings of the same number by "|". */
@@ -17,12 +86,13 @@ type Table = {
   ambiguous: string;
   /** Endings that join on to a number word without changing it. */
   endings: string;
-  /** "Five" + this = 500. */
-  hundred?: string;
-  /** "Half more", "quarter more": the amount that follows is not read. */
-  fractions?: string;
-  /** Beginnings of joined words such as "twenty-five" that are numbers whatever follows. */
-  begins?: string;
+  /** "Half more", "quarter more", "quarter less" before a number; "and a half", ... joined to its end. */
+  before?: Record<number, string>;
+  after?: Record<number, string>;
+  /** Forms that are numbers only when joined to a scale word: mr -शे, ta ஐ-ஆயிரம். */
+  joinedOnly?: Record<number, string>;
+  /** "Hundreds of", "thousands of". */
+  vague?: Record<number, string>;
 };
 
 const TABLES: Record<NativeLang, Table> = {
@@ -37,9 +107,9 @@ const TABLES: Record<NativeLang, Table> = {
       "सत्तर एकाहत्तर बाहत्तर त्र्याहत्तर चौऱ्याहत्तर पंच्याहत्तर शहात्तर सत्त्याहत्तर अठ्ठ्याहत्तर एकोणऐंशी " +
       "ऐंशी एक्याऐंशी ब्याऐंशी त्र्याऐंशी चौऱ्याऐंशी पंच्याऐंशी शहाऐंशी सत्त्याऐंशी अठ्ठ्याऐंशी एकोणनव्वद " +
       "नव्वद एक्याण्णव ब्याण्णव त्र्याण्णव चौऱ्याण्णव पंच्याण्णव शहाण्णव सत्त्याण्णव अठ्ठ्याण्णव नव्व्याण्णव",
-    more: { 1.5: "दीड", 2.5: "अडीच", 200: "दोनशे|दोनशें" },
+    more: { 1.5: "दीड", 2.5: "अडीच", 0.75: "पाऊण" },
     scales: { 100: "शंभर", 1000: "हजार|हजारा", 100000: "लाख|लाखा", 10000000: "कोटी" },
-    ambiguous: "", endings: "ला त ना च चा ची चे मध्ये पर्यंत पासून जण", hundred: "शे", fractions: "साडे सव्वा पावणे पाऊण",
+    ambiguous: "", endings: "ला त ना च चा ची चे मध्ये पर्यंत पासून जण", before: { 0.5: "साडे", 0.25: "सव्वा|सवा", [-0.25]: "पावणे|पाऊणे" }, joinedOnly: { 100: "शे|शें" },
   },
   bn: {
     count:
@@ -52,9 +122,9 @@ const TABLES: Record<NativeLang, Table> = {
       "সত্তর একাত্তর বাহাত্তর তিয়াত্তর চুয়াত্তর পঁচাত্তর ছিয়াত্তর সাতাত্তর আটাত্তর উনআশি|ঊনআশি " +
       "আশি একাশি বিরাশি তিরাশি চুরাশি পঁচাশি ছিয়াশি সাতাশি অষ্টাশি ঊননব্বই|উননব্বই " +
       "নব্বই একানব্বই বিরানব্বই তিরানব্বই চুরানব্বই পঁচানব্বই ছিয়ানব্বই সাতানব্বই আটানব্বই নিরানব্বই",
-    more: { 1.5: "দেড়", 2.5: "আড়াই" },
+    more: { 0.75: "পৌন", 1.5: "দেড়", 2.5: "আড়াই" },
     scales: { 100: "শো|শ|শত", 1000: "হাজার", 100000: "লাখ|লক্ষ", 10000000: "কোটি" },
-    ambiguous: "নয় ন ছ বার তের দু শ শো বিশ আশি", endings: "টা টি টে টার টাতে জন খানা তে র ে ের", hundred: "শো শ শত", fractions: "সাড়ে সওয়া পৌনে",
+    ambiguous: "নয় ন ছ বার তের দু শ শো বিশ আশি", endings: "টা টি টে টার টাতে জন খানা তে র ে ের", before: { 0.5: "সাড়ে", 0.25: "সওয়া|সোয়া", [-0.25]: "পৌনে" },
   },
   gu: {
     count:
@@ -67,9 +137,9 @@ const TABLES: Record<NativeLang, Table> = {
       "સિત્તેર ઇકોતેર બોતેર તોતેર ચુમોતેર પંચોતેર છોતેર સિત્યોતેર ઇઠ્યોતેર ઓગણએંસી " +
       "એંસી|એંશી એક્યાસી બ્યાસી ત્યાસી ચોર્યાસી પંચાસી છ્યાસી સત્યાસી અઠ્યાસી નેવ્યાસી " +
       "નેવું એકાણું બાણું ત્રાણું ચોરાણું પંચાણું છન્નું સત્તાણું અઠ્ઠાણું નવ્વાણું",
-    more: { 1.5: "દોઢ", 2.5: "અઢી", 200: "બસો" },
+    more: { 1.5: "દોઢ", 2.5: "અઢી", 0.75: "પોણો|પોણી", 200: "બસો" },
     scales: { 100: "સો", 1000: "હજાર", 100000: "લાખ", 10000000: "કરોડ" },
-    ambiguous: "બાર નવ સો", endings: "માં નું ના ને ની નો થી", hundred: "સો", fractions: "સાડા સવા પોણા પોણો",
+    ambiguous: "બાર નવ સો", endings: "માં નું ના ને ની નો થી", before: { 0.5: "સાડા", 0.25: "સવા", [-0.25]: "પોણા" },
   },
   pa: {
     count:
@@ -82,9 +152,9 @@ const TABLES: Record<NativeLang, Table> = {
       "ਸੱਤਰ ਇਕਹੱਤਰ ਬਹੱਤਰ ਤਹੱਤਰ ਚੁਹੱਤਰ ਪਚੱਤਰ|ਪਝੱਤਰ ਛਿਹੱਤਰ ਸਤੱਤਰ ਅਠੱਤਰ ਉਨਾਸੀ " +
       "ਅੱਸੀ ਇਕਆਸੀ ਬਿਆਸੀ ਤਰਿਆਸੀ ਚੁਰਾਸੀ ਪਚਾਸੀ ਛਿਆਸੀ ਸਤਾਸੀ ਅਠਾਸੀ ਉਨੱਨਵੇਂ " +
       "ਨੱਬੇ ਇਕਾਨਵੇਂ ਬਾਨਵੇਂ ਤਰਾਨਵੇਂ ਚੁਰਾਨਵੇਂ ਪਚਾਨਵੇਂ ਛਿਆਨਵੇਂ ਸਤਾਨਵੇਂ ਅਠਾਨਵੇਂ ਨੜਿੰਨਵੇਂ",
-    more: { 1.5: "ਡੇਢ|ਡੇੜ੍ਹ", 2.5: "ਢਾਈ" },
+    more: { 1.5: "ਡੇਢ|ਡੇੜ੍ਹ", 2.5: "ਢਾਈ", 0.75: "ਪੌਣਾ|ਪੌਣੀ" },
     scales: { 100: "ਸੌ", 1000: "ਹਜ਼ਾਰ|ਹਜਾਰ", 100000: "ਲੱਖ", 10000000: "ਕਰੋੜ" },
-    ambiguous: "ਦਸ ਦੱਸ ਬਾਈ ਸੌ", endings: "", hundred: "ਸੌ", fractions: "ਸਾਢੇ ਸਵਾ ਪੌਣੇ",
+    ambiguous: "ਦਸ ਦੱਸ ਬਾਈ ਸੌ", endings: "", before: { 0.5: "ਸਾਢੇ|ਸਾਡੇ", 0.25: "ਸਵਾ", [-0.25]: "ਪੌਣੇ" },
   },
   od: {
     count:
@@ -92,98 +162,151 @@ const TABLES: Record<NativeLang, Table> = {
       "କୋଡ଼ିଏ|କୋଡିଏ ଏକୋଇଶ ବାଇଶ ତେଇଶ ଚବିଶ ପଚିଶ ଛବିଶ ସତେଇଶ ଅଠେଇଶ ଅଣତିରିଶ ତିରିଶ",
     more: { 1.5: "ଦେଢ଼|ଦେଢ", 2.5: "ଅଢ଼େଇ|ଅଢେଇ", 35: "ପଞ୍ଚତିରିଶ", 40: "ଚାଳିଶ", 45: "ପଞ୍ଚଚାଳିଶ", 50: "ପଚାଶ", 60: "ଷାଠିଏ|ଷାଠେ", 70: "ସତୁରି", 75: "ପଞ୍ଚସ୍ତରି", 80: "ଅଶୀ", 90: "ନବେ" },
     scales: { 100: "ଶହ|ଶହେ|ଶ", 1000: "ହଜାର|ହଜାରେ", 100000: "ଲକ୍ଷ|ଲକ୍ଷେ|ଲାଖ", 10000000: "କୋଟି" },
-    ambiguous: "ବାର ଶ", endings: "ଟି ଟା ରେ ରୁ ଜଣ", hundred: "ଶହ", fractions: "ସାଢ଼େ ସାଢେ ସବା ପଉଣେ",
+    ambiguous: "ବାର ଶ", endings: "ଟି ଟା ରେ ରୁ ଜଣ", before: { 0.5: "ସାଢ଼େ", 0.25: "ସବା|ସୱା", [-0.25]: "ପଉଣେ|ପୌଣେ" },
   },
   ta: {
     count:
       "பூஜ்யம்|பூஜ்ஜியம் ஒன்று|ஒரு|ஒண்ணு|ஒன்னு இரண்டு|ரெண்டு|இரு மூன்று|மூணு நான்கு|நாலு ஐந்து|அஞ்சு ஆறு ஏழு எட்டு ஒன்பது|ஒம்பது " +
-      "பத்து பதினொன்று|பதினொண்ணு பன்னிரண்டு|பன்னெண்டு|பனிரெண்டு பதிமூன்று|பதிமூணு பதினான்கு|பதினாலு பதினைந்து|பதினஞ்சு பதினாறு பதினேழு பதினெட்டு பத்தொன்பது|பத்தொம்பது இருபது",
+      "பத்து பதினொன்று|பதினொண்ணு பன்னிரண்டு|பன்னெண்டு|பனிரெண்டு பதிமூன்று|பதிமூணு பதினான்கு|பதினாலு பதினைந்து|பதினஞ்சு|பதினைஞ்சு பதினாறு பதினேழு பதினெட்டு பத்தொன்பது|பத்தொம்பது இருபது",
     more: {
-      1.5: "ஒன்றரை", 2.5: "இரண்டரை|ரெண்டரை", 30: "முப்பது", 40: "நாற்பது|நாப்பது", 50: "ஐம்பது|அம்பது", 60: "அறுபது", 70: "எழுபது", 80: "எண்பது|எம்பது",
+      30: "முப்பது", 40: "நாற்பது|நாப்பது", 50: "ஐம்பது|அம்பது", 60: "அறுபது", 70: "எழுபது", 80: "எண்பது|எம்பது",
       90: "தொண்ணூறு|தொன்னூறு", 200: "இருநூறு|எரநூறு", 300: "முந்நூறு|முன்னூறு", 400: "நானூறு|நாநூறு", 500: "ஐநூறு|ஐந்நூறு|அஞ்சுநூறு|ஐனூறு", 600: "அறுநூறு|ஆறுநூறு",
       700: "எழுநூறு|ஏழுநூறு", 800: "எண்ணூறு|எட்டுநூறு", 900: "தொள்ளாயிரம்|தொளாயிரம்",
     },
-    scales: { 100: "நூறு|நூற்றி|நூத்தி|நூற்று", 1000: "ஆயிரம்|ஆயிரத்து|ஆயிரத்தி", 100000: "லட்சம்|லட்சத்து|லட்சத்தி", 10000000: "கோடி" },
-    ambiguous: "ஆறு ஏழு இரு", endings: "க்கு க்கும் ல் லே", fractions: "",
-    begins: "நூற்றி நூத்தி நூற்று இருநூ எரநூ முந்நூ முன்னூ நானூ ஐநூ ஐந்நூ அறுநூ எழுநூ எண்ணூ தொள்ளாயிர தொண்ணூ இருபத் முப்பத் நாற்பத் நாப்பத் ஐம்பத் அம்பத் அறுபத் எழுபத் எண்பத் பதின பதிமூ பன்னிர லட்ச",
+    scales: { 100: "நூறு|நூத்து", 1000: "ஆயிரம்", 100000: "லட்சம்|இலட்சம்", 10000000: "கோடி" },
+    ambiguous: "ஆறு ஏழு இரு", endings: "க்கு க்கும் ல் லே இல் ஆ தான்", after: { 0.25: "கால்", 0.5: "அரை", 0.75: "முக்கால்" }, joinedOnly: { 3: "மூ", 5: "ஐ" },
   },
   kn: {
     count:
       "ಸೊನ್ನೆ ಒಂದು|ಒಬ್ಬ ಎರಡು ಮೂರು ನಾಲ್ಕು|ನಾಕು ಐದು ಆರು ಏಳು ಎಂಟು ಒಂಬತ್ತು|ಒಂಭತ್ತು ಹತ್ತು ಹನ್ನೊಂದು ಹನ್ನೆರಡು ಹದಿಮೂರು ಹದಿನಾಲ್ಕು|ಹದಿನಾಕು ಹದಿನೈದು ಹದಿನಾರು ಹದಿನೇಳು ಹದಿನೆಂಟು ಹತ್ತೊಂಬತ್ತು|ಹತ್ತೊಂಭತ್ತು ಇಪ್ಪತ್ತು",
     more: {
-      1.5: "ಒಂದೂವರೆ", 2.5: "ಎರಡೂವರೆ", 30: "ಮೂವತ್ತು", 40: "ನಲವತ್ತು|ನಲ್ವತ್ತು", 50: "ಐವತ್ತು", 60: "ಅರವತ್ತು|ಅರುವತ್ತು", 70: "ಎಪ್ಪತ್ತು", 80: "ಎಂಬತ್ತು|ಎಂಭತ್ತು", 90: "ತೊಂಬತ್ತು|ತೊಂಭತ್ತು",
+      30: "ಮೂವತ್ತು", 40: "ನಲವತ್ತು|ನಲ್ವತ್ತು", 50: "ಐವತ್ತು", 60: "ಅರವತ್ತು|ಅರುವತ್ತು", 70: "ಎಪ್ಪತ್ತು", 80: "ಎಂಬತ್ತು|ಎಂಭತ್ತು", 90: "ತೊಂಬತ್ತು|ತೊಂಭತ್ತು",
       200: "ಇನ್ನೂರು|ಎರಡುನೂರು", 300: "ಮುನ್ನೂರು|ಮೂರುನೂರು", 400: "ನಾನೂರು|ನಾಲ್ಕುನೂರು", 500: "ಐನೂರು|ಐದುನೂರು|ಐನ್ನೂರು", 600: "ಆರುನೂರು|ಆರ್ನೂರು", 700: "ಏಳುನೂರು|ಏಳ್ನೂರು", 800: "ಎಂಟುನೂರು|ಎಂಟ್ನೂರು", 900: "ಒಂಬೈನೂರು|ಒಂಭೈನೂರು|ಒಂಬತ್ತುನೂರು",
     },
     scales: { 100: "ನೂರು|ನೂರ", 1000: "ಸಾವಿರ|ಸಾವಿರದ", 100000: "ಲಕ್ಷ|ಲಕ್ಷದ", 10000000: "ಕೋಟಿ" },
-    ambiguous: "ಆರು ಏಳು ಹತ್ತು", endings: "ಕ್ಕೆ ಗೆ", fractions: "",
-    begins: "ಇಪ್ಪತ್ತ ಮೂವತ್ತ ನಲವತ್ತ ನಲ್ವತ್ತ ಐವತ್ತ ಅರವತ್ತ ಎಪ್ಪತ್ತ ಎಂಬತ್ತ ಎಂಭತ್ತ ತೊಂಬತ್ತ ಇನ್ನೂರ ಮುನ್ನೂರ ನಾನೂರ ಐನೂರ ಆರುನೂರ ಏಳುನೂರ ಎಂಟುನೂರ ಒಂಬೈನೂರ ಹದಿನ ಹದಿಮೂ",
+    ambiguous: "ಆರು ಏಳು ಹತ್ತು", endings: "ಕ್ಕೆ ಗೆ ಕ್ಕೂ ಆ", after: { 0.25: "ಕಾಲು", 0.5: "ಅರೆ", 0.75: "ಮುಕ್ಕಾಲು" }, vague: { 100: "ನೂರಾರು", 1000: "ಸಾವಿರಾರು" },
   },
   ml: {
     count:
-      "പൂജ്യം ഒന്ന്|ഒരു|ഒന്നു|ഒരെണ്ണം രണ്ട്|രണ്ടു മൂന്ന്|മൂന്നു നാല്|നാലു അഞ്ച്|അഞ്ചു ആറ്|ആറു ഏഴ്|ഏഴു എട്ട്|എട്ടു ഒമ്പത്|ഒൻപത്|ഒമ്പതു " +
-      "പത്ത്|പത്തു പതിനൊന്ന്|പതിനൊന്നു പന്ത്രണ്ട്|പന്ത്രണ്ടു പതിമൂന്ന്|പതിമൂന്നു പതിനാല്|പതിനാലു പതിനഞ്ച്|പതിനഞ്ചു പതിനാറ്|പതിനാറു പതിനേഴ്|പതിനേഴു പതിനെട്ട്|പതിനെട്ടു പത്തൊമ്പത്|പത്തൊൻപത് ഇരുപത്|ഇരുപതു",
+      "പൂജ്യം ഒന്ന്|ഒരു|ഒരെണ്ണം രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ് എട്ട് ഒമ്പത്|ഒൻപത് " +
+      "പത്ത് പതിനൊന്ന് പന്ത്രണ്ട് പതിമൂന്ന് പതിനാല് പതിനഞ്ച് പതിനാറ് പതിനേഴ് പതിനെട്ട് പത്തൊമ്പത്|പത്തൊൻപത് ഇരുപത്",
     more: {
-      1.5: "ഒന്നര", 2.5: "രണ്ടര", 30: "മുപ്പത്|മുപ്പതു", 40: "നാല്പത്|നാൽപ്പത്|നാൽപത്|നാല്പതു", 50: "അമ്പത്|അൻപത്|അമ്പതു", 60: "അറുപത്|അറുപതു", 70: "എഴുപത്|എഴുപതു", 80: "എൺപത്|എണ്പത്|എൺപതു",
-      90: "തൊണ്ണൂറ്|തൊണ്ണൂറു", 200: "ഇരുനൂറ്|ഇരുന്നൂറ്|ഇരുനൂറു|ഇരുന്നൂറു", 300: "മുന്നൂറ്|മുന്നൂറു", 400: "നാനൂറ്|നാന്നൂറ്|നാനൂറു", 500: "അഞ്ഞൂറ്|അഞ്ഞൂറു|അഞ്ചൂറ്", 600: "അറുനൂറ്|അറുന്നൂറ്|അറുനൂറു",
-      700: "എഴുനൂറ്|എഴുന്നൂറ്|എഴുനൂറു", 800: "എണ്ണൂറ്|എണ്ണൂറു", 900: "തൊള്ളായിരം",
+      30: "മുപ്പത്", 40: "നാല്പത്|നാൽപ്പത്|നാൽപത്", 50: "അമ്പത്|അൻപത്", 60: "അറുപത്", 70: "എഴുപത്", 80: "എൺപത്|എണ്പത്",
+      90: "തൊണ്ണൂറ്", 200: "ഇരുനൂറ്|ഇരുന്നൂറ്", 300: "മുന്നൂറ്", 400: "നാനൂറ്|നാന്നൂറ്", 500: "അഞ്ഞൂറ്|അഞ്ചൂറ്", 600: "അറുനൂറ്|അറുന്നൂറ്",
+      700: "എഴുനൂറ്|എഴുന്നൂറ്", 800: "എണ്ണൂറ്", 900: "തൊള്ളായിരം",
     },
-    scales: { 100: "നൂറ്|നൂറു|നൂറ്റി", 1000: "ആയിരം|ആയിരത്തി", 100000: "ലക്ഷം|ലക്ഷത്തി", 10000000: "കോടി" },
-    ambiguous: "ആറ് ആറു ഏഴ് ഏഴു", endings: "", fractions: "",
-    begins: "നൂറ്റ നൂറി ഇരുനൂ ഇരുന്നൂ മുന്നൂറ നാനൂറ അഞ്ഞൂറ അറുനൂ എഴുനൂ എണ്ണൂ തൊള്ളായിര തൊണ്ണൂ ഇരുപത മുപ്പത നാല്പത നാൽപ്പത നാൽപത അമ്പത അൻപത അറുപത എഴുപത എൺപത പതിന പതിമൂ പന്ത്ര ലക്ഷത്ത",
+    scales: { 100: "നൂറ്", 1000: "ആയിരം", 100000: "ലക്ഷം", 10000000: "കോടി" },
+    ambiguous: "ആറ് ആറു ഏഴ് ഏഴു", endings: "ന് ക്ക് ആ", after: { 0.25: "കാൽ", 0.5: "അര", 0.75: "മുക്കാൽ" }, joinedOnly: { 2: "ഇരു", 3: "മൂ", 5: "അയ്", 10: "പതിന്", 15: "പതിനയ്" },
   },
 };
 
-const nfc = (s: string) => s.normalize("NFC");
-const split = (s: string) => nfc(s).split(/[ |]/).filter(Boolean);
-
-type Ready = { words: Map<string, NativeWord>; endings: string[]; hundred: string[]; begins: string[] };
+type Atom = { stem: string; part: Part; joinedOnly?: boolean };
+type Ready = { atoms: Atom[]; endings: string[]; link: RegExp; big: RegExp };
 const READY = new Map<NativeLang, Ready>();
+
+/**
+ * Spells a word sound by sound, in its own script: "பதினைந்து" -> ப அ த இ ன ஐ ந த உ. Number words that
+ * melt together (பதினைந்து + ஆயிரம் = பதினைந்தாயிரம்) are then simply next to each other. The Indian
+ * scripts have the same letters at the same places of their Unicode blocks.
+ */
+export function sounds(word: string): string {
+  const letters = [...word.normalize("NFC").replace(/[\u200C\u200D]/g, "")]
+    .map((c) => ({ c, code: c.codePointAt(0)!, at: c.codePointAt(0)! & 0x7f }))
+    // Marks that are often left out: nasal dot, nukta, Punjabi addak.
+    .filter((x) => !isIndic(x.code) || !(x.at === 0x01 || x.at === 0x3c || (x.at === 0x71 && x.code < 0xa80)));
+  let out = "";
+  letters.forEach(({ c, code, at }, i) => {
+    const letter = (n: number) => String.fromCodePoint(code - at + n);
+    if (!isIndic(code)) out += c;
+    else if (at >= 0x15 && at <= 0x39) {
+      const next = letters[i + 1];
+      const hasVowel = next && isIndic(next.code) && next.at >= 0x3e && next.at <= 0x4d;
+      out += hasVowel ? c : c + letter(A);
+    } else if (at >= 0x3e && at <= 0x4c) out += letter(at - 0x38);
+    else if (at === 0x4d) return;
+    else out += code >= 0xd7a && code <= 0xd7e ? letter([0x23, 0x28, 0x30, 0x32, 0x33][at - 0x7a]) : c;
+  });
+  return out;
+}
+const isIndic = (code: number) => code >= 0x900 && code <= 0xd7f;
+const A = 0x05, U = 0x09;
+
+const DRAVIDIAN: Partial<Record<NativeLang, number>> = { ta: 0xb80, kn: 0xc80, ml: 0xd00 };
+const split = (s: string) => s.split(/[ |]/).filter(Boolean);
 
 function ready(lang: NativeLang): Ready {
   let r = READY.get(lang);
   if (r) return r;
   const t = TABLES[lang];
-  const words = new Map<string, NativeWord>();
-  t.count.split(" ").forEach((w, value) => split(w).forEach((x) => words.set(x, { kind: "unit", value })));
-  for (const [v, w] of Object.entries(t.more)) for (const x of split(w)) words.set(x, { kind: "unit", value: Number(v) });
-  for (const [v, w] of Object.entries(t.scales)) for (const x of split(w)) words.set(x, { kind: "scale", value: Number(v) });
-  for (const x of split(t.fractions ?? "")) words.set(x, { kind: "unit", value: null, ambiguous: true });
-  for (const x of split(t.ambiguous)) words.get(x)!.ambiguous = true;
-  r = { words, endings: split(t.endings), hundred: split(t.hundred ?? ""), begins: split(t.begins ?? "") };
+  const base = DRAVIDIAN[lang];
+  const at = (...codes: number[]) => codes.map((n) => String.fromCodePoint((base ?? sounds(t.count).codePointAt(0)! & ~0x7f) + n)).join("");
+  const everyday = new Set(split(t.ambiguous));
+  const atoms: Atom[] = [];
+  const put = (kind: Part["kind"], value: number, words: string, extra: Partial<Atom> = {}, vague = false) => {
+    for (const w of split(words)) {
+      const part: Part = { kind, value, ...(everyday.has(w) && { ambiguous: true }), ...(vague && { vague }) };
+      const s = sounds(w);
+      const stem = s.length > 2 && [at(A), ...(base ? [at(U)] : [])].some((v) => s.endsWith(v)) ? s.slice(0, -1) : s;
+      atoms.push({ stem, part, ...extra });
+      // ஆயிரம் becomes ஆயிரத்த- before another number
+      if (base && /[\u0BAE\u0D02]$/.test(stem)) atoms.push({ stem: stem.slice(0, -1) + at(0x24, 0x24), part, ...extra });
+    }
+  };
+  const each = (words: Record<number, string> | undefined, f: (value: number, w: string) => void) =>
+    Object.entries(words ?? {}).forEach(([v, w]) => f(Number(v), w));
+  t.count.split(" ").forEach((w, value) => put("unit", value, w));
+  each(t.more, (v, w) => put("unit", v, w));
+  each(t.scales, (v, w) => put("scale", v, w));
+  each(t.vague, (v, w) => put("scale", v, w, {}, true));
+  each(t.before, (v, w) => put("before", v, w));
+  each(t.after, (v, w) => put("after", v, w, { joinedOnly: true }));
+  each(t.joinedOnly, (v, w) => put(v === 100 ? "scale" : "unit", v, w, { joinedOnly: true }));
+  atoms.sort((x, y) => y.stem.length - x.stem.length);
+  // What may stand between two joined numbers: a doubled consonant, a vowel, "in", and y or v.
+  const vowels = `[${[A, 6, 7, U, 0x0a, 0x0e, 0x0f].map((n) => at(n)).join("")}]`;
+  const link = base ? new RegExp(`^[${at(0x15)}-${at(0x39)}]?(?:${at(7, 0x28)}|${vowels})?[${at(0x2f, 0x35)}]?$`, "u") : new RegExp(`^${at(A)}?$`, "u");
+  // Words like these with an unknown rest are still amounts. Not লক্ষ্মী (a name) or ಲಕ್ಷಣ (feature).
+  const smallest = base || lang === "od" ? 100 : 1000;
+  const big = new RegExp(`(?:${atoms.filter((x) => x.part.kind === "scale" && x.part.value >= smallest && x.part.value < 1e7 && !x.joinedOnly && x.stem.length > 2)
+    .map((x) => x.stem).join("|")})(?!${at(A)}?[${at(0x23, 0x2e, 0x2f)}])`, "u");
+  r = { atoms, endings: split(t.endings).map(sounds), link, big };
   READY.set(lang, r);
   return r;
 }
 
-/** Reads one word of a customer language, or null when it isn't a number. */
-export function nativeNumberWord(word: string, lang: NativeLang): NativeWord | null {
-  const { words, endings, hundred, begins } = ready(lang);
-  const w = nfc(word);
-  const direct = (x: string): NativeWord | null => {
-    const hit = words.get(x);
-    if (hit) return hit;
-    for (const h of hundred) {
-      const unit = x.endsWith(h) ? words.get(x.slice(0, -h.length)) : undefined;
-      if (unit?.kind === "unit" && unit.value !== null && unit.value >= 1 && unit.value < 100) {
-        return { kind: "unit", value: unit.value * 100 };
+/** Reads one word of a customer language as the number parts it is joined from, or null when it isn't a number. */
+export function nativeNumberWord(word: string, lang: NativeLang): Part[] | null {
+  const { atoms, endings, link, big } = ready(lang);
+  const whole = sounds(word);
+  const isLink = (s: string, last: string, value: number) =>
+    link.test(s) && (s === "" || /^\p{Lo}$/u.test(s) && isVowel(s) || (s[0] === last && value >= 20));
+
+  const ends = (rest: string, last: string, parts: Part[], value: number) => {
+    if (rest === "" || (rest.length === 1 && [A, ...(DRAVIDIAN[lang] ? [U] : [])].includes(rest.codePointAt(0)! & 0x7f))) return true;
+    if (value >= 20 && isLink(rest, last, value)) return true;
+    // "एकच", "দুটি": an everyday word with an ending is only a number when it is a clear one.
+    if (parts.length === 1 && parts[0].ambiguous) return false;
+    return endings.some((e) => rest.endsWith(e) && isLink(rest.slice(0, -e.length), last, value));
+  };
+
+  const read = (rest: string, last: string, parts: Part[], amount: Amount): Part[] | null => {
+    if (parts.length && ends(rest, last, parts, amount.value)) return parts;
+    for (let k = 0; k <= (parts.length ? Math.min(4, rest.length) : 0); k++) {
+      if (k && !link.test(rest.slice(0, k))) continue;
+      const next = rest.slice(k);
+      for (const { stem, part, joinedOnly } of atoms) {
+        if (!next.startsWith(stem)) continue;
+        if (joinedOnly && (part.kind === "unit" ? next.length === stem.length : amount.last === null && !amount.ahead)) continue;
+        const sum = amount.clone();
+        const found = sum.add(part) && read(next.slice(stem.length), stem.at(-1)!, [...parts, part], sum);
+        if (found) return found;
       }
     }
     return null;
   };
-  const hit = direct(w);
-  if (hit) return hit;
-  for (const e of endings) {
-    if (!w.endsWith(e)) continue;
-    const stem = direct(w.slice(0, -e.length));
-    // "एकच", "দুটি": a short everyday word with an ending is only a number when it is a clear one.
-    if (stem && !stem.ambiguous) return stem;
-  }
-  return begins.some((b) => w.startsWith(b)) ? { kind: "unit", value: null } : null;
+  const found = read(whole, "", [], new Amount());
+  if (found) return found;
+  const scale = big.exec(whole);
+  return scale && [{ kind: "unread", value: atoms.find((x) => x.part.kind === "scale" && x.stem === scale[0])!.part.value }];
 }
-
-/** Whether a word is clearly a number above one in any customer language. */
-export function isNativeNumber(word: string): boolean {
-  return (Object.keys(TABLES) as NativeLang[]).some((lang) => {
-    const n = nativeNumberWord(word, lang);
-    return n !== null && !n.ambiguous && n.value !== 1;
-  });
-}
+const isVowel = (c: string) => (c.codePointAt(0)! & 0x7f) <= 0x14;

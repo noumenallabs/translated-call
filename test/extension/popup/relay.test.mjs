@@ -189,7 +189,7 @@ test('a short break is silent, a long one gives the own voice back', async () =>
 });
 
 // Last: it takes the extension away.
-test('extension reloaded or removed: the own voice comes back and the popup goes', async () => {
+test('extension reloaded or removed: the own voice comes back, the popup says so until the call ends', async () => {
   await setPlayer(player(300, 100, 500, 440));
   await chrome.tell(LIVE);
   await until(() => pill(tab), 'the popup');
@@ -197,8 +197,11 @@ test('extension reloaded or removed: the own voice comes back and the popup goes
   tab.on('pageerror', (e) => errors.push(e.message));
   tab.on('console', (m) => errors.push(m.text()));
   chrome.worker.evaluate(() => chrome.runtime.reload()).catch(() => {});
+  const text = () => tab.evaluate(() => [...document.documentElement.children].at(-1).shadowRoot?.querySelector('.msg').textContent);
+  await until(async () => (await text()) === 'Stopped. Reload the tab later', 'the message');
+  assert.deepEqual(await tab.evaluate(() => fromExt.slice(-3).map((m) => [m.type, m.on ?? m.kind])), [['translate', false], ['stop', undefined], ['tick', 'alert']]);
+  await tab.evaluate(() => postMessage({ __tc: 'page', type: 'call', state: 'none', id: null, muted: false }, origin));
   await until(async () => !(await pill(tab)), 'the popup to go');
-  assert.deepEqual(await tab.evaluate(() => fromExt.slice(-2).map((m) => [m.type, m.on])), [['translate', false], ['stop', undefined]]);
   await tab.waitForTimeout(1200);
   assert.equal(await tab.evaluate(() => document.documentElement.children.length), 2);
   assert.deepEqual(errors, []);

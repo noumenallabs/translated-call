@@ -724,7 +724,7 @@ describe("CallSession", () => {
     await say(session, "stylist", "500 rupees");
     assert.equal(events.some((e) => e.type === "tts.audio"), false);
     assert.deepEqual(events.filter((e) => e.type === "notice"), [
-      { type: "notice", level: "error", code: "translation_failed", message: "Please say that again.", direction: "stylist" },
+      { type: "notice", level: "error", code: "translation_failed", message: "Please say that again.", direction: "stylist", reason: "number" },
     ]);
     assert.equal(alerts(events), 1);
     await session.dispose();
@@ -766,10 +766,90 @@ describe("CallSession", () => {
 
     await start("hi", "call-before-server-restart");
     await send({ type: "call.greeting_done" });
-    assert.equal(open(), true, "this server was started during the call");
-    await start("hi", session.getState().callId);
+    assert.equal(open(), false, "a call this server doesn't know needs its own greeting");
+    assert.equal(codes(events).at(-1), "greeting_missing");
+    await send({ type: "call.greet" });
     await send({ type: "call.greeting_done" });
-    assert.equal(open(), true, "and dropped again");
+    assert.equal(open(), true);
+    await session.dispose();
+  });
+
+  it("a service that is down is not reported as a number problem", async () => {
+    const down = async () => { throw new Error("HTTP 503"); };
+    const translator = createTranslator({ primary: { name: "p", kind: "llm", unavailable: () => null, translate: down } });
+    const { session, events } = makeSession({ translator });
+    await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
+    await say(session, "stylist", "500 rupees");
+    const notice = events.find((e) => e.type === "notice");
+    assert.ok(notice?.type === "notice" && notice.code === "translation_failed" && notice.reason === undefined);
+    await session.dispose();
+  });
+
+  /** Translates each line to itself, when told to. */
+  const heldTranslator = () => {
+    const release = new Map<string, () => void>();
+    const translator: TranslatorService = {
+      async translate({ text }) {
+        await new Promise<void>((r) => release.set(text, r));
+        return { sourceText: text, translatedText: text, displayText: text, numbers: [], flags: [], durationMs: 1, fallbackUsed: false };
+      },
+    };
+    return { translator, release };
+  };
+  const spokenIn = (events: ServerEvent[]) => events.flatMap((e) => (e.type === "tts.audio" && e.isFinal && !e.isGreeting ? [e.text] : []));
+  const settle = () => new Promise((r) => setTimeout(r, 10));
+
+  it("call.stop_voice also drops the lines that wait behind the one being translated", async () => {
+    const { translator, release } = heldTranslator();
+    const { session, events } = makeSession({ translator, tts: quiet });
+    await session.handleMessage({ type: "call.start" });
+    const first = say(session, "stylist", "first");
+    await say(session, "stylist", "second");
+    await session.handleMessage({ type: "call.stop_voice" });
+    release.get("first")!();
+    await first;
+    await settle();
+    assert.deepEqual([...release.keys()], ["first"], "the second is not even translated");
+    const third = say(session, "stylist", "third");
+    release.get("third")!();
+    await third;
+    assert.deepEqual(spokenIn(events), ["third"]);
+    await session.dispose();
+  });
+
+  it("plays lines to one listener in the order they were said", async () => {
+    const translator: TranslatorService = {
+      translate: async ({ text }) => ({ sourceText: text, translatedText: text, displayText: text, numbers: [], flags: [], durationMs: 1, fallbackUsed: false }),
+    };
+    const slowFirst: TtsProvider = {
+      async *synthesize({ text }) {
+        if (text === "first") await settle();
+        yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: false };
+        yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: true };
+      },
+    };
+    const { session, events } = makeSession({ translator, tts: slowFirst, turnTakingCapMs: 20 });
+    const send = (m: Parameters<CallSession["handleMessage"]>[0]) => session.handleMessage(m);
+    await send({ type: "call.start" });
+    await send({ type: "call.greet" });
+    await send({ type: "call.greeting_done" });
+    const talk = () => send({ type: "demo.inject", direction: "shopper", text: "hm", final: false });
+
+    // The first waits for the customer to finish; the second comes when they have.
+    await talk();
+    await say(session, "stylist", "first");
+    await say(session, "shopper", "I see");
+    await say(session, "stylist", "second");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(spokenIn(events).filter((t) => t !== "I see"), ["first second"]);
+
+    // The first is still being made when the second and a repeat are ready.
+    events.length = 0;
+    const lines = [say(session, "stylist", "first"), send({ type: "call.repeat" })];
+    await Promise.all(lines);
+    await settle();
+    const ids = events.flatMap((e) => (e.type === "tts.audio" ? [`${e.text}${e.isRepeat ? " again" : ""}`] : []));
+    assert.equal(ids.filter((id, k) => id !== ids[k - 1]).length, new Set(ids).size, `mixed: ${ids}`);
     await session.dispose();
   });
 

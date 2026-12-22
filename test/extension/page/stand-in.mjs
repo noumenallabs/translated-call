@@ -45,7 +45,7 @@ export const pcmOf = (frames) => frames.flatMap(({ pcm }) => {
   return Array.from({ length: bytes.length / 2 }, (_, i) => bytes.readInt16LE(i * 2) / 32768);
 });
 
-function wav(samples, rate) {
+export function wav(samples, rate) {
   const head = Buffer.alloc(44);
   head.write('RIFF'); head.writeUInt32LE(36 + samples.byteLength, 4); head.write('WAVEfmt ', 8);
   head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24);
@@ -104,7 +104,7 @@ export async function start() {
 }
 
 /** Runs in the page, before page.js. */
-function whatsApp({ module, CUSTOMER }) {
+export function whatsApp({ module, CUSTOMER }) {
   if (window.opener) return;
   const recorder = `registerProcessor('recorder', class extends AudioWorkletProcessor {
     constructor() { super(); this.block = []; }
