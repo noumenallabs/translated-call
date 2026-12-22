@@ -274,7 +274,7 @@ describe("Gemini speech", () => {
   it("streams the audio, marks the end, and asks once per line", async () => {
     let requests = 0;
     const part = (n: number) =>
-      `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(n).toString("base64") } }] } }] })}\r\n\r\n`;
+      `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(n * 4800).toString("base64") } }] } }] })}\r\n\r\n`;
     const tts = createGeminiTtsProvider({
       apiKey: "k",
       fetch: async () => {
@@ -287,7 +287,7 @@ describe("Gemini speech", () => {
       for await (const c of tts.synthesize({ text: "hello", languageCode: "hi-IN", voice: "", pace: 1 })) {
         got.push([c.pcm16.length, c.isFinal]);
       }
-      assert.deepEqual(got, [[4, false], [6, true]]);
+      assert.deepEqual(got, [[19_200, false], [28_800, true]]);
     }
     assert.equal(requests, 1);
   });
@@ -330,17 +330,41 @@ describe("what a real run turned up", () => {
         mayStore: (text) => text === "hello",
         fetch: async () => {
           requests++;
-          const inlineData = { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(8).toString("base64") };
+          const inlineData = { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(48_000).toString("base64") };
           return new Response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ inlineData }] } }] })}\n`);
         },
       });
     for (const text of ["hello", "hello", "hello Asha", "hello Asha"]) {
       for await (const c of provider().synthesize({ text, languageCode: "hi-IN", voice: "", pace: 1 })) {
-        assert.equal(c.pcm16.length, 8);
+        assert.equal(c.pcm16.length, 48_000);
       }
     }
     assert.equal(requests, 3);
     assert.equal(readdirSync(dir).length, 1);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+describe("a notice that was cut off", () => {
+  it("is not passed on as finished, and is not saved", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cut-"));
+    const notice = renderTemplate(greetingFor("hi", true), {});
+    for (const [seconds, finishReason] of [[6, "STOP"], [20, "MAX_TOKENS"]] as const) {
+      const inlineData = { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(seconds * 48_000).toString("base64") };
+      const tts = createGeminiTtsProvider({
+        apiKey: "k",
+        cacheDir: dir,
+        mayStore: () => true,
+        fetch: async () =>
+          new Response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ inlineData }] }, finishReason }] })}\n`),
+      });
+      await assert.rejects(async () => {
+        for await (const c of tts.synthesize({ text: notice, languageCode: "hi-IN", voice: "", pace: 1 })) {
+          assert.equal(c.isFinal, false);
+        }
+      }, /incomplete/);
+    }
+    assert.equal(readdirSync(dir).length, 0);
     rmSync(dir, { recursive: true });
   });
 });

@@ -13,6 +13,16 @@ export const GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/
 export const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts";
 const VOICE = "Kore";
 
+// The notice must be heard to its end, and one model has returned it cut off mid-sentence. In a real
+// run whole notices took about 100 ms per written character and cut ones 35 to 55 ms.
+const LEAST_MS_PER_CHARACTER = 65;
+const characters = new Intl.Segmenter();
+
+function isWhole(text: string, chunks: TtsChunk[]): boolean {
+  const ms = chunks.reduce((sum, c) => sum + (c.pcm16.length / 2 / c.sampleRate) * 1000, 0);
+  return ms >= [...characters.segment(text)].length * LEAST_MS_PER_CHARACTER;
+}
+
 export function createGeminiTtsProvider(opts: {
   apiKey: string;
   model?: string;
@@ -58,7 +68,7 @@ export function createGeminiTtsProvider(opts: {
     async *synthesize({ text, signal }) {
       const file = fileFor(text);
       const known = spoken.get(text) ?? (file ? await stored(file) : null);
-      if (known) {
+      if (known && isWhole(text, known)) {
         yield* known;
         return;
       }
@@ -83,6 +93,7 @@ export function createGeminiTtsProvider(opts: {
       const chunks: TtsChunk[] = [];
       let held: TtsChunk | null = null;
       let pending = "";
+      let finishReason = "";
       const decoder = new TextDecoder();
       for await (const bytes of res.body) {
         pending += decoder.decode(bytes, { stream: true });
@@ -90,7 +101,9 @@ export function createGeminiTtsProvider(opts: {
         pending = lines.pop()!;
         for (const line of lines) {
           if (!line.startsWith("data:")) continue;
-          for (const part of JSON.parse(line.slice(5)).candidates?.[0]?.content?.parts ?? []) {
+          const candidate = JSON.parse(line.slice(5)).candidates?.[0];
+          finishReason = candidate?.finishReason ?? finishReason;
+          for (const part of candidate?.content?.parts ?? []) {
             const data = part.inlineData?.data;
             if (!data) continue;
             if (held) {
@@ -103,8 +116,13 @@ export function createGeminiTtsProvider(opts: {
         }
       }
       if (!held) throw new Error("gemini_tts_no_audio");
-      held.isFinal = true;
       chunks.push(held);
+      // Throwing before the last piece is passed on means the notice does not count as heard.
+      if ((finishReason && finishReason !== "STOP") || !isWhole(text, chunks)) {
+        console.warn(`gemini-tts: ${model} returned incomplete audio (${finishReason || "too short"})`);
+        throw new Error("gemini_tts_incomplete");
+      }
+      held.isFinal = true;
       spoken.set(text, chunks);
       if (file) await store(file, chunks);
       yield held;
