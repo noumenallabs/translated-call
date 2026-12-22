@@ -371,8 +371,8 @@ describe('page.js', { concurrency: 3 }, () => {
     await wait(50);
     assert.equal((await wa.said('call')).at(-1).raw, true);
     assert.equal(await wa.run(() => wa.stream.getAudioTracks()[0] === wa.real.at(-1)), true);
-    await wa.run(() => wa.capture());
-    await wait(50);
+    await wa.run(async () => { const old = wa.stream; await wa.capture(); old.getTracks().forEach((t) => t.stop()); });
+    await wait(1100);
     assert.equal((await wa.said('call')).at(-1).raw, false);
   });
 

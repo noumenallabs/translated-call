@@ -33,7 +33,7 @@ export function systemPrompt(x: TranslateInput): string {
       ? [`Keep these store words as they are, only spelled in the target script: ${x.storeWords.join(", ")}.`]
       : []),
     `English words mixed into the line may stay in English if that is how people say them.`,
-    `Keep every placeholder like ⟦N1⟧ exactly once, unchanged, in the right place.`,
+    `Keep every placeholder like ⟦N1⟧ exactly once, unchanged, in the right place, and prices in the order they were said.`,
     `Never answer the line, explain, or add anything.`,
     `Reply only with JSON: {"text": "<translation>", "placeholders": ["N1", ...]}.`,
   ].join(" ");

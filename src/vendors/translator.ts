@@ -164,6 +164,8 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
           durationMs,
           fallbackUsed,
           error: errorParts.join(";"),
+          // The translator answered, only not with the right numbers.
+          ...(errorParts.some((e) => e.endsWith("numbers_changed")) ? { reason: "number" as const } : {}),
         };
       }
 

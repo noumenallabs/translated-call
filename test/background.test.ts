@@ -712,3 +712,49 @@ it("says so when WhatsApp has a microphone we can't switch", async () => {
   tab.call("connected");
   await until(() => tab.last("translate")!.on, "translating again");
 });
+
+it("keeps waiting for a slow greeting instead of starting it over", async () => {
+  const server = await startServer((mock) => ({
+    tts: {
+      async *synthesize(opts) {
+        await sleep(460); // 4.6 s for the worker
+        yield* mock.tts.synthesize(opts);
+      },
+    },
+  }));
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  tab.call("connected");
+  const start = Date.now();
+  await until(() => worker.count("call.greeting_done"), "greeting");
+  assert.ok(Date.now() - start < 800);
+  assert.equal(worker.count("call.greet"), 1);
+});
+
+it("gives a second drop the same patience as the first", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  await sleep(450);
+  for (let i = 1; i <= 2; i++) {
+    for (const s of worker.sockets) s.close();
+    await until(() => worker.count("call.start") === i + 1, "reconnected");
+    await sleep(450); // 4.5 s for the worker
+  }
+  assert.equal(tab.of("translate").some((m) => !m.on), false);
+});
+
+it("doesn't switch off because lines were held back for their numbers", async () => {
+  const server = await startServer((mock) => {
+    const wrong = { ...mock.primaryTranslator, translate: async () => "नब्बे हज़ार रुपये" };
+    return { translator: createTranslator({ primary: wrong, fallback: wrong, timeoutMs: 2000, storeWords: [] }) };
+  });
+  const { tab } = await startCall(server);
+  for (let i = 1; i <= 4; i++) {
+    server.hears("stylist", `The price of number ${i} is ₹18,500.`);
+    await until(() => tab.of("tick").length === i, "alert");
+    await sleep(60);
+  }
+  assert.equal(tab.last("state")!.problem, "Not translated. Say it again");
+  assert.equal(tab.last("translate")!.on, true);
+  assert.equal(tab.of("voice").every((m) => m.id.startsWith("greet-")), true);
+});

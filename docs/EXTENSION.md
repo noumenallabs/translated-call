@@ -87,6 +87,10 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
 ## Reaching the server
 
+The server remembers which calls it greeted. After it was restarted it answers `call.greeting_done` with the notice
+`greeting_missing`, and the greeting plays again. A line it holds back because a number doesn't match comes as the notice
+`translation_failed` with `reason: 'number'`; the owner is asked to say it again, and it doesn't count as a broken service.
+
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only
 when it comes from the same computer, not through a proxy, and its `Origin` is
 `chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi`. That id is fixed by `key` in the manifest, and a web page can't fake its

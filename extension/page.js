@@ -92,9 +92,7 @@
       apply();
     }
     mics.add(mic);
-    raw = null;
     apply();
-    update();
 
     // WhatsApp reads the device and what the browser already cleans up from the track, and watches for it to end or go mute.
     track.stop = close;
@@ -243,6 +241,7 @@
   function followOutput() {
     const output = newest(outputs);
     toOwner.playInto(output ? { ctx: output.ctx, node: output.voice } : null);
+    if (output && waitingTick) tick(waitingTick);
     update();
   }
 
@@ -257,8 +256,11 @@
     gain.setTargetAtTime(1, end ? end + ECHO : now, 0.06);
   }
 
+  let waitingTick = null;
+
   function tick(kind) {
     const output = newest(outputs);
+    waitingTick = output ? null : kind; // while it rings there is nothing to play it in
     if (!output) return;
     const { ctx, voice } = output;
     for (const [at, hertz] of kind === 'alert' ? [[0, 440], [0.16, 392]] : [[0, 880], [0.12, 740]]) {
@@ -537,6 +539,7 @@
 
   function setCall(next) {
     call = next;
+    if (call.state === 'none') waitingTick = null;
     post({ type: 'call', ...call });
     if (call.state === 'none') translate(false);
     else apply();

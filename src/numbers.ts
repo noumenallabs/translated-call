@@ -2,7 +2,7 @@
 // replace each with a placeholder like ⟦N1⟧ before translation, check the translator kept
 // every placeholder exactly once, and put the numbers back as digits.
 import type { Lang } from "./languages.ts";
-import { nativeNumberWord, type NativeLang } from "./number-words.ts";
+import { Amount, nativeNumberWord, type NativeLang, type Part } from "./number-words.ts";
 
 const PLACEHOLDER = /⟦\s*(N\d+)\s*⟧/g;
 
@@ -33,12 +33,6 @@ export type CheckResult = {
   unknown: string[];
 };
 
-type Unit = { kind: "unit"; value: number; ambiguous?: boolean };
-type Scale = { kind: "scale"; value: number; multiplyCurrent: boolean };
-type Frac = { kind: "frac"; delta: number };
-type Point = { kind: "point" };
-type Lex = Unit | Scale | Frac | Point;
-
 // Strip nukta, unify chandrabindu with anusvara, so ज़/ज and पाँच/पांच match.
 export function normKey(s: string): string {
   return s
@@ -49,12 +43,12 @@ export function normKey(s: string): string {
     .toLowerCase();
 }
 
-const LEX = new Map<string, Lex>();
+const LEX = new Map<string, Part>();
 const unit = (words: string, value: number, ambiguous = false) => {
   for (const w of words.split("|")) LEX.set(normKey(w), { kind: "unit", value, ambiguous });
 };
-const scale = (words: string, value: number, multiplyCurrent: boolean) => {
-  for (const w of words.split("|")) LEX.set(normKey(w), { kind: "scale", value, multiplyCurrent });
+const scale = (words: string, value: number, vague = false) => {
+  for (const w of words.split("|")) LEX.set(normKey(w), { kind: "scale", value, vague });
 };
 
 // Hindi 0-99
@@ -81,14 +75,18 @@ unit("तैतीस", 33);
 unit("चवालिस", 44);
 unit("नव्वे", 90);
 unit("आधा|आधी|आधे", 0.5);
-scale("सौ", 100, true);
-scale("हज़ार|हजार", 1000, false);
-scale("लाख", 100000, false);
-scale("करोड़|करोड", 10000000, false);
-LEX.set(normKey("साढ़े"), { kind: "frac", delta: 0.5 });
-LEX.set(normKey("सवा"), { kind: "frac", delta: 0.25 });
-LEX.set(normKey("पौने"), { kind: "frac", delta: -0.25 });
-LEX.set(normKey("दशमलव"), { kind: "point" });
+scale("सौ", 100);
+scale("हज़ार|हजार", 1000);
+scale("लाख", 100000);
+scale("करोड़|करोड", 10000000);
+scale("सैकड़ों", 100, true);
+scale("हज़ारों", 1000, true);
+scale("लाखों", 100000, true);
+scale("करोड़ों", 10000000, true);
+LEX.set(normKey("साढ़े"), { kind: "before", value: 0.5 });
+LEX.set(normKey("सवा"), { kind: "before", value: 0.25 });
+LEX.set(normKey("पौने"), { kind: "before", value: -0.25 });
+LEX.set(normKey("दशमलव"), { kind: "point", value: 0 });
 
 // Telugu
 const TELUGU_UNITS: [string, number, boolean?][] = [
@@ -106,11 +104,14 @@ for (const [w, v] of TELUGU_TENS) unit(w, v);
 unit("అర", 0.5, true);
 unit("పావు", 0.25);
 unit("ముప్పావు", 0.75);
-scale("వంద|వందలు|వందల|నూరు|నూట", 100, true);
-scale("వెయ్యి|వేయి|వేలు|వేల", 1000, false);
-scale("లక్ష|లక్షలు|లక్షల", 100000, false);
-scale("కోటి|కోట్లు|కోట్ల", 10000000, false);
-LEX.set(normKey("పాయింట్"), { kind: "point" });
+scale("వంద|వందలు|వందల|నూరు|నూట", 100);
+scale("వెయ్యి|వేయి|వేలు|వేల", 1000);
+scale("లక్ష|లక్షలు|లక్షల", 100000);
+scale("కోటి|కోట్లు|కోట్ల", 10000000);
+scale("వందలాది", 100, true);
+scale("వేలాది", 1000, true);
+scale("లక్షలాది", 100000, true);
+LEX.set(normKey("పాయింట్"), { kind: "point", value: 0 });
 
 // English (code-mixed)
 const EN = [
@@ -120,11 +121,17 @@ const EN = [
 EN.forEach((w, i) => unit(w, i, i === 1));
 ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"].forEach((w, i) => unit(w, (i + 2) * 10));
 unit("half", 0.5, true);
-scale("hundred", 100, true);
-scale("thousand", 1000, false);
-scale("lakh|lakhs|lac", 100000, false);
-scale("crore|crores", 10000000, false);
-LEX.set("point", { kind: "point" });
+scale("hundred", 100);
+scale("thousand", 1000);
+scale("lakh|lakhs|lac", 100000);
+scale("crore|crores", 10000000);
+scale("million", 1000000);
+scale("billion", 1000000000);
+scale("hundreds", 100, true);
+scale("thousands", 1000, true);
+scale("millions", 1000000, true);
+unit("couple", 2, true); // "a couple of thousand"
+LEX.set("point", { kind: "point", value: 0 });
 
 // Case and other endings that fuse onto Telugu number words: వేలకి, రోజుల్లో, వందలో.
 const TELUGU_SUFFIXES = ["ల్లో", "లలో", "లకు", "లకి", "దాకా", "వరకు", "కైనా", "లో", "కి", "కు", "కే", "తో", "నే", "ని", "ను"];
@@ -144,10 +151,10 @@ const CURRENCY_WORDS = new Set([
   "రూపాయలు", "రూపాయ", "రూపాయి", "రూపాయల",
   "rupees", "rupee",
 ].map(normKey));
-const RANGE_WORDS = new Set(["से", "to", "నుంచి", "నుండి", "-", "या", "or", "లేదా"].map(normKey));
+const RANGE_WORDS = new Set(("से to నుంచి నుండి - या or లేదా ते किंवा থেকে বা થી કે ਤੋਂ ਜਾਂ ରୁ କିମ୍ବା முதல் அல்லது ರಿಂದ ಅಥವಾ മുതൽ അല്ലെങ്കിൽ").split(" ").map(normKey));
 const SIZE_WORDS = new Set(["साइज़", "साइज", "size", "సైజు", "సైజ్"].map(normKey));
 
-type LexMatch = { lex: Lex; suffix?: string; ordinal?: boolean };
+type LexMatch = { lex: Part; suffix?: string; ordinal?: boolean };
 
 function lookupWithMeta(word: string): LexMatch | null {
   const k = normKey(word);
@@ -224,7 +231,7 @@ function lookupJoined(word: string): LexMatch[] | null {
     if (hundreds) {
       for (const end of ["ు", "ి"]) {
         const lex = LEX.get(hundreds[1] + end);
-        if (lex?.kind === "unit") return [{ lex }, { lex: { kind: "scale", value: 100, multiplyCurrent: true }, ...meta }];
+        if (lex?.kind === "unit") return [{ lex }, { lex: { kind: "scale", value: 100 }, ...meta }];
       }
     }
     for (let i = 2; i < w.length - 1; i++) {
@@ -285,6 +292,12 @@ type Group = {
   /** The first "hundred" or "thousand" in it and what it multiplies; lead 0 when only implied ("सौ रुपये"). */
   scale?: number;
   lead?: number;
+  /** The largest scale word in it, or 0. */
+  largest: number;
+  /** An amount whose value isn't clear. */
+  unread: boolean;
+  /** Not an amount: "thousands of", "a few hundred", "hundred percent", "a thousand times". */
+  loose: boolean;
   /** One half of "five six hundred", which is 500 to 600 and not 5 and 600. */
   range?: boolean;
 };
@@ -300,129 +313,137 @@ function plainDigits(text: string, toks: Token[], i: number): string | undefined
   return raw.length >= 7 || raw[0] === "0" || year || split ? raw : undefined;
 }
 
-/**
- * Whether a number can follow the one before it in the same amount: "twenty five" can,
- * "eighteen five hundred" or "2 3" can't and must not be added together.
- */
-function canJoin(prev: number | null, next: number): boolean {
-  return prev === null || (prev >= 20 && prev <= 90 && prev % 10 === 0 && next >= 1 && next <= 9);
-}
+/** Reads the number parts of one word, or null when it isn't a number. */
+type Reader = (word: string) => LexMatch[] | null;
 
-function readGroups(text: string, toks: Token[], words: boolean): Group[] {
+const EVERYDAY_AFTER_HUNDRED = new RegExp("^(?:" +
+  "percent|per|times|प्रतिशत|फीसदी|परसेंट|बार|गुना|శాతం|పర్సెంట్|సార్లు|टक्के|वेळा|শতাংশ|পার্সেন্ট|বার|ટકા|વાર|ਪ੍ਰਤੀਸ਼ਤ|ਫੀਸਦੀ|ਵਾਰ|" +
+  "ପ୍ରତିଶତ|ଥର|சதவீத|சதவிகித|தடவை|முறை|வாட்டி|ಪ್ರತಿಶತ|ಶೇಕಡ|ಬಾರಿ|ಸಲ|ശതമാന|തവണ|വട്ടം)", "u");
+const FEW = /^(?:few|several|many|some|कुछ|कई|కొన్ని)$/;
+
+function readGroups(text: string, toks: Token[], read: Reader | null): Group[] {
   const groups: Group[] = [];
+  const touching = (a: number) => /^\s*$/.test(text.slice(toks[a].end, toks[a + 1]?.start ?? toks[a].end)) && a + 1 < toks.length;
+  const at = (k: number) => (toks[k] && !toks[k].digit ? normKey(toks[k].text) : "");
+  const partsAt = (k: number) => (read && toks[k] && !toks[k].digit ? read(toks[k].text) : null);
   let i = 0;
   while (i < toks.length) {
     const first = toks[i];
-    if (!first.digit && !(words && lexPartsWithMeta(first.text))) { i++; continue; }
-    let total = 0, current = 0, frac = 0, decimals: number[] | null = null;
-    let strong = false, ambiguous = false, currency = false, units = 0, j = i;
+    if (!first.digit && !partsAt(i)) { i++; continue; }
+    let amount = new Amount();
+    let decimals: number[] | null = null;
+    let strong = false, ambiguous = false, currency = false, vague = false, units = 0, parts = 0, j = i;
     let lastSuffix: string | undefined;
     let lastOrdinal = false;
     let scaleWord: number | undefined, lead: number | undefined;
-    const useScale = (value: number) => {
-      if (scaleWord === undefined) { scaleWord = value; lead = current; }
-    };
-    let prevUnit: number | null = null; // the bare number just read, until a scale word closes it
+    // Where the number just read began, for when it turns out to belong to the next amount: "दो हज़ार | तीन हज़ार".
+    let before = { amount, j, units, scaleWord, lead, lastSuffix };
     for (; j < toks.length; j++) {
       const t = toks[j];
-      if (j > i && !/^\s*$/.test(text.slice(toks[j - 1].end, t.start))) break;
+      if (j > i && !touching(j - 1)) break;
+      const save = { amount: amount.clone(), j, units, scaleWord, lead, lastSuffix };
       if (t.digit) {
         const d = digitValue(t.text);
         if (decimals) { decimals.push(d.value); continue; } // "5 point 5"
-        if (prevUnit !== null) break;
-        prevUnit = Infinity;
-        current += d.value; currency ||= d.currency; strong = true; units++;
+        if (amount.last !== null) break;
+        amount.add({ kind: "unit", value: d.value });
+        before = save;
+        amount.last = Infinity; // nothing joins digits but a scale word
+        currency ||= d.currency; strong = true; units++;
         lastSuffix = undefined; lastOrdinal = false;
-        const k = toks[j + 1];
-        if (k && k.start === t.end && /^k$/i.test(k.text)) { // "15k"
-          useScale(1000);
-          total += current * 1000; current = 0; prevUnit = null; j++;
-        }
         continue;
       }
+      const word = at(j);
       if (t.text === "-") {
         // "twenty-five", "twenty-five-hundred", but not "चार-पाँच" (four or five)
-        const after = toks[j + 1];
-        const lex = words && j > i && after && !after.digit && after.start === t.end ? lexPartsWithMeta(after.text)?.[0].lex : undefined;
-        if (lex?.kind === "scale" || (lex?.kind === "unit" && prevUnit !== null && canJoin(prevUnit, lex.value))) continue;
+        const after = j > i && toks[j + 1]?.start === t.end ? partsAt(j + 1)?.[0].lex : undefined;
+        if (after?.kind === "scale" || (after?.kind === "unit" && amount.last !== null && amount.canAdd(after.value))) continue;
         break;
       }
       // English "and a half" after a number: "five and a half", "one and a half lakh"
-      if (words && prevUnit !== null && !decimals && normKey(t.text) === "and") {
-        const k = j + 1 < toks.length && normKey(toks[j + 1].text) === "a" ? j + 2 : j + 1;
-        const part = k < toks.length ? { half: 0.5, quarter: 0.25 }[normKey(toks[k].text)] : undefined;
+      if (read && amount.last !== null && !decimals && word === "and") {
+        const k = at(j + 1) === "a" ? j + 2 : j + 1;
+        const part = { half: 0.5, quarter: 0.25 }[at(k)];
         if (part !== undefined) {
-          current += part;
+          amount.current! += part;
           strong = true;
           j = k;
           continue;
         }
       }
       // English "and" inside a number: "two thousand and five"
-      if (normKey(t.text) === "and" && j + 1 < toks.length && lexPartsWithMeta(toks[j + 1].text) && units > 0) continue;
-      const matches = words ? lexPartsWithMeta(t.text) : null;
+      if (word === "and" && units > 0 && partsAt(j + 1)) continue;
+      if (word === "of" && at(j - 1) === "couple" && j > i && partsAt(j + 1)?.[0].lex.kind === "scale") continue;
+      let matches = partsAt(j);
+      // "two k", "15k"; and "पंद्रह सो", as "सौ" is often heard, but not "मुझे दो सो ..." (give me, so ...)
+      if (read && amount.last !== null && !decimals) {
+        if (word === "k") matches = [{ lex: { kind: "scale", value: 1000 } }];
+        else if (word === "सो" && (!ambiguous || CURRENCY_WORDS.has(at(j + 1)) || partsAt(j + 1))) matches = [{ lex: { kind: "scale", value: 100 } }];
+      }
       if (!matches) break;
       const next = matches[0].lex;
       if (next.kind === "unit" && !decimals) {
-        if (!canJoin(prevUnit, next.value)) {
+        // Hindi, Marathi, ... have one word for each number up to 99.
+        if (!amount.canAdd(next.value, !/^[\u0900-\u0B7F]/.test(t.text))) {
           // English prices are often said in pairs: "twelve fifty" is 1,250, "one fifty" is 150.
-          const pair = matches.length === 1 && prevUnit !== null && total === 0 && current === prevUnit &&
-            prevUnit >= 1 && prevUnit < 100 && !isRange(prevUnit, next.value) && next.value >= 10 && next.value < 100 && /^[a-z]+$/i.test(t.text);
+          const { last, total, current } = amount;
+          const pair = matches.length === 1 && last !== null && total === 0 && current === last &&
+            last >= 1 && last < 100 && !isRange(last, next.value) && next.value >= 10 && next.value < 100 && /^[a-z]+$/i.test(t.text);
           if (!pair) break;
-          current = current * 100 + next.value;
-          prevUnit = next.value;
+          amount.current = current * 100 + next.value;
+          amount.last = next.value;
           strong = true;
           units++;
           lastSuffix = undefined; lastOrdinal = false;
           continue;
         }
       }
-      for (const match of matches) {
-        const { lex } = match;
-        lastSuffix = match.suffix;
-        lastOrdinal = !!match.ordinal;
-        if (lex.kind === "frac") { frac = lex.delta; strong = true; }
-        else if (lex.kind === "point") { decimals = []; strong = true; }
-        else if (lex.kind === "unit") {
-          if (decimals) { decimals.push(lex.value); continue; }
-          current += lex.value + frac; frac = 0; units++;
-          prevUnit = lex.value;
-          if (lex.ambiguous) ambiguous = true;
-        } else {
-          strong = true;
-          prevUnit = null;
-          if (frac && !current) { current = 1 + frac; frac = 0; } // सवा सौ = 125
-          useScale(lex.value);
-          if (lex.multiplyCurrent) current = (current || 1) * lex.value;
-          else { total += (current || 1) * lex.value; current = 0; }
-        }
+      let again = false;
+      for (const { lex, suffix, ordinal } of matches) {
+        lastSuffix = suffix;
+        lastOrdinal = !!ordinal;
+        if (lex.kind === "point") { decimals = []; strong = true; continue; }
+        if (lex.kind === "unit" && decimals) { decimals.push(lex.value); continue; }
+        if (lex.kind === "scale" && scaleWord === undefined) { scaleWord = lex.value; lead = amount.current ?? amount.ahead; }
+        if (lex.kind === "unit" && (amount.last === null || !amount.canAdd(lex.value))) before = save;
+        if (!amount.add(lex)) { again = true; break; }
+        if (lex.kind === "unit") units++;
+        else strong = true;
+        parts++;
+        if (lex.ambiguous) ambiguous = true;
+        if (lex.vague) vague = true;
+      }
+      if (again) {
+        ({ amount, j, units, scaleWord, lead, lastSuffix } = matches.length > 1 && before.j !== save.j ? save : before);
+        break;
       }
     }
     if (j === i) { i++; continue; }
     // "five and six" is two numbers, so the "and" belongs to neither.
     if (normKey(toks[j - 1].text) === "and") j--;
-    let value = total + current;
+    let value = amount.value;
     if (decimals && decimals.length) value += Number("0." + decimals.join(""));
     value = Math.round(value * 1000) / 1000; // 1.1 lakh is 1,10,000
     // a lone word "point" or "सवा" with nothing else is not a number
-    if (units === 0 && scaleWord === undefined) { i = j; continue; }
+    if (units === 0 && !amount.largest) { i = j; continue; }
     const plain = first.digit && j === i + 1 ? plainDigits(text, toks, i) : undefined;
     // Spoken currency word immediately after the number group (whitespace only).
-    if (j < toks.length && !toks[j].digit && /^\s*$/.test(text.slice(toks[j - 1].end, toks[j].start))) {
-      if (CURRENCY_WORDS.has(normKey(toks[j].text))) {
-        currency = true;
-        strong = true;
-        j++;
-      }
+    if (touching(j - 1) && CURRENCY_WORDS.has(at(j))) {
+      currency = true;
+      strong = true;
+      j++;
     }
-    if (units > 1 && !strong) ambiguous = false; // "twenty five" is clearly a number
+    const bare = scaleWord !== undefined && value === scaleWord && lead! <= 1 && !first.digit;
     groups.push({
       from: i,
       to: j,
       value,
       currency,
       strong: strong || value >= 11,
-      ambiguous: ambiguous && units === 1,
+      ambiguous: ambiguous && parts === 1,
+      largest: amount.largest,
+      unread: amount.unread,
+      loose: vague || (bare && ((touching(j - 1) && EVERYDAY_AFTER_HUNDRED.test(at(j))) || (!lead && i > 0 && touching(i - 1) && FEW.test(at(i - 1))))),
       ...(lastSuffix ? { suffix: lastSuffix } : {}),
       ...(lastOrdinal ? { ordinal: true } : {}),
       ...(plain && !currency ? { plain } : {}),
@@ -444,6 +465,7 @@ function readGroups(text: string, toks: Token[], words: boolean): Group[] {
 const isRange = (a: number, b: number) => a >= 10 && b <= a * 2;
 
 function shouldLock(g: Group, toks: Token[], locked: Set<Group>, all: Group[]): boolean {
+  if (g.loose) return false;
   if (g.strong) return true;
   const next = toks[g.to];
   const prev = toks[g.from - 1];
@@ -461,18 +483,24 @@ function shouldLock(g: Group, toks: Token[], locked: Set<Group>, all: Group[]): 
 // Marathi "पंधरा हजार" (15,000) would become "पंधरा" + 1,000.
 const WORD_LANGS = new Set<Lang>(["en", "te", "hi"]);
 
+const readerFor = (lang: Lang): Reader =>
+  WORD_LANGS.has(lang) ? lexPartsWithMeta : (word) => {
+    const parts = nativeNumberWord(word, lang as NativeLang);
+    if (parts) return parts.map((lex) => ({ lex }));
+    return /^[a-z]+$/i.test(word) ? lexPartsWithMeta(word) : null;
+  };
+
 /** Lock numbers in a line. For languages without number words here, only digits are locked. */
 export function lockNumbers(text: string, lang?: Lang): LockResult {
-  const words = lang === undefined || WORD_LANGS.has(lang);
-  const toks = tokenize(text);
-  const groups = readGroups(text, toks, words);
+    const toks = tokenize(text);
+  const groups = readGroups(text, toks, lang === undefined || WORD_LANGS.has(lang) ? lexPartsWithMeta : null);
   const locked = new Set<Group>();
   // Right to left so a range's second half is decided before its first.
   for (let k = groups.length - 1; k >= 0; k--) if (shouldLock(groups[k], toks, locked, groups)) locked.add(groups[k]);
   const numbers: LockedNumber[] = [];
   let masked = "", cursor = 0, n = 0, unsure = false;
   for (const g of groups) {
-    if (g.range) unsure = true; // left in words: 500 to 600, or 5 and 600?
+    if (g.range || (g.loose && g.currency)) unsure = true; // left in words: 500 to 600, or 5 and 600?
     if (!locked.has(g) || g.range) continue;
     unsure ||= isDoubtful(g, groups, toks, text);
     const start = toks[g.from].start, end = toks[g.to - 1].end;
@@ -510,159 +538,134 @@ function isDoubtful(g: Group, all: Group[], toks: Token[], text: string): boolea
     /^\s*$/.test(text.slice(prev.end, toks[g.from].start));
 }
 
-// "Hundred", "thousand" and "lakh" (including joined forms) in languages where words are not locked.
-// Tamil and Malayalam "was/will be" (ஆயிருந்த, ആയിരുന്നു, ആയിരിക്കും) look like "thousand" and are excluded.
-const SCALE_WORDS: Partial<Record<Lang, string>> = {
-  ta: "[ஆா]யிர(?![ுி])|நூறு|நூற்|லட்ச(?![ணி])",
-  kn: "ಸಾವಿರ|ನೂರ|ಲಕ್ಷ(?![್ಣ])",
-  ml: "[ആാ]യിര(?![ുി])|നൂറ|ലക്ഷ(?![്ണ])",
-  mr: "हजार|शंभर|लाख",
-  bn: "হাজার|একশ|লাখ|লক্ষ(?![্ণ])",
-  gu: "હજાર|લાખ|(?<![\\p{L}\\p{M}])સો(?![\\p{L}\\p{M}])",
-  pa: "ਹਜ਼ਾਰ|ਲੱਖ|(?<![\\p{L}\\p{M}])ਸੌ(?![\\p{L}\\p{M}])",
-  od: "ହଜାର|ଶହ|ଲକ୍ଷ(?![୍ଣ])",
-};
-const SCALE_PATTERNS = new Map(
-  Object.entries(SCALE_WORDS).map(([lang, alt]) => [
-    lang as Lang,
-    // "⟦N1⟧ ஆயிரம்" is fine: the digits are locked and only the scale word is translated.
-    new RegExp(`(?<!⟧\\s*)(?:${alt.normalize("NFC")}|\\b(?:hundred|thousand|lakh)s?\\b)`, "iu"),
-  ]),
-);
-
 /** One number found in a line by reading, not by its placeholder. */
-type Reading = {
-  /** null: a number whose value isn't clear */
+type Reading = Pick<Group, "loose" | "largest"> & {
+  at: number;
+  /** null: an amount whose value isn't clear */
   value: number | null;
   /** Other values it may stand for: "five six hundred" is also 500. */
   others: number[];
   /** Ordinary words such as "one", "दो" (give) or "half" are numbers only next to money or a count. */
   sure: boolean;
-  /** "Thousand" right after a placeholder: ⟦N1⟧ ஆயிரம். */
+  /** Next to a currency. */
+  money: boolean;
+  /** Right beside a placeholder, and "thousand" right after one: ⟦N1⟧ ஆயிரம். */
+  beside: boolean;
   scalesPlaceholder: boolean;
 };
 
-const MONEY = /^(?:रुप|रूप|₹|rs|rupee|రూపా|ரூபா|ரூவா|ರೂಪಾ|രൂപ|টাকা|રૂપિ|ਰੁਪ|ਰੁਪੱ|ଟଙ୍କା)/iu;
+const MONEY = /^(?:रुप|रूप|रु$|rs|rupee|రూపా|ரூபா|ரூவா|ರೂಪಾ|രൂപ|টাকা|રૂપિ|ਰੁਪ|ਰੁਪੱ|ଟଙ୍କା)/iu;
 
-/** Every number in a masked line that is not behind a placeholder. */
-function readNumbers(masked: string, lang: Lang): Reading[] {
-  // The placeholder's own digit must not count, and words on its two sides are not neighbours.
-  const text = masked.normalize("NFC").replace(PLACEHOLDER, "⟦⟧");
+/**
+ * Words that change the amount next to them, spelled with Devanagari letters whatever the script (see
+ * `inDevanagari`). One of them beside a placeholder must also have been in the line that was said.
+ */
+const CHANGES: Record<string, RegExp> = {
+  half: /^(?:half|आध[ाीे]?|अधा|अर्ध|अॱध|अडध|पाति|अरै$|सगं|अर$|पकुति)/u,
+  double: /^(?:double|twice|thrice|triple|[डट][ॉा]?[बप][ुि]?[लळ]|(?:दु|दो|द्वि).{0,3}ग.?[नण]|दुप्पट|बमण|इरट्टि|रॆट्टिं|रॆंडिंत|ऎरडरष्ट)/u,
+  minus: /^(?:minus|negative|म(?:ै|ा[इय])ना?स)/u,
+  scale: /^(?:k|grand|millions?|billions?|मि(?:ल्)?लियन|बि(?:ल्)?लियन)$/u,
+  foreign: /^(?:dollar|euro|pound|dirham|usd|aed|[डट][ॉाोॊऒ]?[लळ]ा?[रॼ]|यूरो|युरो|पा?[उौ].?ंड|दिर्?हम|[$€£])/u,
+};
+const inDevanagari = (s: string) =>
+  normKey(s).replace(/[\u0980-\u0D7F]/g, (c) => String.fromCodePoint(0x900 + (c.codePointAt(0)! & 0x7f))).replace(/्(?=$)/, "");
+const WORD = /[\p{L}\p{M}\u200C\u200D]+|[$€£]/gu;
+const words = (text: string) => [...text.matchAll(WORD)].map((m) => inDevanagari(m[0]));
+
+/** Whether a word that changes an amount was added beside a placeholder. */
+function changesAmount(output: string, masked: string): boolean {
+  const said = words(masked);
+  const parts = output.split(PLACEHOLDER_ANY);
+  const near = parts.flatMap((p, k) => [...(k > 0 ? words(p).slice(0, 2) : []), ...(k < parts.length - 1 ? words(p).slice(-2) : [])]);
+  return Object.values(CHANGES).some((change) => near.some((w) => change.test(w)) && !said.some((w) => change.test(w))) ||
+    (/(?:^|\s)[-−]⟦/.test(output) && !/[-−]\s*⟦/.test(masked));
+}
+
+/** Every number in a masked line that is not behind a placeholder. `masked` has "⟦⟧" for each placeholder. */
+function readNumbers(text: string, lang: Lang): Reading[] {
   const toks = tokenize(text);
-  const touching = (a: number, b: number) => !!toks[a] && !!toks[b] && /^\s*$/.test(text.slice(toks[a].end, toks[b].start));
-  const afterPlaceholder = (from: number) => /⟦⟧\s*$/.test(text.slice(0, toks[from].start));
-  const groups = WORD_LANGS.has(lang) ? readGroups(text, toks, true) : readNativeGroups(toks, lang as NativeLang, touching);
-
-  const out: Reading[] = [];
-  for (const [k, g] of groups.entries()) {
-    const scalesPlaceholder = g.lead === 0 && afterPlaceholder(g.from);
-    const next = touching(g.to - 1, g.to) ? toks[g.to] : undefined;
-    const money = g.currency || (!!next && MONEY.test(next.text)) || (g.from > 0 && /₹\s*$/.test(text.slice(0, toks[g.from].start)));
-    const ordinary = g.value !== null && g.value <= 1 && !g.scale;
-    out.push({
-      value: g.value,
-      others: g.range && !g.scale ? [g.value! * groups[k + 1].scale!] : [],
+  const groups = readGroups(text, toks, readerFor(lang));
+  return groups.map((g, k) => {
+    const head = text.slice(0, toks[g.from].start), tail = text.slice(toks[g.to - 1].end);
+    const next = /^\s*$/.test(text.slice(toks[g.to - 1].end, toks[g.to]?.start)) ? toks[g.to] : undefined;
+    const after = /⟦⟧\s*$/.test(head);
+    const scalesPlaceholder = g.lead === 0 && after;
+    const money = g.currency || /[₹$€£]\s*$/.test(head) || /^\s*[₹$€£]/.test(tail) || (!!next && (MONEY.test(next.text) || CHANGES.foreign.test(inDevanagari(next.text))));
+    // "<a word we don't know> thousand" may be 27,000 (a separate शंभर or நூறு is always 100).
+    const guess = !WORD_LANGS.has(lang) && g.lead === 0 && !g.loose && !(g.scale === 100 && /^(?:mr|ta|kn|ml)$/.test(lang)) &&
+      /[\p{L}\p{M}]\s*$/u.test(head);
+    return {
+      at: toks[g.from].start,
+      value: g.unread || guess ? null : g.value,
+      largest: g.largest,
+      loose: g.loose,
+      others: g.range && !g.scale ? [g.value * groups[k + 1].scale!] : [],
       sure: toks[g.from].digit || money || scalesPlaceholder ||
-        (!ordinary && (!g.ambiguous || (!!next && isUnitNoun(next)))),
+        (!(g.value <= 1 && !g.largest) && (!g.ambiguous || (!!next && isUnitNoun(next)))),
+      money,
+      beside: after || /^\s*⟦⟧/.test(tail),
       scalesPlaceholder,
-    });
-  }
-  return out;
+    };
+  });
 }
 
-type ReadGroup = Omit<Group, "value"> & { value: number | null };
+/** Counts up to a dozen are everyday words ("a week" is सात दिन); a larger number may be heard as a price. */
+const isBig = (r: Reading) => r.sure && (r.value === null || r.value > 12);
+const isAmount = (r: Reading) => !r.scalesPlaceholder && (r.loose ? r.money : isBig(r) || (r.money && r.value! > 1));
 
-/** Like readGroups, for the languages in number-words.ts, whose numbers are compared but never spoken. */
-function readNativeGroups(toks: Token[], lang: NativeLang, touching: (a: number, b: number) => boolean): ReadGroup[] {
-  const read = (t: Token) => {
-    if (t.digit) return { kind: "unit" as const, value: digitValue(t.text).value, ambiguous: false };
-    const native = nativeNumberWord(t.text, lang);
-    if (native || !/^[a-z]+$/i.test(t.text)) return native;
-    const en = LEX.get(t.text.toLowerCase());
-    return en?.kind === "unit" ? en : en?.kind === "scale" ? { ...en, ambiguous: false } : null;
-  };
-  const groups: ReadGroup[] = [];
-  for (let i = 0; i < toks.length; ) {
-    let total = 0, current: number | null = null, last = 0, unknown = false, ambiguous = false, words = 0;
-    let scale: number | undefined, lead: number | undefined;
-    let j = i;
-    for (; j < toks.length && (j === i || touching(j - 1, j)); j++) {
-      const w = read(toks[j]);
-      if (!w) break;
-      if (w.value === null) unknown = true;
-      else if (w.kind === "unit") {
-        // "twenty five" and "five hundred ten" are one number; "five six" is two.
-        const adds = current === null || canJoin(last, w.value) || (last >= 100 && last % 100 === 0 && w.value < 100);
-        if (!adds) break;
-        current = (current ?? 0) + w.value;
-        last = w.value;
-      } else {
-        if (scale === undefined) { scale = w.value; lead = current ?? 0; }
-        if (w.value === 100) { current = (current ?? 1) * 100; last = 100; }
-        else { total += (current ?? 1) * w.value; current = null; last = 0; }
-      }
-      words++;
-      if (w.ambiguous) ambiguous = true;
-    }
-    if (words === 0) { i++; continue; }
-    // "<a word we don't know> thousand" may be 27,000. After a placeholder it is clear.
-    if (lead === 0 && i > 0 && !toks[i - 1].digit && touching(i - 1, i)) unknown = true;
-    groups.push({
-      from: i, to: j, value: unknown ? null : total + (current ?? 0), currency: toks[i].digit && digitValue(toks[i].text).currency,
-      strong: true, ambiguous: ambiguous && words === 1, scale, lead,
-    });
-    i = j;
-  }
-  for (let k = 1; k < groups.length; k++) {
-    const a = groups[k - 1], b = groups[k];
-    const between = toks.slice(a.to, b.from);
-    const joined = between.length === 0 ? touching(a.to - 1, b.from) : between.length === 1 && between[0].text === "-";
-    if (joined && a.value !== null && !a.scale && a.value < 100 && b.value !== null && b.lead && a.value < b.lead) a.range = b.range = true;
-  }
-  return groups;
-}
-
-const isBig = (r: Reading) => r.sure && !r.scalesPlaceholder && (r.value === null || r.value > 10);
-
-/** The amounts a masked line still has in words. */
-function unlockedNumbers(masked: string, lang: Lang): Reading[] {
-  const found = readNumbers(masked, lang);
-  if (!found.some((r) => isBig(r) || r.scalesPlaceholder) && SCALE_PATTERNS.get(lang)?.test(masked.normalize("NFC"))) {
-    found.push({ value: null, others: [], sure: true, scalesPlaceholder: false });
-  }
-  return found;
-}
+// The placeholder's own digit must not count, and words on its two sides are not neighbours.
+const PLACEHOLDER_ANY = /⟦\s*N\d+\s*⟧/g;
+const blank = (masked: string) => masked.normalize("NFC").replace(PLACEHOLDER_ANY, "⟦⟧");
 
 /** True when a masked line still has an amount in words that the number lock could not protect. */
 export function hasUnlockedNumberWord(masked: string, lang: Lang): boolean {
-  return unlockedNumbers(masked, lang).some(isBig);
+  return readNumbers(blank(masked), lang).some(isAmount);
 }
 
+/** Times as they are written and said, so that साडे पाच is the same as 5:30 and "half past five". */
+const clock = (text: string) =>
+  text.replace(/(?<!\p{Nd})(\d{1,2}):([0-5]\d)(?!\p{Nd})/gu, (_, h, m) => String(Math.round((Number(h) + Number(m) / 60) * 100) / 100))
+    .replace(/\bhalf past\b/gi, "साढ़े").replace(/\bquarter past\b/gi, "सवा").replace(/\bquarter to\b/gi, "पौने");
+
 /**
- * Whether a translation may be spoken: every locked number is back as often as it was said, and any
- * other number in it was also in the line. `masked` is the line as the translator got it.
+ * Whether a translation may be spoken. `masked` is the line as the translator got it.
+ * 1. Every locked number is back as often as it was said, and nothing beside it changes it.
+ * 2. Amounts said in words are there too, and no other number that could be taken for an amount.
+ * 3. Amounts are in the order they were said: two swapped prices look right one by one.
  */
 export function checkNumbers(output: string, numbers: LockedNumber[], masked: string, src: Lang, dst: Lang): boolean {
-  const left = new Map<string, number>();
-  const count = (x: LockedNumber, by: number) => left.set(formatNumber(x), (left.get(formatNumber(x)) ?? 0) + by);
   const byId = new Map(numbers.map((x) => [x.id, x]));
-  for (const x of numbers) count(x, 1);
-  for (const m of output.matchAll(PLACEHOLDER)) {
-    const x = byId.get(m[1]);
-    if (!x) return false;
-    count(x, -1);
-  }
-  if ([...left.values()].some((n) => n !== 0)) return false;
-  if (/[⟦⟧]/.test(output.replace(PLACEHOLDER, ""))) return false;
+  const idsIn = (text: string) => [...text.matchAll(PLACEHOLDER)].map((m) => m[1]);
+  const back = idsIn(output);
+  if (back.some((id) => !byId.has(id)) || /[⟦⟧]/.test(output.replace(PLACEHOLDER_ANY, ""))) return false;
+  const spoken = (ids: string[]) => ids.map((id) => formatNumber(byId.get(id)!));
+  if (spoken(back).sort().join(" ") !== spoken([...byId.keys()]).sort().join(" ")) return false;
+  if (changesAmount(output, masked)) return false;
 
-  const said = unlockedNumbers(masked, src);
-  const got = readNumbers(output, dst).filter((r) => r.sure);
-  const same = (a: Reading, b: Reading) => a.value !== null && b.value !== null && [a.value, ...a.others].some((v) => v === b.value || b.others.includes(v));
-  const unclear = said.some((r) => r.sure && r.value === null);
-  if (!got.every((g) => unclear || said.some((s) => same(s, g)))) return false;
-  // An amount that was only said in words may not get lost or change.
-  return said.every((s) =>
-    s.scalesPlaceholder ? got.some((g) => same(s, g)) : !isBig(s) || (s.value === null ? got.length > 0 : got.some((g) => same(s, g))));
+  const line = blank(masked), result = blank(clock(output));
+  const said = readNumbers(line, src), got = readNumbers(result, dst);
+  const same = (s: Reading, g: Reading) =>
+    s.scalesPlaceholder === g.scalesPlaceholder && g.value !== null &&
+    // Only the scale of the amount was understood: at least that much must be said, within reason.
+    (s.value === null ? g.value >= s.largest && g.value <= s.largest * 1000 : [s.value, ...s.others].some((v) => v === g.value || g.others.includes(v)));
+  const risky = (g: Reading) => g.sure && (g.scalesPlaceholder || g.money || g.beside || (!g.loose && isBig(g)));
+  if (got.some((g) => risky(g) && !said.some((s) => same(s, g)))) return false;
+  if (said.some((s) => (s.scalesPlaceholder || isAmount(s)) && !got.some((g) => g.sure && same(s, g)))) return false;
+
+  // Counts and measures may move: "500 for 2 metres" is "2 मीटर 500 में".
+  const places = [...line.matchAll(/⟦⟧/g)].map((m) => m.index);
+  const prices = new Set(idsIn(masked).filter((id, k) => {
+    const x = byId.get(id)!;
+    return x.currency || (!x.plain && x.value >= 100 && !isUnitNoun(tokenize(line.slice(places[k] + 2))[0]));
+  }));
+  const priceOrder = (text: string) => spoken(idsIn(text).filter((id) => prices.has(id))).join(" ");
+  if (priceOrder(output) !== priceOrder(masked)) return false;
+  const inWords = (text: string, found: Reading[], ids: string[]) => {
+    const holes = [...text.matchAll(/⟦⟧/g)].flatMap((m, k) => (prices.has(ids[k]) ? [{ at: m.index, value: byId.get(ids[k])!.value }] : []));
+    return [...new Set([...holes, ...found.filter((r) => isAmount(r) && r.value !== null)].sort((a, b) => a.at - b.at).map((x) => x.value))];
+  };
+  const before = inWords(line, said, idsIn(masked)), after = inWords(result, got, back);
+  return before.filter((v) => after.includes(v)).join(" ") === after.filter((v) => before.includes(v)).join(" ");
 }
 
 /** Values of the numbers a line contains (used to check translations made without placeholders). */

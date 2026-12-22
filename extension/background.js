@@ -134,6 +134,7 @@ function followCall() {
     call.connected = state === 'connected';
     if (call.muted && !muted && call.greeting?.last) waitForGreeting(GREETING_STALL + call.greeting.ms);
     call.muted = muted;
+    if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
     call.raw = Boolean(raw);
     save();
   }
@@ -242,7 +243,7 @@ function connect() {
   losePatience();
 
   const ws = new WebSocket(SERVER);
-  const l = { ws, ready: false, readyAt: 0, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
+  const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
     due: false, drops: { shopper: [], stylist: [] } };
   link = l;
   ws.onmessage = (e) => {
@@ -258,7 +259,6 @@ function connect() {
       if (Date.now() - l.heardAt > SERVER_SILENT) lost(l);
       else {
         send({ type: 'ping' });
-        if (l.ready && Date.now() - l.readyAt >= PATIENCE) works();
         checkCustomerHeard();
       }
     }, PING_EVERY),
@@ -298,16 +298,20 @@ function losePatience() {
   const left = call.downSince + PATIENCE - Date.now();
   if (left > 0) {
     patienceTimer = setTimeout(() => {
-      if (!link?.ready) giveOwnVoiceBack("Translator isn't running"); // else it works soon, or is lost again
+      if (!link?.ready) noTranslator(); // else it works soon, or is lost again
     }, left);
-  } else if (!link?.ready) giveOwnVoiceBack("Translator isn't running");
+  } else if (!link?.ready) noTranslator();
+}
+
+function noTranslator() {
+  cancelGreeting();
+  giveOwnVoiceBack("Translator isn't running");
 }
 
 /** Keeps trying: translation comes back by itself unless the owner switches it off. */
 function giveOwnVoiceBack(why) {
   if (call.offline) return;
   call.offline = why;
-  cancelGreeting();
   toPage({ type: 'tick', kind: 'alert' });
   show();
 }
@@ -316,7 +320,13 @@ function works() {
   attempts = 0;
   call.downSince = 0;
   if (!call.offline || call.greeting) return; // the greeting switches it back on when it is there
+  resume();
+}
+
+/** The sound is there because the owner may be talking, and their own voice stops here. */
+function resume() {
   call.offline = '';
+  toPage({ type: 'tick', kind: 'alert' });
   show();
 }
 
@@ -391,24 +401,30 @@ function greet(attempt) {
   if (attempt > 1) send({ type: 'call.stop_voice' });
   toPage({ type: 'stop' });
   link.voices.clear();
-  call.greeting = { lang: langs.customerLang, attempt, id: null, last: false, ms: 0, held: [] };
-  waitForGreeting(attempt === 1 ? PATIENCE : GREETING_STALL);
+  const since = call.greeting?.since ?? Date.now();
+  call.greeting = { lang: langs.customerLang, attempt, since, id: null, last: false, ms: 0, held: [] };
+  waitForGreeting(call.offline ? GREETING_STALL : Math.max(0, since + PATIENCE - Date.now()));
   send({ type: 'call.greet' });
 }
 
 function waitForGreeting(ms) {
   clearTimeout(greetingTimer);
-  greetingTimer = setTimeout(greetingFailed, ms);
+  greetingTimer = setTimeout(greetingLate, ms);
+}
+
+/** Slow at first: the owner's own voice comes back, and the same greeting is still welcome. Then it has failed. */
+function greetingLate() {
+  if (!call?.greeting) return;
+  if (call.offline || call.greeting.ms) return greetingFailed();
+  giveOwnVoiceBack('Greeting is delayed');
+  waitForGreeting(GREETING_STALL - PATIENCE);
 }
 
 function greetingFailed() {
   if (!call?.greeting) return;
   // The page holds the greeting back while the owner is muted in WhatsApp.
   if (call.muted && call.greeting.last) return waitForGreeting(GREETING_STALL + call.greeting.ms);
-  if (call.greeting.attempt === 1 && link?.pair?.customerLang === langs.customerLang) {
-    giveOwnVoiceBack('Greeting is delayed');
-    greet(2);
-  }
+  if (call.greeting.attempt === 1 && link?.pair?.customerLang === langs.customerLang) greet(2);
   else fail("Greeting didn't play");
 }
 
@@ -481,7 +497,7 @@ function fromServer(m) {
   switch (m.type) {
     case 'session.ready':
       link.ready = true;
-      link.readyAt = Date.now();
+      link.timers.push(setTimeout(works, PATIENCE));
       update();
       break;
     case 'state':
@@ -526,8 +542,7 @@ function playVoice(m) {
       // The owner's own voice stays until the whole greeting is here.
       g.held.push(voice);
       if (!g.last) return;
-      call.offline = '';
-      show();
+      resume();
       for (const part of g.held.slice(0, -1)) toPage(part);
     }
     if (g.last) call.downSince = 0;
@@ -540,7 +555,7 @@ function playVoice(m) {
   toPage(voice);
 }
 
-function noticed({ code, direction, message }) {
+function noticed({ code, direction, message, reason }) {
   switch (code) {
     case 'greeting_tts_failed':
       greetingFailed();
@@ -556,6 +571,7 @@ function noticed({ code, direction, message }) {
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
+      else if (reason === 'number') note('Not translated. Say it again'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {
