@@ -19,6 +19,7 @@ import {
   toPublicStoreInfo,
   type AppConfig,
 } from "./config.ts";
+import { CUSTOMER_LANGS, DEFAULT_VOICES, LANGS, OWNER_LANGS } from "./languages.ts";
 import { appendMetricsJsonl, type CallMetrics } from "./metrics.ts";
 import {
   CallSession,
@@ -91,15 +92,15 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
     stylistGender: z.enum(["female", "male"]).optional(),
     pair: z
       .object({
-        shopper: z.enum(["te", "hi"]).optional(),
-        stylist: z.enum(["te", "hi"]).optional(),
+        shopper: z.enum(CUSTOMER_LANGS).optional(),
+        stylist: z.enum(OWNER_LANGS).optional(),
       })
       .optional(),
     context: z
       .array(
         z.object({
           role: z.enum(["shopper", "stylist"]),
-          lang: z.enum(["te", "hi"]),
+          lang: z.enum(LANGS),
           text: z.string().max(1000),
         }),
       )
@@ -557,9 +558,9 @@ export function createGatewayServer(
         } else {
           // Fallback: time first chunk of a one-word synthesis.
           const stream = vendors.tts.synthesize({
-            text: "నమస్కారం",
-            languageCode: "te-IN",
-            voice: config.store.voices.te.female,
+            text: "Hello",
+            languageCode: "en-IN",
+            voice: DEFAULT_VOICES.en.female,
             pace: 1.0,
           });
           for await (const _chunk of stream) {
@@ -700,7 +701,6 @@ export function createGatewayServer(
       type: "session.ready",
       mockMode: config.mockMode,
       storeId: config.store.storeId,
-      storeName: config.store.name,
       version: config.version,
       pair: config.store.pair,
     });

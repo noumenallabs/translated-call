@@ -1,6 +1,17 @@
 # translated-call
 
-A shopper answers a normal WhatsApp video call from a saree store. She speaks Telugu, the stylist speaks Hindi, and an interpreter running on the store's laptop translates both ways. Nothing is installed on the shopper's phone.
+A shop owner makes a normal WhatsApp video call to a customer who speaks another language. An interpreter running on the owner's laptop translates both ways. Nothing is installed on the customer's phone.
+
+| | Languages |
+|---|---|
+| Owner speaks | English, Telugu |
+| Customer speaks | Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Odia |
+
+The owner picks both languages on the call screen. The page itself is in plain English with no store name or branding. Languages, voices, greetings and "say again" phrases are all in `src/languages.ts`. In the code and the WebSocket protocol, `stylist` is the owner and `shopper` is the customer.
+
+**Before real calls:** the greetings and thank-you messages were written by Claude and need a native speaker's check in each language. Bulbul v4 Flash has no female Tamil voice and no Malayalam or Odia voices, so those borrow a voice from another language; listen to them first, or override them with `voices` in the store config.
+
+**Prices:** numbers said by the owner (English or Telugu) and by Hindi customers are locked before translation, in digits or words. In the other customer languages only digits are locked; a price said in words is translated normally, and is marked "Check number" when it includes hundred, thousand or lakh.
 
 - **Design spec:** [`docs/SPEC.md`](docs/SPEC.md) (v1.2)
 - **Earlier plan:** [`docs/ENGINEERING-PLAN.md`](docs/ENGINEERING-PLAN.md)
@@ -11,18 +22,19 @@ A shopper answers a normal WhatsApp video call from a saree store. She speaks Te
 
 | Path | What it does |
 |---|---|
-| `config/store.example.json` | Sample store config ("Padma Silks"): greeting template, voices/paces, store words, 6 silk saree products |
+| `config/store.example.json` | Sample config: starting languages, voice speeds, words to keep untranslated, optional `voices` overrides and `products` (each `id`, `name`, `price`, optional `color`, `length`, `photoUrl`; the product list is hidden when empty) |
 | `src/server.ts` | Single Node 22 HTTP + WebSocket gateway (serves `public/`, auth, `/api/*`, `/ws`) |
 | `src/session.ts` | Per-call session state machine (greeting gate, 3-turn memory context, say-again, loop guards, turn-taking, metrics) |
+| `src/languages.ts` | Every supported language: codes, voices, greetings, thank-you messages, "say again" phrases, demo lines |
 | `src/config.ts` | Zod-validated loader for `STORE_CONFIG` and runtime env vars |
-| `src/numbers.ts` | Deterministic number lock (SPEC 7.4): digits, ₹/Rs, decimals, ranges, Hindi/Telugu/English number words & fractions |
+| `src/numbers.ts` | Deterministic number lock (SPEC 7.4): digits, ₹/Rs, decimals, ranges, digits in every supported script, Hindi/Telugu/English number words & fractions |
 | `src/say-again.ts` | Shopper "say again" fuzzy matcher (SPEC 7.3) |
 | `src/loop-guard.ts` | Both-direction audio loop guard (SPEC 6.4) |
 | `src/metrics.ts` | Privacy-safe non-PII `CallMetrics` / `TurnMetrics` JSONL writer (SPEC 10) |
 | `src/prompt.ts` | Translator prompt builder (SPEC 9.1: gender, respect forms, store words, JSON output) |
 | `src/vendors/` | Vendor interfaces, translator wrapper (2.0 s timeout + fallback + number check), Sarvam STT/TTS adapters, and offline mock vendors |
 | `src/candidates/` | Week-0 bake-off candidates: Sarvam Translate, Sarvam Mayura, Sarvam chat, Gemini Flash (API or Vertex Mumbai), Claude Haiku, mock |
-| `public/` | Zero-build Hindi stylist console UI (PIN gate, setup self-test, live call view, AudioWorklet, device routing, 1080×1350 PNG product cards) |
+| `public/` | Zero-build English call page (PIN gate, audio check, language choice, live call view, AudioWorklet, device routing, optional PNG product cards) |
 | `test-set/telugu-hindi-60.csv` | 30 Telugu shopper + 30 Hindi stylist lines with reference translations (written by Claude — requires native speaker review) |
 | `scripts/` | Week-0 bake-off runner (`bakeoff.ts`), blind scorer (`score.ts`), and model lister (`models.ts`) |
 | `test/` | Automated `node:test` suites covering number lock, CSV, say-again, loop guard, metrics, translator, mock vendors, session, and server |
@@ -46,14 +58,14 @@ npm run dev:mock
 ```
 
 This runs the gateway with `MOCK_MODE=1` on `http://localhost:8080` (override with `PORT=`). In mock mode:
-- Default dev link: `http://localhost:8080/s/demo-padma-silks` with dev-only PIN `123456` (applied only when `MOCK_MODE=1` and `STORE_LINK_TOKEN` / `STORE_PIN` are unset; never used in production).
+- Default dev link: `http://localhost:8080/s/demo` with dev-only PIN `123456` (applied only when `MOCK_MODE=1` and `STORE_LINK_TOKEN` / `STORE_PIN` are unset; never used in production).
 - STT, translator, and TTS use deterministic offline mocks (`src/vendors/mock.ts`).
-- The console displays a compact demo simulator strip to inject Telugu shopper or Hindi stylist utterances over `/ws`.
+- The console displays a compact demo simulator strip to send customer or owner lines in the chosen languages over `/ws`.
 - Metrics are written to `./metrics` as non-PII JSONL.
 
 ## Audio setup without virtual cables (WhatsApp Web)
 
-Run the call in WhatsApp Web in Chrome and load the bridge extension in `extension/`. WhatsApp's mic then carries only the Telugu voice, and the shopper's voice goes straight to the interpreter. No VB-CABLE, drivers or licences are needed, and the stylist's mic and headset are whatever is plugged in, with the system default as the fallback. Setup and first-call checks: [`extension/README.md`](extension/README.md). The VB-CABLE setup still works when the extension isn't loaded.
+Run the call in WhatsApp Web in Chrome and load the bridge extension in `extension/`. WhatsApp's mic then carries only the translated voice, and the customer's voice goes straight to the interpreter. No VB-CABLE, drivers or licences are needed, and the stylist's mic and headset are whatever is plugged in, with the system default as the fallback. Setup and first-call checks: [`extension/README.md`](extension/README.md). The VB-CABLE setup still works when the extension isn't loaded.
 
 ## Run in production
 
@@ -112,7 +124,7 @@ npm run score -- results/<time> path/to/filled.csv
 |---|---|---|
 | Number lock, placeholder check, say-again, loop guard, metrics privacy | Unit tests (`npm test`) | 200-item **spoken-number** end-to-end test with native speakers (SPEC 13.3) |
 | Gateway auth, greeting gate, WS protocol, session state machine, mock pipeline | Integration tests & `MOCK_MODE=1` smoke test | Real Sarvam Saaras v4 / Bulbul v4 Flash streaming behaviour, reconnect under cellular jitter, 55-minute reconnect in live call |
-| Stylist console UI (Hindi, PIN gate, self-test UI, 1080×1350 PNG cards) | JS syntax checks & local browser test | Windows Chrome `setSinkId` persistence across reboots, real headset + draping usability test (3 calls, SPEC 13.5) |
+| Call page (English, PIN gate, self-test UI, 1080×1350 PNG cards) | JS syntax checks & local browser test | Windows Chrome `setSinkId` persistence across reboots, real headset + draping usability test (3 calls, SPEC 13.5) |
 | Translator bake-off pipeline | `npm run bakeoff:dry` | Real API run from **`asia-south1` (Mumbai)**, native speaker review of CSV & greeting, blind scoring, written ZDR confirmation |
 | Audio routing & WhatsApp desktop | Wiring checklist documented (`docs/PILOT-PACK.md`) | Windows laptop + VB-CABLE A+B paid licences (~€10), WhatsApp / WhatsApp Business WebView2 mic picker check, clap latency test, phone loudness check |
 | Privacy & compliance | No transcripts/names/audio logged or saved in code | Sarvam dashboard retention set to **0 days**, written translator ZDR, WhatsApp Business terms review (Q8), signed DPDP processing note |

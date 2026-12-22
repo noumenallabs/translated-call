@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lockNumbers, checkPlaceholders, restoreNumbers } from "../src/numbers.ts";
+import type { Lang } from "../src/languages.ts";
+import { lockNumbers, checkPlaceholders, hasUnlockedNumberWord, restoreNumbers } from "../src/numbers.ts";
 
 const values = (s: string) => lockNumbers(s).numbers.map((n) => n.value);
 
@@ -116,3 +117,42 @@ test("Telugu fused suffix and ordinal metadata", () => {
   assert.deepEqual(values("ఒక గ్రాము జరీ"), [1]);
 });
 
+
+test("numbers that don't form one amount are never added together", () => {
+  assert.deepEqual(values("twelve fifty"), [1250]);
+  assert.deepEqual(values("one fifty rupees"), [150]);
+  assert.deepEqual(values("two twenty five"), [225]);
+  assert.deepEqual(values("twenty five"), [25]);
+  assert.deepEqual(values("eighteen thousand five hundred"), [18500]);
+  assert.deepEqual(values("eighteen five hundred"), [18, 500]);
+  assert.deepEqual(values("2 3 days"), [2, 3]);
+  assert.deepEqual(values("चार पाँच दिन"), [4, 5]);
+  assert.deepEqual(values("2 thousand 500"), [2500]);
+  assert.deepEqual(values("5 point 5 meters"), [5.5]);
+});
+
+test("digits lock in every customer language's script", () => {
+  for (const s of ["१८,५००", "১৮,৫০০", "੧੮,੫੦੦", "૧૮,૫૦૦", "୧୮,୫୦୦", "௧௮,௫௦௦", "౧౮,౫౦౦", "೧೮,೫೦೦", "൧൮,൫൦൦"]) {
+    assert.deepEqual(values(`₹${s}`), [18500], s);
+  }
+});
+
+test("languages without number words lock digits only, and flag amounts in words", () => {
+  const locked = (s: string, lang: Lang) => {
+    const { masked, numbers } = lockNumbers(s, lang);
+    return { values: numbers.map((n) => n.value), flag: hasUnlockedNumberWord(masked, lang) };
+  };
+  // Must not become "पंधरा" + 1,000.
+  assert.deepEqual(locked("पंधरा हजार रुपये", "mr"), { values: [], flag: true });
+  assert.deepEqual(locked("₹15,000 ला द्याल का?", "mr"), { values: [15000], flag: false });
+  assert.deepEqual(locked("15 ஆயிரம் சரியா?", "ta"), { values: [15], flag: false });
+  assert.deepEqual(locked("பதினைந்தாயிரம் சரியா?", "ta"), { values: [], flag: true });
+  assert.deepEqual(locked("ಹದಿನೈದು ಸಾವಿರ", "kn"), { values: [], flag: true });
+  assert.deepEqual(locked("പതിനയ്യായിരം രൂപ", "ml"), { values: [], flag: true });
+  assert.deepEqual(locked("നല്ലതായിരുന്നു", "ml"), { values: [], flag: false }); // "it was good"
+  assert.deepEqual(locked("પંદર હજાર", "gu"), { values: [], flag: true });
+  assert.deepEqual(locked("ਪੰਦਰਾਂ ਹਜ਼ਾਰ", "pa"), { values: [], flag: true });
+  assert.deepEqual(locked("পনেরো হাজার", "bn"), { values: [], flag: true });
+  assert.deepEqual(locked("ପନ୍ଦର ହଜାର", "od"), { values: [], flag: true });
+  assert.deepEqual(locked("अठारह हज़ार पाँच सौ", "hi"), { values: [18500], flag: false });
+});

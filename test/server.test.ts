@@ -145,9 +145,14 @@ describe("Gateway HTTP + WebSocket server", () => {
     });
     assert.equal(storeRes.status, 200);
     const storeJson = (await storeRes.json()) as Record<string, unknown>;
-    assert.equal(storeJson.name, "Padma Silks");
-    assert.ok(Array.isArray(storeJson.products));
-    assert.equal((storeJson.products as unknown[]).length, 6);
+    assert.deepEqual(storeJson.products, []);
+    assert.equal("name" in storeJson, false, "no store branding");
+    const languages = storeJson.languages as Record<"owner" | "customer", Array<Record<string, string>>>;
+    assert.deepEqual(languages.owner.map((l) => l.name), ["English", "Telugu"]);
+    assert.deepEqual(languages.customer.map((l) => l.name), [
+      "Hindi", "Tamil", "Kannada", "Malayalam", "Marathi", "Bengali", "Gujarati", "Punjabi", "Odia",
+    ]);
+    assert.ok(languages.customer.every((l) => l.greeting && l.thankYou));
     assert.equal("storePin" in storeJson, false);
     assert.equal("storeLinkToken" in storeJson, false);
     assert.equal("sarvamApiKey" in storeJson, false);
@@ -175,10 +180,10 @@ describe("Gateway HTTP + WebSocket server", () => {
       body: JSON.stringify({
         type: "call",
         callId: "api-call-1",
-        storeId: "padma-silks-hyd",
+        storeId: "store-1",
         startMs: 1000,
         endMs: 5000,
-        pair: "te-hi",
+        pair: "ta-en",
         turns: 2,
         p50DelayMs: 600,
         p95DelayMs: 900,
@@ -227,7 +232,11 @@ describe("Gateway HTTP + WebSocket server", () => {
       assert.equal(pong.type, "pong");
       assert.equal(pong.ts, 1234);
 
-      ws.send(JSON.stringify({ type: "call.start", shopperName: "సునీత" }));
+      ws.send(JSON.stringify({
+        type: "call.start",
+        shopperName: "சுனிதா",
+        pair: { shopper: "ta", stylist: "te" },
+      }));
       ws.send(JSON.stringify({ type: "call.greet" }));
       await waitForEvent(
         events,
@@ -240,7 +249,7 @@ describe("Gateway HTTP + WebSocket server", () => {
         JSON.stringify({
           type: "demo.inject",
           direction: "shopper",
-          text: "నమస్కారం అండీ, వినిపిస్తుందా?",
+          text: "இதன் விலை என்ன?",
         }),
       );
       await waitForEvent(
@@ -256,12 +265,12 @@ describe("Gateway HTTP + WebSocket server", () => {
         "state shopperOpen=true",
       );
 
-      // Stylist injects Hindi price line
+      // Owner says a price in Telugu
       ws.send(
         JSON.stringify({
           type: "demo.inject",
           direction: "stylist",
-          text: "इस साड़ी की कीमत ₹18,500 है",
+          text: "దీని ధర ₹18,500.",
         }),
       );
       await waitForEvent(
@@ -275,7 +284,8 @@ describe("Gateway HTTP + WebSocket server", () => {
         "turn.final stylist",
       );
       assert.equal(stylistTurn.type, "turn.final");
-      assert.ok(stylistTurn.displayText.includes("₹18,500"));
+      assert.equal(stylistTurn.displayText, "இதன் விலை ₹18,500.");
+      assert.deepEqual([stylistTurn.srcLang, stylistTurn.dstLang], ["te", "ta"]);
 
       await waitForEvent(
         events,
@@ -287,12 +297,12 @@ describe("Gateway HTTP + WebSocket server", () => {
         "stylist translated tts.audio final",
       );
 
-      // Shopper says "మళ్ళీ చెప్పండి" -> replayed without translating
+      // Shopper says "மறுபடியும் சொல்லுங்க" -> replayed without translating
       ws.send(
         JSON.stringify({
           type: "demo.inject",
           direction: "shopper",
-          text: "మళ్ళీ చెప్పండి",
+          text: "மறுபடியும் சொல்லுங்க",
         }),
       );
       await waitForEvent(
@@ -313,12 +323,12 @@ describe("Gateway HTTP + WebSocket server", () => {
         "call.summary",
       );
       assert.equal(summary.type, "call.summary");
-      assert.ok(summary.thankYouText.includes("సునీత"));
+      assert.ok(summary.thankYouText.includes("சுனிதா"));
       assert.equal(summary.metrics.type, "call");
       assert.equal(summary.metricsSaved, true);
 
       const jsonl = readFileSync(join(metricsDir, "metrics.jsonl"), "utf8");
-      assert.equal(jsonl.includes("సునీత"), false);
+      assert.equal(jsonl.includes("சுனிதா"), false);
       assert.equal(jsonl.includes("₹18,500"), false);
 
       // Re-posting the same callId via /api/metrics must be deduplicated

@@ -6,11 +6,11 @@ needs **no virtual audio cables (VB-CABLE), drivers or licences**.
 What it does, only on `web.whatsapp.com`:
 
 - **Mic swap.** When WhatsApp Web asks for the microphone, it gets a track that carries only the
-  interpreter's Telugu voice and chime. The stylist's raw Hindi never reaches the call. The camera is untouched.
+  interpreter's translated voice and chime. The owner's own voice never reaches the call. The camera is untouched.
 - **Shopper tap.** The shopper's voice from the call is resampled to 16 kHz and sent to the interpreter page.
-- **Ducking.** WhatsApp Web still plays the shopper into the stylist's headset; the interpreter lowers it to 30% while Hindi plays.
+- **Ducking.** WhatsApp Web still plays the shopper into the owner's headset; the interpreter lowers it to 30% while a translation plays.
 
-The stylist's mic and headset are whatever is plugged in. If nothing is chosen, the page uses the most recently
+The owner's mic and headset are whatever is plugged in. If nothing is chosen, the page uses the most recently
 plugged-in mic, or the system default, and switches if a headset is plugged in or out during a call.
 
 Nothing is stored. Audio only moves between the WhatsApp Web tab and the interpreter tab in the same Chrome.
@@ -35,9 +35,9 @@ Nothing is stored. Audio only moves between the WhatsApp Web tab and the interpr
 
 This has been tested against a stand-in WebRTC call page, not real WhatsApp Web. On the first real call, confirm:
 
-- [ ] The phone hears the Telugu greeting and **does not** hear the stylist speaking Hindi.
+- [ ] The phone hears the greeting in their language and **does not** hear the owner's own voice.
 - [ ] The interpreter page's shopper level meter moves when the phone speaks, and her lines get translated.
-- [ ] The shopper's voice in the headset drops while Hindi plays.
+- [ ] The shopper's voice in the headset drops while a translation plays.
 - [ ] The same works with the WhatsApp **Business** account the store uses.
 
 If WhatsApp Web changes how it sets up calls, the hooks in `whatsapp-main.js` may stop working.

@@ -1,56 +1,61 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
-import type { Gender, Lang } from "./prompt.ts";
+import {
+  CUSTOMER_LANGS,
+  CUSTOMER_LINES,
+  DEFAULT_VOICES,
+  DEMO_LINES,
+  LANGS,
+  LANG_NAME,
+  OWNER_LANGS,
+  type CustomerLang,
+  type CustomerLines,
+  type Lang,
+  type OwnerLang,
+} from "./languages.ts";
+import type { Gender, Role } from "./prompt.ts";
 
-const LangSchema = z.enum(["te", "hi"]);
 const GenderSchema = z.enum(["female", "male"]);
 
 export const ProductSchema = z.object({
   id: z.string().min(1),
-  nameTe: z.string().min(1),
-  nameHi: z.string().min(1),
+  name: z.string().min(1),
   price: z.number().nonnegative(),
-  colorTe: z.string().min(1),
-  lengthTe: z.string().min(1),
+  color: z.string().min(1).optional(),
+  length: z.string().min(1).optional(),
   photoUrl: z.string().url().optional(),
 });
 
+const VoicePairSchema = z.object({
+  female: z.string().min(1),
+  male: z.string().min(1),
+});
+
+const PaceSchema = z.number().positive().max(2.0);
+
 export const StoreConfigSchema = z.object({
   storeId: z.string().min(1),
-  name: z.string().min(1),
+  /** Starting choices on the call screen. "stylist" is the owner, "shopper" is the customer. */
   pair: z.object({
     shopper: z.object({
-      language: LangSchema,
+      language: z.enum(CUSTOMER_LANGS),
       gender: GenderSchema,
     }),
     stylist: z.object({
-      language: LangSchema,
+      language: z.enum(OWNER_LANGS),
       gender: GenderSchema,
     }),
   }),
-  voices: z.object({
-    te: z.object({
-      female: z.string().min(1),
-      male: z.string().min(1),
-    }),
-    hi: z.object({
-      female: z.string().min(1),
-      male: z.string().min(1),
-    }),
-  }),
-  paces: z.object({
-    te: z.number().positive().max(2.0).default(0.9),
-    hi: z.number().positive().max(2.0).default(1.0),
-    greeting: z.number().positive().max(2.0).default(0.85),
-  }),
-  greetingTemplate: z.string().min(1),
-  thankYouTemplate: z
-    .string()
-    .min(1)
-    .default(
-      "నమస్కారం {name} గారు! {store} తో మాట్లాడినందుకు చాలా ధన్యవాదాలు.",
-    ),
+  /** Optional voice overrides per language; DEFAULT_VOICES covers the rest. */
+  voices: z.partialRecord(z.enum(LANGS), VoicePairSchema).default({}),
+  paces: z
+    .object({
+      shopper: PaceSchema.default(0.9),
+      stylist: PaceSchema.default(1.0),
+      greeting: PaceSchema.default(0.85),
+    })
+    .default({ shopper: 0.9, stylist: 1.0, greeting: 0.85 }),
   storeWords: z.array(z.string().min(1)).default([]),
   products: z.array(ProductSchema).default([]),
 });
@@ -87,23 +92,20 @@ export type AppConfig = {
   version: string;
 };
 
+type DemoLines = (typeof DEMO_LINES)[Lang];
+
 export type PublicStoreInfo = {
   storeId: string;
-  name: string;
-  pair: {
-    shopper: { language: Lang; gender: Gender };
-    stylist: { language: Lang; gender: Gender };
+  pair: StoreConfig["pair"];
+  languages: {
+    owner: Array<{ code: OwnerLang; name: string; demo?: DemoLines }>;
+    customer: Array<{ code: CustomerLang; name: string; demo?: DemoLines } & CustomerLines>;
   };
-  voices: StoreConfig["voices"];
-  paces: StoreConfig["paces"];
-  greetingTemplate: string;
-  thankYouTemplate: string;
-  storeWords: string[];
   products: Product[];
   mockMode: boolean;
 };
 
-const DEV_MOCK_TOKEN = "demo-padma-silks";
+const DEV_MOCK_TOKEN = "demo";
 const DEV_MOCK_PIN = "123456";
 
 function parseBoolEnv(value: string | undefined): boolean {
@@ -191,37 +193,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   };
 }
 
-/** Return ONLY non-secret store fields safe to expose to the stylist console. */
+/** Return ONLY non-secret store fields safe to expose to the call page. */
 export function toPublicStoreInfo(config: AppConfig): PublicStoreInfo {
-  const { store } = config;
+  const { store, mockMode } = config;
+  const demo = (lang: Lang) => (mockMode ? { demo: DEMO_LINES[lang] } : {});
   return {
     storeId: store.storeId,
-    name: store.name,
     pair: {
       shopper: { ...store.pair.shopper },
       stylist: { ...store.pair.stylist },
     },
-    voices: {
-      te: { ...store.voices.te },
-      hi: { ...store.voices.hi },
+    languages: {
+      owner: OWNER_LANGS.map((code) => ({ code, name: LANG_NAME[code], ...demo(code) })),
+      customer: CUSTOMER_LANGS.map((code) => ({
+        code,
+        name: LANG_NAME[code],
+        ...CUSTOMER_LINES[code],
+        ...demo(code),
+      })),
     },
-    paces: { ...store.paces },
-    greetingTemplate: store.greetingTemplate,
-    thankYouTemplate: store.thankYouTemplate,
-    storeWords: [...store.storeWords],
     products: store.products.map((p) => ({ ...p })),
-    mockMode: config.mockMode,
+    mockMode,
   };
 }
 
-export function renderTemplate(
-  template: string,
-  vars: { name?: string; store: string },
-): string {
-  const cleanName = vars.name?.trim() || "గారు";
-  // Avoid double "గారు గారు" when no name was provided
-  const filled = template.replace(/\{name\}/g, cleanName).replace(/\{store\}/g, vars.store);
-  return filled.replace(/గారు\s+గారు/g, "గారు");
+/** Fill in the customer's name, or drop the gap cleanly when no name was given. */
+export function renderTemplate(template: string, vars: { name?: string }): string {
+  const name = vars.name?.trim();
+  return name ? template.replaceAll("{name}", name) : template.replace(/\s*\{name\}/g, "");
 }
 
 export function getVoiceForLang(
@@ -229,9 +228,10 @@ export function getVoiceForLang(
   lang: Lang,
   gender: Gender,
 ): string {
-  return store.voices[lang][gender];
+  return (store.voices[lang] ?? DEFAULT_VOICES[lang])[gender];
 }
 
-export function getPaceForLang(store: StoreConfig, lang: Lang): number {
-  return store.paces[lang];
+/** Speaking pace by who is listening. */
+export function getPaceForListener(store: StoreConfig, listener: Role): number {
+  return store.paces[listener];
 }

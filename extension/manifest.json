@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Translated Call bridge",
   "version": "0.1.0",
-  "description": "Connects the translated-call interpreter page to a WhatsApp Web call: WhatsApp's mic carries only the Telugu voice, and the shopper's voice goes to the interpreter.",
+  "description": "Connects the translated-call interpreter page to a WhatsApp Web call: WhatsApp's mic carries only the translated voice, and the shopper's voice goes to the interpreter.",
   "minimum_chrome_version": "111",
   "background": { "service_worker": "background.js" },
   "content_scripts": [

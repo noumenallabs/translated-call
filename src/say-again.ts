@@ -1,16 +1,8 @@
 // "Say again" matcher (SPEC 7.3): detects short replay requests on the shopper direction
-// before translation so the last Telugu audio can be replayed directly.
+// before translation so the last line the customer heard can be replayed directly.
+import { SAY_AGAIN } from "./languages.ts";
 
-export const SAY_AGAIN_PHRASES: readonly string[] = [
-  "మళ్ళీ చెప్పండి",
-  "మళ్ళీ చెప్పు",
-  "ఏమన్నారు",
-  "అర్థం కాలేదు",
-  "వినిపించలేదు",
-  "once more",
-  "repeat",
-  "again",
-];
+export const SAY_AGAIN_PHRASES: readonly string[] = Object.values(SAY_AGAIN).flat();
 
 export const SAY_AGAIN_THRESHOLD = 0.85;
 export const SAY_AGAIN_MAX_WORDS = 4;

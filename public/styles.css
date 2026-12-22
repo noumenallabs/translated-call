@@ -1,80 +1,56 @@
 /*
- * Padma Silks — Stylist Console (Hindi UI)
- * Warm ivory/parchment editorial theme with deep maroon/kalamkari & zari accents.
- * Desktop-first 1280×720+ layout with high-contrast, across-the-room legibility.
+ * Call translation page. Plain neutral theme with one accent colour, system fonts only.
+ * Desktop-first, 1280×720 and up, readable from across the room.
  */
 
 :root {
-  /* Surfaces */
-  --bg-ivory: #faf5ec;
-  --bg-parchment: #f2e9da;
-  --surface: #fffdf8;
-  --surface-warm: #f7f0e3;
-  --surface-sunk: #ece2d1;
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --surface-alt: #f9fafb;
+  --surface-sunk: #e5e7eb;
 
-  /* Ink */
-  --ink: #1e1612;
-  --ink-secondary: #4c3d35;
-  --ink-muted: #6f5f55;
+  --ink: #111827;
+  --ink-secondary: #374151;
+  --ink-muted: #6b7280;
 
-  /* Brand accents: Kalamkari maroon & antique zari gold */
-  --maroon: #6e1d2a;
-  --maroon-dark: #52131d;
-  --maroon-soft: #f6e7ea;
-  --maroon-line: rgba(110, 29, 42, 0.22);
+  --accent: #1d4ed8;
+  --accent-dark: #1e40af;
+  --accent-soft: #eff6ff;
 
-  --zari: #9c7124;
-  --zari-bright: #c99b3c;
-  --zari-soft: #fdf2d4;
-  --zari-line: rgba(156, 113, 36, 0.34);
-
-  /* Highlighted digits inside Telugu text */
-  --num-bg: #fde68a;
-  --num-ink: #6b210e;
+  --num-bg: #fef3c7;
+  --num-ink: #78350f;
   --num-ring: #d97706;
 
-  /* Borders & depth */
-  --border: #dfd2be;
-  --border-strong: #c9b597;
-  --shadow-sm: 0 1px 2px rgba(42, 24, 16, 0.05), 0 4px 12px rgba(42, 24, 16, 0.04);
-  --shadow-md: 0 4px 16px rgba(42, 24, 16, 0.08), 0 16px 36px rgba(42, 24, 16, 0.06);
-  --shadow-lg: 0 10px 30px rgba(42, 24, 16, 0.12), 0 24px 60px rgba(42, 24, 16, 0.08);
+  --border: #e5e7eb;
+  --border-strong: #d1d5db;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.12);
 
-  /* Semantic state lamps */
   --state-speaking-bg: #dbeafe;
   --state-speaking-ink: #1e3a8a;
   --state-speaking-dot: #1d4ed8;
-
   --state-translating-bg: #fef3c7;
   --state-translating-ink: #78350f;
   --state-translating-dot: #d97706;
-
-  --state-playing-bg: #f6e7ea;
-  --state-playing-ink: #5a1520;
-  --state-playing-dot: #6e1d2a;
-
   --state-turn-bg: #dcfce7;
   --state-turn-ink: #14532d;
   --state-turn-dot: #16a34a;
-
-  --state-paused-bg: #e7e5e4;
-  --state-paused-ink: #44403c;
-  --state-paused-dot: #78716c;
-
+  --state-paused-bg: #e5e7eb;
+  --state-paused-ink: #374151;
+  --state-paused-dot: #6b7280;
   --state-danger-bg: #fee2e2;
   --state-danger-ink: #7f1d1d;
   --state-danger-dot: #dc2626;
 
-  /* Fonts */
-  --font-hi: "Noto Sans Devanagari", "Kohinoor Devanagari", "Nirmala UI", system-ui, -apple-system, sans-serif;
-  --font-te: "Anek Telugu", "Noto Sans Telugu", "Gautami", "Kohinoor Telugu", system-ui, sans-serif;
-  --font-brand: "Cormorant Garamond", "Noto Sans Devanagari", Georgia, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Nirmala UI (Windows) and Noto cover every Indian script used here. */
+  --font: "Segoe UI", "Nirmala UI", "Noto Sans", system-ui, -apple-system, "Noto Sans Devanagari", "Noto Sans Tamil",
+    "Noto Sans Telugu", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Bengali", "Noto Sans Gujarati",
+    "Noto Sans Gurmukhi", "Noto Sans Oriya", sans-serif;
+  --font-mono: ui-monospace, Consolas, SFMono-Regular, Menlo, monospace;
 
-  --radius-sm: 8px;
-  --radius-md: 14px;
-  --radius-lg: 20px;
-  --radius-xl: 26px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
 }
 
 *, *::before, *::after {
@@ -85,18 +61,11 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(circle at 12% 8%, rgba(201, 155, 60, 0.12), transparent 36%),
-    radial-gradient(circle at 88% 92%, rgba(110, 29, 42, 0.08), transparent 40%),
-    linear-gradient(180deg, var(--bg-ivory) 0%, var(--bg-parchment) 100%);
+  background: var(--bg);
   color: var(--ink);
-  font-family: var(--font-hi);
+  font-family: var(--font);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-}
-
-.telugu {
-  font-family: var(--font-te);
 }
 
 .mono {
@@ -124,51 +93,17 @@ html, body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Subtle top brand mark for gate/setup/precall/after screens */
-.brand-bar {
+/* Top bar for setup, call details and summary */
+.page-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 18px 36px;
   border-bottom: 1px solid var(--border);
-  background: rgba(255, 253, 248, 0.85);
-  backdrop-filter: blur(8px);
+  background: var(--surface);
 }
 
-.brand-lockup {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.brand-crest {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--maroon) 0%, var(--maroon-dark) 100%);
-  border: 1.5px solid var(--zari-bright);
-  display: grid;
-  place-items: center;
-  color: #f9e4ad;
-  box-shadow: 0 3px 10px rgba(110, 29, 42, 0.22);
-}
-
-.brand-name {
-  font-family: var(--font-brand);
-  font-size: 1.45rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: var(--maroon);
-  line-height: 1;
-}
-
-.brand-sub {
-  font-size: 0.82rem;
-  color: var(--ink-muted);
-  margin-top: 3px;
-}
-
-.brand-meta {
+.page-bar-meta {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -179,7 +114,7 @@ html, body {
 /* ---------- Buttons ---------- */
 
 button, .btn {
-  font-family: var(--font-hi);
+  font-family: var(--font);
   cursor: pointer;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -202,35 +137,20 @@ button:disabled {
 }
 
 button:focus-visible, input:focus-visible, select:focus-visible {
-  outline: 2.5px solid var(--zari);
+  outline: 2.5px solid var(--accent);
   outline-offset: 2px;
 }
 
 .btn-primary {
-  background: linear-gradient(180deg, #7b2231 0%, var(--maroon) 100%);
-  color: #fffaf0;
-  border-color: var(--maroon-dark);
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent-dark);
   padding: 12px 24px;
   font-size: 1rem;
-  box-shadow: 0 3px 10px rgba(110, 29, 42, 0.24);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #6e1d2a 0%, #4d111b 100%);
-  box-shadow: 0 5px 14px rgba(110, 29, 42, 0.3);
-}
-
-.btn-gold {
-  background: linear-gradient(180deg, #b6862e 0%, var(--zari) 100%);
-  color: #fffdf8;
-  border-color: #7c5819;
-  padding: 12px 22px;
-  font-size: 0.98rem;
-  box-shadow: 0 3px 10px rgba(156, 113, 36, 0.25);
-}
-
-.btn-gold:hover:not(:disabled) {
-  background: linear-gradient(180deg, #a47624 0%, #7d5818 100%);
+  background: var(--accent-dark);
 }
 
 .btn-secondary {
@@ -242,8 +162,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: var(--surface-warm);
-  border-color: var(--zari);
+  background: var(--surface-alt);
+  border-color: var(--accent);
 }
 
 .btn-ghost {
@@ -255,8 +175,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .btn-ghost:hover:not(:disabled) {
-  background: rgba(110, 29, 42, 0.06);
-  color: var(--maroon);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .btn-danger {
@@ -290,10 +210,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .text-input, .select-input {
   width: 100%;
-  font-family: var(--font-hi);
+  font-family: var(--font);
   font-size: 1rem;
   color: var(--ink);
-  background: #fffefb;
+  background: #fff;
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 11px 14px;
@@ -301,8 +221,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .text-input:focus, .select-input:focus {
-  border-color: var(--maroon);
-  box-shadow: 0 0 0 3px rgba(110, 29, 42, 0.12);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
   outline: none;
 }
 
@@ -329,7 +249,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .pill-neutral {
-  background: var(--surface-warm);
+  background: var(--surface-alt);
   color: var(--ink-secondary);
   border-color: var(--border);
 }
@@ -358,12 +278,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border-color: #93c5fd;
 }
 
-.pill-zari {
-  background: var(--zari-soft);
-  color: #7c5819;
-  border-color: var(--zari-line);
-}
-
 .kbd {
   display: inline-flex;
   align-items: center;
@@ -375,7 +289,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 0.72rem;
   font-weight: 600;
   background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(30, 22, 18, 0.22);
+  border: 1px solid var(--border-strong);
   border-bottom-width: 2px;
   border-radius: 5px;
   color: var(--ink-secondary);
@@ -408,27 +322,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   max-width: 490px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   padding: 40px 42px;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
   position: relative;
   overflow: hidden;
-}
-
-.auth-panel::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 5px;
-  background: linear-gradient(90deg, var(--maroon), var(--zari-bright), var(--maroon));
-}
-
-.auth-kicker {
-  font-size: 0.84rem;
-  font-weight: 700;
-  color: var(--zari);
-  letter-spacing: 0.04em;
-  margin-bottom: 8px;
 }
 
 .auth-title {
@@ -513,7 +411,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   margin: 0 0 18px;
   font-size: 1.12rem;
   font-weight: 700;
-  color: var(--maroon);
+  color: var(--accent);
 }
 
 .setup-card {
@@ -544,7 +442,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 15px 17px;
-  background: #fffefb;
+  background: #fff;
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
@@ -559,8 +457,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .check-item.is-running {
-  border-color: var(--zari-bright);
-  background: #fffaf0;
+  border-color: var(--accent);
+  background: #fff;
 }
 
 .check-head {
@@ -593,7 +491,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .check-item.is-running .check-icon {
-  background: var(--zari);
+  background: var(--accent);
   color: #fff;
 }
 
@@ -666,20 +564,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   gap: 16px;
 }
 
-.setup-actions-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
 .win-note {
   margin-top: 18px;
   padding: 13px 15px;
   border-radius: var(--radius-md);
-  background: var(--zari-soft);
-  border: 1px solid var(--zari-line);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-strong);
   font-size: 0.84rem;
-  color: #5c4314;
+  color: var(--ink-secondary);
   line-height: 1.55;
 }
 
@@ -722,57 +614,34 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-weight: 600;
-  background: #fffefb;
+  background: #fff;
   color: var(--ink-secondary);
   cursor: pointer;
   transition: all 0.14s ease;
 }
 
 .radio-pill input:checked + span {
-  background: var(--maroon-soft);
-  border-color: var(--maroon);
-  color: var(--maroon-dark);
-  box-shadow: inset 0 0 0 1px var(--maroon);
-}
-
-.pair-box {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding: 14px 18px;
-  border-radius: var(--radius-md);
-  background: var(--surface-warm);
-  border: 1px solid var(--border);
-  font-size: 1.08rem;
-  font-weight: 700;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-dark);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .greeting-preview-card {
   padding: 26px;
-  background: linear-gradient(180deg, #fffdf8 0%, #f9f2e4 100%);
-  border: 1px solid var(--zari-line);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
 }
 
 .greeting-preview-text {
-  font-family: var(--font-te);
   font-size: 1.08rem;
   line-height: 1.65;
   color: var(--ink);
   margin: 12px 0 16px;
   padding: 14px 16px;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--surface-alt);
   border: 1px solid var(--border);
-}
-
-.privacy-note {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  font-size: 0.85rem;
-  color: var(--ink-secondary);
-  line-height: 1.5;
 }
 
 /* ---------- SCREEN 4: LIVE CALL ---------- */
@@ -808,7 +677,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   justify-content: space-between;
   gap: 20px;
   padding: 12px 24px;
-  background: rgba(255, 253, 248, 0.95);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
@@ -867,11 +736,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .state-lamp[data-state="listening"] .lamp-dot { background: var(--state-turn-dot); }
 
 .state-lamp[data-state="greeting"] {
-  background: var(--zari-soft);
-  color: #6b4b12;
-  border-color: var(--zari-bright);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border-color: var(--accent);
 }
-.state-lamp[data-state="greeting"] .lamp-dot { background: var(--zari-bright); }
+.state-lamp[data-state="greeting"] .lamp-dot { background: var(--accent); }
 
 .state-lamp[data-state="shopper_speaking"] {
   background: var(--state-speaking-bg);
@@ -887,14 +756,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .state-lamp[data-state="translating"] .lamp-dot { background: var(--state-translating-dot); }
 
-.state-lamp[data-state="playing_to_shopper"],
 .state-lamp[data-state="speaking_to_shopper"] {
-  background: var(--state-playing-bg);
-  color: var(--state-playing-ink);
-  border-color: var(--maroon-line);
+  background: var(--state-speaking-bg);
+  color: var(--state-speaking-ink);
+  border-color: var(--border-strong);
 }
-.state-lamp[data-state="playing_to_shopper"] .lamp-dot,
-.state-lamp[data-state="speaking_to_shopper"] .lamp-dot { background: var(--state-playing-dot); }
+.state-lamp[data-state="speaking_to_shopper"] .lamp-dot { background: var(--state-speaking-dot); }
 
 .state-lamp[data-state="speaking_to_stylist"] {
   background: var(--state-speaking-bg);
@@ -943,7 +810,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   flex-direction: column;
   padding: 5px 13px;
   border-radius: var(--radius-sm);
-  background: var(--surface-warm);
+  background: var(--surface-alt);
   border: 1px solid var(--border);
   min-width: 96px;
 }
@@ -979,11 +846,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 /* Main 2-column workspace */
 .live-main {
   display: grid;
-  grid-template-columns: 1fr 330px;
+  grid-template-columns: 1fr;
   gap: 16px;
   padding: 14px 20px;
   overflow: hidden;
   min-height: 0;
+}
+
+.live-main.has-shelf {
+  grid-template-columns: 1fr 300px;
 }
 
 .live-stage {
@@ -1027,7 +898,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   flex-wrap: wrap;
 }
 
-.hero-hindi {
+.hero-translation {
   font-size: clamp(1.95rem, 3vw, 2.9rem);
   font-weight: 800;
   line-height: 1.3;
@@ -1037,58 +908,56 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   word-break: break-word;
 }
 
-.hero-hindi.is-empty {
-  color: #a19184;
+.hero-translation.is-empty {
+  color: var(--ink-muted);
   font-weight: 500;
   font-size: 1.55rem;
 }
 
-.hero-telugu {
+.hero-original {
   margin: 8px 0 0;
-  font-family: var(--font-te);
   font-size: 1.15rem;
   line-height: 1.45;
   color: var(--ink-muted);
   min-height: 1.2em;
 }
 
-/* Active Output card: What she is hearing now in Telugu */
+/* Active Output card: What she is hearing now */
 .output-card {
   padding: 14px 22px;
-  background: linear-gradient(135deg, #fffcf3 0%, #f9f0de 100%);
-  border: 1.5px solid var(--zari-line);
+  background: var(--surface);
+  border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
 
 .output-card.has-number-warning {
   border-color: #d97706;
-  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  background: #fffbeb;
 }
 
-.output-telugu {
-  font-family: var(--font-te);
+.output-translation {
   font-size: clamp(1.32rem, 1.9vw, 1.75rem);
   font-weight: 700;
   line-height: 1.48;
-  color: var(--maroon-dark);
+  color: var(--accent-dark);
   margin: 0;
   word-break: break-word;
 }
 
-.output-telugu.is-empty {
-  color: #9e8d7f;
+.output-translation.is-empty {
+  color: var(--ink-muted);
   font-weight: 500;
   font-size: 1.18rem;
 }
 
-.output-source-hi {
+.output-source {
   margin: 5px 0 0;
   font-size: 0.92rem;
   color: var(--ink-secondary);
 }
 
-/* Highlighted digits inside Telugu output (§7.4 & §8) */
+/* Highlighted digits inside the translation (§7.4 & §8) */
 .num-pill {
   display: inline-block;
   padding: 0 7px;
@@ -1158,7 +1027,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   justify-content: space-between;
   padding: 9px 18px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-warm);
+  background: var(--surface-alt);
   font-size: 0.82rem;
   font-weight: 700;
   color: var(--ink-secondary);
@@ -1191,7 +1060,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   display: block;
   height: 100%;
   width: 0%;
-  background: var(--maroon);
+  background: var(--accent);
   transition: width 0.08s linear;
 }
 
@@ -1218,7 +1087,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   align-items: start;
   gap: 12px;
   padding: 9px 8px;
-  border-bottom: 1px solid #f0e7da;
+  border-bottom: 1px solid var(--border);
   font-size: 0.9rem;
 }
 
@@ -1240,13 +1109,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .turn-dir.is-stylist {
-  background: var(--maroon-soft);
-  color: var(--maroon-dark);
-}
-
-.turn-dir.is-greet {
-  background: var(--zari-soft);
-  color: #7c5819;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
 }
 
 .turn-text-main {
@@ -1256,7 +1120,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .turn-text-sub {
-  font-family: var(--font-te);
   font-size: 0.82rem;
   color: var(--ink-muted);
   margin-top: 2px;
@@ -1293,13 +1156,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   justify-content: space-between;
   padding: 11px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-warm);
+  background: var(--surface-alt);
 }
 
 .shelf-title {
   font-size: 0.94rem;
   font-weight: 700;
-  color: var(--maroon);
+  color: var(--accent);
 }
 
 .shelf-list {
@@ -1314,69 +1177,28 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .product-item {
   width: 100%;
   text-align: left;
-  display: grid;
-  grid-template-columns: 52px 1fr;
-  gap: 11px;
-  padding: 9px;
-  border-radius: var(--radius-md);
+  display: block;
+  padding: 11px 12px;
   border: 1.5px solid var(--border);
-  background: #fffefb;
-  cursor: pointer;
+  background: #fff;
   white-space: normal;
-  justify-content: start;
-  align-items: center;
-  position: relative;
 }
 
 .product-item:hover {
-  border-color: var(--zari);
-  background: #fffaf0;
+  border-color: var(--accent);
+  background: #fff;
 }
 
 .product-item.is-selected {
-  border-color: var(--maroon);
-  background: var(--maroon-soft);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
-.product-swatch {
-  width: 52px;
-  height: 62px;
-  border-radius: 9px;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  position: relative;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.product-swatch::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 11px;
-  background: linear-gradient(90deg, #b6842c, #ebd082, #b6842c);
-}
-
-.product-info {
-  min-width: 0;
-}
-
-.product-name-hi {
+.product-name {
   font-size: 0.88rem;
   font-weight: 700;
   color: var(--ink);
   line-height: 1.25;
-}
-
-.product-name-te {
-  font-family: var(--font-te);
-  font-size: 0.78rem;
-  color: var(--ink-muted);
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .product-price-row {
@@ -1390,7 +1212,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-family: var(--font-mono);
   font-size: 0.96rem;
   font-weight: 800;
-  color: var(--maroon);
+  color: var(--accent);
 }
 
 .product-check {
@@ -1398,40 +1220,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
-  background: var(--maroon);
+  background: var(--accent);
   color: #fff;
-}
-
-/* OBS Lower-third preview strip (SPEC §7.8) */
-.lower-third-preview {
-  margin: 0 10px 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: linear-gradient(90deg, rgba(64, 15, 24, 0.96), rgba(110, 29, 42, 0.94));
-  color: #fffaf0;
-  border-left: 4px solid #e5be67;
-  box-shadow: var(--shadow-sm);
-}
-
-.lt-label {
-  font-size: 0.68rem;
-  letter-spacing: 0.03em;
-  color: #f3d68b;
-  font-weight: 700;
-  margin-bottom: 3px;
-}
-
-.lt-name {
-  font-family: var(--font-te);
-  font-size: 0.94rem;
-  font-weight: 700;
-}
-
-.lt-price {
-  font-family: var(--font-mono);
-  font-size: 1.15rem;
-  font-weight: 800;
-  color: #fde68a;
 }
 
 /* Demo Mode Simulator Strip */
@@ -1440,15 +1230,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 7px 20px;
-  background: #fdf6e3;
-  border-top: 1px solid #e6d19e;
+  background: #fffbeb;
+  border-top: 1px solid #fde68a;
   font-size: 0.82rem;
   overflow-x: auto;
 }
 
 .demo-badge {
   font-weight: 800;
-  color: #8a5a10;
+  color: #78350f;
   background: #fde68a;
   border: 1px solid #d97706;
   padding: 3px 9px;
@@ -1459,9 +1249,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .demo-btn {
   padding: 5px 10px;
   font-size: 0.78rem;
-  background: #fffdf7;
-  border: 1px solid #d8bf85;
-  color: #5c4110;
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  color: var(--ink);
   border-radius: 6px;
 }
 
@@ -1480,11 +1270,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .demo-custom select,
 .demo-custom input {
-  font-family: var(--font-hi);
+  font-family: var(--font);
   font-size: 0.8rem;
   padding: 4px 8px;
   border-radius: 6px;
-  border: 1px solid #d8bf85;
+  border: 1px solid var(--border-strong);
   background: #fff;
 }
 
@@ -1499,9 +1289,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   justify-content: space-between;
   gap: 12px;
   padding: 11px 20px;
-  background: #fffdf9;
+  background: #fff;
   border-top: 1px solid var(--border-strong);
-  box-shadow: 0 -4px 18px rgba(42, 24, 16, 0.05);
 }
 
 .controls-group {
@@ -1521,14 +1310,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .ctrl-btn:hover:not(:disabled) {
-  background: var(--surface-warm);
-  border-color: var(--maroon);
+  background: var(--surface-alt);
+  border-color: var(--accent);
 }
 
 .ctrl-btn.is-toggled {
-  background: var(--maroon-soft);
-  border-color: var(--maroon);
-  color: var(--maroon-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .ctrl-btn.is-paused {
@@ -1538,15 +1327,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .ctrl-btn.is-primary-action {
-  background: linear-gradient(180deg, #b6862e 0%, var(--zari) 100%);
-  border-color: #7c5819;
+  background: var(--accent);
+  border-color: var(--accent-dark);
   color: #fff;
 }
 
 .ctrl-btn.is-greet-done {
-  background: var(--surface-warm);
-  border-color: var(--zari-line);
-  color: #6b4b12;
+  background: var(--surface-alt);
+  border-color: var(--border-strong);
+  color: var(--accent-dark);
 }
 
 .ctrl-btn.is-stop {
@@ -1592,15 +1381,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.stat-value.is-maroon { color: var(--maroon); }
-.stat-value.is-warn { color: #b45309; }
-.stat-value.is-good { color: #15803d; }
 
 .thankyou-card {
   padding: 20px 24px;
   margin-bottom: 24px;
-  background: linear-gradient(135deg, #fffdf8 0%, #f9f1e2 100%);
-  border: 1px solid var(--zari-line);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1608,10 +1394,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .thankyou-text {
-  font-family: var(--font-te);
   font-size: 1.25rem;
   font-weight: 600;
-  color: var(--maroon-dark);
+  color: var(--accent-dark);
   margin: 4px 0 0;
   line-height: 1.5;
 }
@@ -1665,8 +1450,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   bottom: 84px;
   left: 50%;
   transform: translateX(-50%);
-  background: #231815;
-  color: #fffaf0;
+  background: #111827;
+  color: #fff;
   padding: 10px 20px;
   border-radius: 999px;
   font-size: 0.92rem;
@@ -1675,3 +1460,38 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   z-index: 90;
   animation: fadeSlideIn 0.2s ease-out;
 }
+
+/* ---------- Shared layout helpers ---------- */
+
+.page-step { font-weight: 600; }
+.page-narrow { max-width: 980px; }
+.btn-block { width: 100%; padding: 13px 20px; }
+
+.header-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.lang-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.shopper-tag .pill { margin-left: 8px; }
+
+.conn-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 118px;
+  font-size: 0.9rem;
+}
+
+.cards-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.product-name { display: block; }

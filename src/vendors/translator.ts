@@ -2,6 +2,7 @@
 // Privacy: never logs or leaks source/translated text content in errors.
 import {
   checkPlaceholders,
+  hasUnlockedNumberWord,
   formatNumber,
   lockNumbers,
   restoreNumbers,
@@ -108,7 +109,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         };
       }
 
-      const { masked, numbers } = lockNumbers(sourceText);
+      const { masked, numbers } = lockNumbers(sourceText, req.src);
       const speakerRole = req.direction;
       const listenerRole = req.direction === "shopper" ? "stylist" : "shopper";
 
@@ -165,7 +166,8 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       }
 
       const check = checkPlaceholders(rawOutput, numbers);
-      if (!check.ok) {
+      // Prices said in words can only be locked in some languages; ask the owner to confirm the rest.
+      if (!check.ok || hasUnlockedNumberWord(masked, req.src)) {
         flags.push("check_number");
       }
 

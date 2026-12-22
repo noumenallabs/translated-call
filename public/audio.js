@@ -124,8 +124,8 @@ export class ConsoleAudioEngine {
     this.hearWhatSheHears = false;
     this.duckOriginal = true;
     this.micGated = false;
-    this.hindiPlayingCount = 0;
-    this.teluguPlayingCount = 0;
+    this.ownerPlayingCount = 0;
+    this.customerPlayingCount = 0;
     this.greetingDone = false;
     this.lastShopperSoundMs = 0;
     this.silentAlarmActive = false;
@@ -155,7 +155,7 @@ export class ConsoleAudioEngine {
 
   async ensureMicPermission() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('ब्राउज़र माइक API उपलब्ध नहीं है');
+      throw new Error('this browser has no microphone access');
     }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     stream.getTracks().forEach((t) => t.stop());
@@ -218,9 +218,9 @@ export class ConsoleAudioEngine {
 
   _updateShopperMonitorGain() {
     if (this.usesBridge) {
-      // WhatsApp Web itself plays the shopper into the headset; duck it under the Hindi (§6.3).
+      // WhatsApp Web itself plays the shopper into the headset; duck it under the translation (§6.3).
       let volume = 1;
-      if (this.running && this.hindiPlayingCount > 0) volume = this.duckOriginal ? 0.3 : 0.0;
+      if (this.running && this.ownerPlayingCount > 0) volume = this.duckOriginal ? 0.3 : 0.0;
       if (volume !== this._lastDuckVolume) {
         this._lastDuckVolume = volume;
         this.bridge.duck(volume);
@@ -231,8 +231,8 @@ export class ConsoleAudioEngine {
     const now = this._stylistOutCtx.currentTime;
     let target = 0;
     if (this.running) {
-      if (this.hindiPlayingCount > 0) {
-        // Duck shopper's own voice to 30% under Hindi (§6.3)
+      if (this.ownerPlayingCount > 0) {
+        // Duck shopper's own voice to 30% under the translation (§6.3)
         target = this.duckOriginal ? 0.3 : 0.0;
       } else {
         target = 0.85;
@@ -247,7 +247,7 @@ export class ConsoleAudioEngine {
   }
 
   _updateMicGate() {
-    const shouldGate = this.hindiPlayingCount > 0;
+    const shouldGate = this.ownerPlayingCount > 0;
     if (shouldGate !== this.micGated) {
       this.micGated = shouldGate;
       this.onMicGateChange(shouldGate);
@@ -305,7 +305,7 @@ export class ConsoleAudioEngine {
         this._handleShopperPcm({ rms: msg.rms, sampleRate: msg.sampleRate, pcmBase64: pcm16ToBase64(msg.pcm) });
       };
 
-      // Optional live shopper monitor into stylist headset (ducked to 30% under Hindi)
+      // Optional live shopper monitor into stylist headset (ducked to 30% under the translation)
       const monitorSrc = this._stylistOutCtx.createMediaStreamSource(this._shopperStream);
       this._shopperMonitorGain = this._stylistOutCtx.createGain();
       this._shopperMonitorGain.gain.value = 0.85;
@@ -382,7 +382,7 @@ export class ConsoleAudioEngine {
       if (!msg || msg.type !== 'pcm') return;
       this._stylistLevel = Math.min(1, msg.rms * 5);
       this._maybeEmitLevels();
-      // Mic gate while Hindi is playing in headset (§6.4)
+      // Mic gate while a translation is playing in the headset (§6.4)
       if (!this.running || this.micGated) return;
       this.onAudioChunk({
         direction: 'stylist',
@@ -471,8 +471,8 @@ export class ConsoleAudioEngine {
       await this._captureCtx.close().catch(() => {});
     }
     this._captureCtx = null;
-    this.hindiPlayingCount = 0;
-    this.teluguPlayingCount = 0;
+    this.ownerPlayingCount = 0;
+    this.customerPlayingCount = 0;
     this._updateMicGate();
   }
 
@@ -552,7 +552,7 @@ export class ConsoleAudioEngine {
     }
   }
 
-  /* Play streamed TTS PCM16 chunk. target: "shopper" (Cable B / Telugu) | "stylist" (Headset / Hindi) */
+  /* Play streamed TTS PCM16 chunk. target: "shopper" (into the call) | "stylist" (owner's headset) */
   async playTtsPcm({ target, pcmBase64, sampleRate = 24000 }) {
     if (!pcmBase64) return;
     await this._ensureOutputContexts();
@@ -562,16 +562,16 @@ export class ConsoleAudioEngine {
     const floats = int16ToFloat32(int16);
 
     if (target === 'shopper' && this.usesBridge) {
-      // Telugu goes into WhatsApp Web's (swapped) mic via the extension.
-      this.bridge.playTelugu(pcmBase64, sampleRate);
+      // The translated voice goes into WhatsApp Web's (swapped) mic via the extension.
+      this.bridge.playToCustomer(pcmBase64, sampleRate);
       const durMs = (int16.length / sampleRate) * 1000;
       const now = performance.now();
       const startMs = Math.max(now + 20, this._bridgeShopperEndMs);
       this._bridgeShopperEndMs = startMs + durMs;
-      this.teluguPlayingCount += 1;
+      this.customerPlayingCount += 1;
       const timer = setTimeout(() => {
         this._bridgeTimers.delete(timer);
-        this.teluguPlayingCount = Math.max(0, this.teluguPlayingCount - 1);
+        this.customerPlayingCount = Math.max(0, this.customerPlayingCount - 1);
       }, this._bridgeShopperEndMs - now);
       this._bridgeTimers.add(timer);
       if (this.hearWhatSheHears) this._mirrorToStylist(floats, sampleRate);
@@ -584,11 +584,11 @@ export class ConsoleAudioEngine {
       src.connect(ctx.destination);
       const startAt = Math.max(ctx.currentTime + 0.02, this._shopperNextTime);
       this._shopperNextTime = startAt + buf.duration;
-      this.teluguPlayingCount += 1;
+      this.customerPlayingCount += 1;
       this._activeShopperSources.add(src);
       src.onended = () => {
         this._activeShopperSources.delete(src);
-        this.teluguPlayingCount = Math.max(0, this.teluguPlayingCount - 1);
+        this.customerPlayingCount = Math.max(0, this.customerPlayingCount - 1);
       };
       src.start(startAt);
 
@@ -617,12 +617,12 @@ export class ConsoleAudioEngine {
       src.connect(ctx.destination);
       const startAt = Math.max(ctx.currentTime + 0.02, this._stylistNextTime);
       this._stylistNextTime = startAt + buf.duration;
-      this.hindiPlayingCount += 1;
+      this.ownerPlayingCount += 1;
       this._activeStylistSources.add(src);
       this._updateMicGate();
       src.onended = () => {
         this._activeStylistSources.delete(src);
-        this.hindiPlayingCount = Math.max(0, this.hindiPlayingCount - 1);
+        this.ownerPlayingCount = Math.max(0, this.ownerPlayingCount - 1);
         this._updateMicGate();
       };
       src.start(startAt);
@@ -668,7 +668,7 @@ export class ConsoleAudioEngine {
       try { src.stop(); } catch { /* already ended */ }
     }
     this._activeMirrorSources.clear();
-    this.teluguPlayingCount = 0;
+    this.customerPlayingCount = 0;
     if (this._shopperOutCtx) {
       this._shopperNextTime = this._shopperOutCtx.currentTime;
     }
@@ -680,7 +680,7 @@ export class ConsoleAudioEngine {
       try { src.stop(); } catch { /* already ended */ }
     }
     this._activeStylistSources.clear();
-    this.hindiPlayingCount = 0;
+    this.ownerPlayingCount = 0;
     if (this._stylistOutCtx) {
       this._stylistNextTime = this._stylistOutCtx.currentTime;
     }

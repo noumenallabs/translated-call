@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  getPaceForLang,
+  getPaceForListener,
   getVoiceForLang,
   renderTemplate,
   type StoreConfig,
@@ -14,11 +14,14 @@ import {
 } from "./metrics.ts";
 import type { LockedNumber } from "./numbers.ts";
 import {
+  CUSTOMER_LINES,
   SARVAM_CODE,
-  type Gender,
+  sttCode,
+  type CustomerLang,
   type Lang,
-  type Turn,
-} from "./prompt.ts";
+  type OwnerLang,
+} from "./languages.ts";
+import type { Gender, Turn } from "./prompt.ts";
 import { isSayAgain } from "./say-again.ts";
 import type {
   Direction,
@@ -56,7 +59,6 @@ export type ServerEvent =
       type: "session.ready";
       mockMode: boolean;
       storeId: string;
-      storeName: string;
       version: string;
       pair: StoreConfig["pair"];
     }
@@ -137,7 +139,7 @@ export type ClientMessage =
       shopperName?: string;
       shopperGender?: Gender;
       stylistGender?: Gender;
-      pair?: { shopper?: Lang; stylist?: Lang };
+      pair?: { shopper?: CustomerLang; stylist?: OwnerLang };
       context?: Turn[];
     }
   | { type: "call.greet"; shopperName?: string }
@@ -171,7 +173,7 @@ export type SessionOptions = {
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
   onMetricsSaved?: (callId: string) => void;
-  /** Max wait (ms) for Telugu playback while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
+  /** Max wait (ms) for playback to the customer while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
   turnTakingCapMs?: number;
   /** Optional clock override for deterministic unit tests. */
   now?: () => number;
@@ -215,8 +217,8 @@ export class CallSession {
   private lastTurnMs: number | null = null;
   private reconnecting = false;
 
-  private shopperLang: Lang;
-  private stylistLang: Lang;
+  private shopperLang: CustomerLang;
+  private stylistLang: OwnerLang;
   private shopperGender: Gender;
   private stylistGender: Gender;
   /** Held strictly in memory for the duration of the call; dropped on call.end. */
@@ -229,8 +231,8 @@ export class CallSession {
 
   private seq = 0;
   private turnMetrics: TurnMetrics[] = [];
-  private lastTeluguAudio: CachedAudio | null = null;
-  private lastTeluguText: string | null = null;
+  private lastCustomerAudio: CachedAudio | null = null;
+  private lastCustomerText: string | null = null;
 
   private shopperSpeaking = false;
   private pendingShopperWait: {
@@ -303,7 +305,7 @@ export class CallSession {
 
   private openSttStream(direction: Direction): void {
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
-    const languageCode = SARVAM_CODE[lang];
+    const languageCode = sttCode(lang);
     const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
     if (existing) return;
 
@@ -370,8 +372,8 @@ export class CallSession {
         this.reconnecting = false;
         this.seq = 0;
         this.turnMetrics = [];
-        this.lastTeluguAudio = null;
-        this.lastTeluguText = null;
+        this.lastCustomerAudio = null;
+        this.lastCustomerText = null;
         this.shopperSpeaking = false;
         this.pendingQueue = { shopper: [], stylist: [] };
         this.flushingDirection = { shopper: false, stylist: false };
@@ -412,9 +414,8 @@ export class CallSession {
         }
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
-        const greetingText = renderTemplate(this.store.greetingTemplate, {
+        const greetingText = renderTemplate(CUSTOMER_LINES[this.shopperLang].greeting, {
           name: this.shopperName,
-          store: this.store.name,
         });
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
         this.status = "greeting";
@@ -425,7 +426,7 @@ export class CallSession {
           this.shopperLang,
           this.stylistGender,
         );
-        const pace = this.store.paces.greeting ?? 0.85;
+        const pace = this.store.paces.greeting;
         const ok = await this.synthesizeAndEmit({
           turnId: greetingTurnId,
           direction: "shopper",
@@ -434,7 +435,7 @@ export class CallSession {
           pace,
           text: greetingText,
           isGreeting: true,
-          cacheAsLastTelugu: true,
+          cacheForRepeat: true,
           callGen: gen,
           voiceGen,
         });
@@ -468,7 +469,7 @@ export class CallSession {
 
       case "call.repeat": {
         if (!this.callActive) return;
-        await this.replayLastTelugu("repeat");
+        await this.replayLastLine("repeat");
         return;
       }
 
@@ -597,8 +598,8 @@ export class CallSession {
     // SPEC 11: context, names, and cached audio are held in memory only and dropped on end.
     this.context = [];
     this.shopperName = "";
-    this.lastTeluguAudio = null;
-    this.lastTeluguText = null;
+    this.lastCustomerAudio = null;
+    this.lastCustomerText = null;
     this.pendingQueue = { shopper: [], stylist: [] };
     this.loopGuard.reset();
   }
@@ -641,9 +642,8 @@ export class CallSession {
     if (!this.callActive && this.status === "ended") return;
 
     const endMs = this.now();
-    const thankYouText = renderTemplate(this.store.thankYouTemplate, {
+    const thankYouText = renderTemplate(CUSTOMER_LINES[this.shopperLang].thankYou, {
       name: this.shopperName,
-      store: this.store.name,
     });
     const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
     const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
@@ -906,15 +906,15 @@ export class CallSession {
           srcLang,
           dstLang,
           sourceText,
-          translatedText: this.lastTeluguText ?? "",
-          displayText: this.lastTeluguText ?? "",
+          translatedText: this.lastCustomerText ?? "",
+          displayText: this.lastCustomerText ?? "",
           numbers: [],
           flags: ["say_again"],
           durationMs: elapsed,
           fallbackUsed: false,
           ts: this.now(),
         });
-        await this.replayLastTelugu("say_again", turnId);
+        await this.replayLastLine("say_again", turnId);
         return;
       }
     }
@@ -1100,7 +1100,7 @@ export class CallSession {
       ts: this.now(),
     });
 
-    // 5. Output audio direction: stylist's Hindi goes to shopper (Telugu); shopper's Telugu goes to stylist (Hindi).
+    // 5. Output audio direction: each line plays to the other side, in that side's language.
     const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";
 
     if (playbackDirection === "shopper" && this.shopperSpeaking) {
@@ -1128,7 +1128,7 @@ export class CallSession {
       playbackDirection === "shopper"
         ? getVoiceForLang(this.store, dstLang, this.stylistGender)
         : getVoiceForLang(this.store, dstLang, this.shopperGender);
-    const pace = getPaceForLang(this.store, dstLang);
+    const pace = getPaceForListener(this.store, playbackDirection);
 
     const ok = await this.synthesizeAndEmit({
       turnId,
@@ -1137,7 +1137,7 @@ export class CallSession {
       voice,
       pace,
       text: result.translatedText,
-      cacheAsLastTelugu: playbackDirection === "shopper",
+      cacheForRepeat: playbackDirection === "shopper",
       callGen: gen,
       voiceGen,
       onFirstChunk: () => {
@@ -1200,7 +1200,7 @@ export class CallSession {
         startedWaitingAt: now,
       };
     } else {
-      // Merge waiting Telugu lines instead of dropping (SPEC 7.5).
+      // Merge waiting lines instead of dropping (SPEC 7.5).
       this.pendingShopperWait.texts.push(text);
       this.pendingShopperWait.turnIds.push(turnId);
     }
@@ -1240,7 +1240,7 @@ export class CallSession {
     if (!mergedText) return;
 
     const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
-    const pace = getPaceForLang(this.store, this.shopperLang);
+    const pace = getPaceForListener(this.store, "shopper");
     await this.synthesizeAndEmit({
       turnId,
       direction: "shopper",
@@ -1248,7 +1248,7 @@ export class CallSession {
       voice,
       pace,
       text: mergedText,
-      cacheAsLastTelugu: true,
+      cacheForRepeat: true,
       callGen: gen,
       voiceGen,
     });
@@ -1264,16 +1264,16 @@ export class CallSession {
     }
   }
 
-  private async replayLastTelugu(
+  private async replayLastLine(
     reason: "say_again" | "repeat",
     turnIdOverride?: string,
   ): Promise<void> {
-    if (!this.lastTeluguAudio && !this.lastTeluguText) {
+    if (!this.lastCustomerAudio && !this.lastCustomerText) {
       this.emit({
         type: "notice",
         level: "info",
         code: "nothing_to_repeat",
-        message: "No previous Telugu line to repeat yet.",
+        message: "No previous line to repeat yet.",
         direction: "shopper",
       });
       return;
@@ -1281,22 +1281,22 @@ export class CallSession {
 
     const gen = this.callGen;
     const voiceGen = this.voiceGen;
-    const turnId = turnIdOverride ?? this.lastTeluguAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
+    const turnId = turnIdOverride ?? this.lastCustomerAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
     this.emit({ type: "chime", reason, turnId });
 
-    if (this.lastTeluguAudio && this.lastTeluguAudio.chunks.length > 0) {
+    if (this.lastCustomerAudio && this.lastCustomerAudio.chunks.length > 0) {
       this.status = "speaking_to_shopper";
       this.emitState();
 
-      const totalSamples = this.lastTeluguAudio.chunks.reduce(
+      const totalSamples = this.lastCustomerAudio.chunks.reduce(
         (sum, c) => sum + c.pcm16.length / 2,
         0,
       );
-      const sampleRate = this.lastTeluguAudio.chunks[0]?.sampleRate || 24000;
+      const sampleRate = this.lastCustomerAudio.chunks[0]?.sampleRate || 24000;
       const durationMs = Math.round((totalSamples / sampleRate) * 1000);
-      this.loopGuard.recordPlayed("shopper", this.lastTeluguAudio.text, this.now(), durationMs);
+      this.loopGuard.recordPlayed("shopper", this.lastCustomerAudio.text, this.now(), durationMs);
 
-      for (const chunk of this.lastTeluguAudio.chunks) {
+      for (const chunk of this.lastCustomerAudio.chunks) {
         if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
           return;
         }
@@ -1304,12 +1304,12 @@ export class CallSession {
           type: "tts.audio",
           turnId,
           direction: "shopper",
-          languageCode: this.lastTeluguAudio.languageCode,
+          languageCode: this.lastCustomerAudio.languageCode,
           sampleRate: chunk.sampleRate,
           pcmBase64: chunk.pcm16.toString("base64"),
           isFinal: chunk.isFinal,
           isRepeat: true,
-          text: this.lastTeluguAudio.text,
+          text: this.lastCustomerAudio.text,
         });
       }
 
@@ -1321,19 +1321,19 @@ export class CallSession {
       return;
     }
 
-    // Fallback: previous TTS failed, so re-synthesize from lastTeluguText
-    if (this.lastTeluguText) {
+    // Fallback: previous TTS failed, so re-synthesize from lastCustomerText
+    if (this.lastCustomerText) {
       const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
-      const pace = getPaceForLang(this.store, this.shopperLang);
+      const pace = getPaceForListener(this.store, "shopper");
       await this.synthesizeAndEmit({
         turnId,
         direction: "shopper",
         lang: this.shopperLang,
         voice,
         pace,
-        text: this.lastTeluguText,
+        text: this.lastCustomerText,
         isRepeat: true,
-        cacheAsLastTelugu: true,
+        cacheForRepeat: true,
         callGen: gen,
         voiceGen,
       });
@@ -1354,7 +1354,7 @@ export class CallSession {
     text: string;
     isGreeting?: boolean;
     isRepeat?: boolean;
-    cacheAsLastTelugu?: boolean;
+    cacheForRepeat?: boolean;
     callGen?: number;
     voiceGen?: number;
     onFirstChunk?: () => void;
@@ -1365,8 +1365,8 @@ export class CallSession {
       return false;
     }
 
-    if (opts.cacheAsLastTelugu) {
-      this.lastTeluguText = opts.text;
+    if (opts.cacheForRepeat) {
+      this.lastCustomerText = opts.text;
     }
 
     const abort = new AbortController();
@@ -1414,7 +1414,7 @@ export class CallSession {
         }
         sampleRate = chunk.sampleRate || 24000;
         totalSamples += chunk.pcm16.length / 2;
-        if (opts.cacheAsLastTelugu) {
+        if (opts.cacheForRepeat) {
           cachedChunks.push({
             pcm16: Buffer.from(chunk.pcm16),
             sampleRate,
@@ -1445,8 +1445,8 @@ export class CallSession {
         return false;
       }
 
-      if (opts.cacheAsLastTelugu && cachedChunks.length > 0) {
-        this.lastTeluguAudio = {
+      if (opts.cacheForRepeat && cachedChunks.length > 0) {
+        this.lastCustomerAudio = {
           turnId: opts.turnId,
           text: opts.text,
           languageCode,

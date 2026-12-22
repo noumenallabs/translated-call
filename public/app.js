@@ -1,9 +1,10 @@
 /*
- * Padma Silks — Stylist Console client controller (vanilla ES module, no build step).
+ * Call translation page controller (vanilla ES module, no build step).
+ * In code and on the wire, "stylist" is the owner using this page and "shopper" is the customer.
  * Protocol matches src/server.ts + src/session.ts per docs/SPEC.md v1.2.
  *
  * PRIVACY: NEVER persist transcripts, shopper names, or audio to localStorage/sessionStorage.
- * Only audio device labels & IDs are persisted (via audio.js).
+ * Only audio device labels & IDs (via audio.js) and the two chosen languages are persisted.
  */
 
 import {
@@ -19,48 +20,42 @@ import {
   formatINR,
   renderProductCardBlob,
   renderProductCardCanvas,
-  resolveSilkColor,
 } from '/cards.js';
 
 const STATE_LABELS = {
-  ready: 'तैयार — नमस्ते दबाएँ',
-  idle: 'तैयार — नमस्ते दबाएँ',
-  greeting: 'नमस्ते चल रहा है',
-  listening: 'सुन रहे हैं',
-  shopper_speaking: 'वो बोल रही हैं',
-  translating: 'अनुवाद हो रहा है',
-  playing_to_shopper: 'वो सुन रही हैं',
-  speaking_to_shopper: 'वो सुन रही हैं',
-  speaking_to_stylist: 'ग्राहक की आवाज़ सुन रहे हैं',
-  your_turn: 'आपकी बारी',
-  paused: 'रुका हुआ',
-  ended: 'कॉल समाप्त',
-  reconnecting: 'दोबारा जुड़ रहे हैं',
+  ready: 'Ready. Press Greet',
+  idle: 'Ready. Press Greet',
+  greeting: 'Greeting is playing',
+  listening: 'Listening',
+  shopper_speaking: 'Customer is speaking',
+  translating: 'Translating',
+  speaking_to_shopper: 'Customer is listening',
+  speaking_to_stylist: 'Playing their words to you',
+  your_turn: 'Your turn',
+  paused: 'Paused',
+  ended: 'Call ended',
+  reconnecting: 'Reconnecting',
 };
 
 const ACTIVE_STATES = new Set([
   'shopper_speaking',
   'translating',
-  'playing_to_shopper',
   'speaking_to_shopper',
   'speaking_to_stylist',
   'greeting',
 ]);
 
 const FLAG_LABELS = {
-  check_number: { text: 'संख्या जाँचें', cls: 'pill-warn' },
-  say_again: { text: 'दोबारा सुनने को कहा', cls: 'pill-info' },
-  loop_dropped: { text: 'ऑडियो लूप', cls: 'pill-danger' },
-  failed: { text: 'अनुवाद विफल', cls: 'pill-danger' },
-  voice_failed: { text: 'आवाज़ विफल', cls: 'pill-danger' },
-  fallback: { text: 'फॉलबैक', cls: 'pill-neutral' },
+  check_number: { text: 'Check number', cls: 'pill-warn' },
+  say_again: { text: 'Asked to repeat', cls: 'pill-info' },
+  loop_dropped: { text: 'Echo ignored', cls: 'pill-danger' },
+  failed: { text: 'Translation failed', cls: 'pill-danger' },
+  voice_failed: { text: 'Voice failed', cls: 'pill-danger' },
+  fallback: { text: 'Backup translator', cls: 'pill-neutral' },
 };
 
-const DEFAULT_GREETING_TEMPLATE =
-  "నమస్కారం {name} గారు. నేను {store} నుండి మాట్లాడుతున్నాను. మా స్టైలిస్ట్ హిందీలో మాట్లాడతారు, ఈ కంప్యూటర్ గొంతు మీకు తెలుగులో చెబుతుంది. మీ మాటలు అనువాదం కోసం మాత్రమే వాడతాం, ఎక్కడా దాచి ఉంచం. ఏదైనా మళ్ళీ వినాలంటే 'మళ్ళీ చెప్పండి' అనండి.";
-
-const DEFAULT_THANK_YOU =
-  'ధన్యవాదాలు అండీ! మీరు చూసిన చీరల వివరాలు ఇక్కడ పంపిస్తున్నాము. ఏదైనా సందేహం ఉంటే ఇదే చాట్‌లో తెలియజేయండి.';
+const LANG_STORAGE_KEY = 'tc.languages.v1';
+const METRICS_NOTE = 'Call stats hold only times and counts, never names or words.';
 
 const appState = {
   sessionToken: null,
@@ -89,6 +84,8 @@ const appState = {
   shopperName: '',
   shopperGender: 'female',
   stylistGender: 'female',
+  ownerLang: 'en',
+  customerLang: 'hi',
   greetingDone: false,
   greetingPlayEndMs: 0,
   greetingFallbackTimer: null,
@@ -101,7 +98,6 @@ const appState = {
   contextTurns: [],     // last 3 kept for planned 55-min reconnect
   selectedProductIds: new Set(),
   showAllCards: false,
-  lowerThirdTimer: null,
   noticeTimer: null,
   lastSummary: null,
   toastTimer: null,
@@ -177,7 +173,7 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
-/* Highlight every number / ₹ price / decimal / unit digit run inside Telugu text */
+/* Highlight every number / ₹ price / decimal / unit digit run inside translated text */
 function highlightDigitsHtml(text) {
   const safe = escapeHtml(text);
   // Matches ₹18,500, 18,500, 5.5, 4-5, etc.
@@ -212,23 +208,59 @@ function authHeaders() {
   return h;
 }
 
-function updateStoreBrand() {
-  const name = appState.store?.name || 'Padma Silks';
-  for (const el of document.querySelectorAll('[data-store-name]')) {
-    el.textContent = name;
+/* ---------------- Languages ---------------- */
+
+function ownerLanguage() {
+  return appState.store.languages.owner.find((l) => l.code === appState.ownerLang);
+}
+
+function customerLanguage() {
+  return appState.store.languages.customer.find((l) => l.code === appState.customerLang);
+}
+
+/** Same rule as renderTemplate in src/config.ts: no name leaves no gap. */
+function fillName(template, name) {
+  return name ? template.replaceAll('{name}', name) : template.replace(/\s*\{name\}/g, '');
+}
+
+function setupLanguagePickers() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(LANG_STORAGE_KEY)) || {};
+  } catch {
+    // Start from the store defaults
   }
+  const { languages, pair } = appState.store;
+  const fill = (id, list, savedCode, defaultCode) => {
+    const el = $(id);
+    el.innerHTML = list.map((l) => `<option value="${escapeHtml(l.code)}">${escapeHtml(l.name)}</option>`).join('');
+    el.value = list.some((l) => l.code === savedCode) ? savedCode : defaultCode;
+  };
+  fill('owner-lang', languages.owner, saved.owner, pair.stylist.language);
+  fill('customer-lang', languages.customer, saved.customer, pair.shopper.language);
+  readLanguagePickers();
+}
+
+function readLanguagePickers() {
+  appState.ownerLang = $('owner-lang').value;
+  appState.customerLang = $('customer-lang').value;
   updateGreetingPreview();
 }
 
+function handleLanguageChange() {
+  readLanguagePickers();
+  try {
+    localStorage.setItem(LANG_STORAGE_KEY, JSON.stringify({ owner: appState.ownerLang, customer: appState.customerLang }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function updateGreetingPreview() {
-  const name = ($('shopper-name')?.value || '').trim();
-  const storeName = appState.store?.name || 'Padma Silks';
-  const tpl = appState.store?.greetingTemplate || DEFAULT_GREETING_TEMPLATE;
-  const rendered = tpl
-    .replaceAll('{name}', name || '___')
-    .replaceAll('{store}', storeName);
-  const el = $('greeting-preview-text');
-  if (el) el.textContent = rendered;
+  const lang = customerLanguage();
+  $('greeting-lang').textContent = lang.name;
+  $('greeting-preview-text').textContent = fillName(lang.greeting, $('shopper-name').value.trim());
+  $('greeting-preview-text').lang = lang.code === 'od' ? 'or' : lang.code;
 }
 
 function showStageNotice(message, level = 'warn', durationMs = 5500) {
@@ -274,13 +306,13 @@ function updateConnectionUi(status, rttMs = null) {
   if (!dot || !label) return;
   dot.classList.remove('is-off', 'is-wait');
   if (status === 'connected') {
-    label.textContent = rttMs != null ? `जुड़ा (${rttMs}ms)` : 'जुड़ा हुआ';
+    label.textContent = rttMs != null ? `Connected (${rttMs} ms)` : 'Connected';
   } else if (status === 'reconnecting') {
     dot.classList.add('is-wait');
-    label.textContent = 'जुड़ रहे हैं…';
+    label.textContent = 'Reconnecting…';
   } else {
     dot.classList.add('is-off');
-    label.textContent = 'बंद';
+    label.textContent = 'Offline';
   }
 }
 
@@ -299,7 +331,6 @@ async function initAuthScreen() {
     if (res.ok) {
       appState.store = await res.json();
       appState.mockMode = Boolean(appState.store.mockMode);
-      updateStoreBrand();
       await enterSetupScreen();
       return;
     }
@@ -314,8 +345,7 @@ async function initAuthScreen() {
       const data = await h.json();
       if (data.mockMode) {
         appState.mockMode = true;
-        $('auth-hint').innerHTML =
-          'डेमो मोड सक्रिय है। <span class="mono">/s/&lt;token&gt;</span> या कॉन्फ़िगर किए गए टोकन व 6-अंकों के PIN से खोलें।';
+        $('auth-hint').classList.remove('hidden');
       }
     }
   } catch {
@@ -345,7 +375,7 @@ async function handleAuthSubmit(e) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      errEl.textContent = data.error || 'टोकन या 6-अंकों का PIN गलत है। कृपया दोबारा जाँचें।';
+      errEl.textContent = data.error || 'That link or PIN is not right. Please try again.';
       errEl.classList.remove('hidden');
       $('auth-pin').value = '';
       $('auth-pin').focus();
@@ -360,16 +390,15 @@ async function handleAuthSubmit(e) {
       credentials: 'same-origin',
     });
     if (!storeRes.ok) {
-      errEl.textContent = 'स्टोर जानकारी लोड नहीं हो सकी।';
+      errEl.textContent = 'Could not load the settings. Please try again.';
       errEl.classList.remove('hidden');
       return;
     }
     appState.store = await storeRes.json();
     appState.mockMode = Boolean(appState.store.mockMode ?? appState.mockMode);
-    updateStoreBrand();
     await enterSetupScreen();
   } catch {
-    errEl.textContent = 'सर्वर से संपर्क नहीं हो सका। कृपया दोबारा प्रयास करें।';
+    errEl.textContent = 'Could not reach the server. Please try again.';
     errEl.classList.remove('hidden');
   } finally {
     btn.disabled = false;
@@ -392,6 +421,7 @@ async function enterSetupScreen() {
   const stgRadio = document.querySelector(`input[name="stylistGender"][value="${stg}"]`);
   if (stgRadio) stgRadio.checked = true;
 
+  setupLanguagePickers();
   await populateDevices();
   renderProductShelf();
 }
@@ -408,7 +438,7 @@ function fillSelect(selectEl, devices, selectedId, autoLabel = '') {
   if (devices.length === 0 && !autoLabel) {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'कोई डिवाइस नहीं मिला — माइक अनुमति दें';
+    opt.textContent = 'No device found. Allow the microphone first';
     selectEl.appendChild(opt);
     return;
   }
@@ -416,7 +446,7 @@ function fillSelect(selectEl, devices, selectedId, autoLabel = '') {
     const opt = document.createElement('option');
     opt.value = d.deviceId;
     opt.dataset.label = d.label || '';
-    opt.textContent = d.label || `${d.kind === 'audioinput' ? 'माइक्रोफ़ोन' : 'स्पीकर'} (${d.deviceId.slice(0, 6)})`;
+    opt.textContent = d.label || `${d.kind === 'audioinput' ? 'Microphone' : 'Speaker'} (${d.deviceId.slice(0, 6)})`;
     if (d.deviceId === selectedId) opt.selected = true;
     selectEl.appendChild(opt);
   }
@@ -457,15 +487,14 @@ function applyAudioMode() {
     if (el) el.textContent = text;
   };
   if (useBridge) {
-    setText('#setup-intro', 'हर कॉल से पहले एक्सटेंशन, WhatsApp Web टैब, हेडसेट माइक और गेटवे कनेक्शन की पुष्टि करें। कोई वर्चुअल केबल नहीं चाहिए।');
-    setText('label[for="dev-stylist-in"]', '1. स्टाइलिस्ट माइक (जो हेडसेट लगा है)');
-    setText('label[for="dev-stylist-out"]', '2. स्टाइलिस्ट हेडसेट (स्पीकर)');
-    setText('#check-cable-a .check-title', 'WhatsApp Web एक्सटेंशन');
-    setText('#check-cable-a .check-sub', 'Chrome में "Translated Call bridge" एक्सटेंशन चालू है');
-    setText('#fix-cable-a', 'Chrome में chrome://extensions खोलें → Developer mode चालू करें → "Load unpacked" से extension फ़ोल्डर चुनें, फिर यह पेज रीलोड करें।');
-    setText('#check-cable-b .check-title', 'WhatsApp Web टैब');
-    setText('#check-cable-b .check-sub', 'इसी Chrome में web.whatsapp.com खुला और लॉग-इन है');
-    setText('#fix-cable-b', 'इसी Chrome विंडो में web.whatsapp.com खोलें (एक्सटेंशन लोड होने के बाद), लॉग-इन करें, फिर जाँच दोबारा चलाएँ। कॉल WhatsApp Web से ही करें।');
+    setText('#setup-intro', 'Before each call, check the Chrome extension, the WhatsApp Web tab, your microphone and the connection. Your device choices are remembered in this browser.');
+    setText('#check-cable-a .check-title', 'Chrome extension');
+    setText('#check-cable-a .check-sub', 'The "Translated Call bridge" extension is on');
+    setText('#fix-cable-a', 'Open chrome://extensions, turn on Developer mode, click "Load unpacked" and pick the extension folder. Then reload this page.');
+    setText('#check-cable-b .check-title', 'WhatsApp Web');
+    setText('#check-cable-b .check-sub', 'web.whatsapp.com is open and signed in, in this Chrome');
+    setText('#fix-cable-b', 'Open web.whatsapp.com in this Chrome window (reload it if it was already open), sign in, then run the checks again. Make the call from WhatsApp Web.');
+    setText('#silent-alarm-text', 'No sound from the call. Check that the call is running in WhatsApp Web in this Chrome.');
   }
 }
 
@@ -479,10 +508,10 @@ async function populateDevices() {
 
   const sinkPill = $('setup-sink-pill');
   if (list.setSinkIdSupported) {
-    sinkPill.textContent = 'setSinkId समर्थित';
+    sinkPill.textContent = 'Speaker selection works';
     sinkPill.className = 'pill pill-ok';
   } else {
-    sinkPill.textContent = 'डिफ़ॉल्ट आउटपुट (Chrome 110+ अनुशंसित)';
+    sinkPill.textContent = 'Default speaker only (use Chrome 110 or newer)';
     sinkPill.className = 'pill pill-warn';
   }
 
@@ -499,9 +528,9 @@ async function populateDevices() {
   const stylistOutId = pickSaved(list.outputs, saved.stylistOut);
 
   fillSelect($('dev-shopper-in'), list.inputs, shopperInId);
-  fillSelect($('dev-stylist-in'), list.inputs, stylistInId, 'अपने-आप — जो माइक लगा है, नहीं तो डिफ़ॉल्ट');
+  fillSelect($('dev-stylist-in'), list.inputs, stylistInId, 'Automatic: the mic you plug in, else the default');
   fillSelect($('dev-shopper-out'), list.outputs, shopperOutId);
-  fillSelect($('dev-stylist-out'), list.outputs, stylistOutId, 'अपने-आप — डिफ़ॉल्ट स्पीकर/हेडसेट');
+  fillSelect($('dev-stylist-out'), list.outputs, stylistOutId, 'Automatic: the default speaker or headset');
 
   persistSelectedDevices();
 }
@@ -531,7 +560,7 @@ async function runFullSelfTest() {
   const runBtn = $('btn-run-selftest');
   const overall = $('selftest-overall-pill');
   runBtn.disabled = true;
-  overall.textContent = 'जाँच चल रही है…';
+  overall.textContent = 'Checking…';
   overall.className = 'pill pill-warn';
 
   persistSelectedDevices();
@@ -553,18 +582,18 @@ async function runFullSelfTest() {
 
   if (audio.usesBridge) {
     // WhatsApp Web mode: no cables. Step 1 = extension present, step 2 = WhatsApp Web tab hooked.
-    setCheckStep('cable-a', 'running', 'एक्सटेंशन…', false);
+    setCheckStep('cable-a', 'running', 'Checking…', false);
     cableAOk = await bridge.waitForExtension(2500);
-    setCheckStep('cable-a', cableAOk ? 'pass' : 'fail', cableAOk ? 'जुड़ा है' : 'नहीं मिला', !cableAOk);
+    setCheckStep('cable-a', cableAOk ? 'pass' : 'fail', cableAOk ? 'On' : 'Not found', !cableAOk);
 
-    setCheckStep('cable-b', 'running', 'WhatsApp Web…', false);
+    setCheckStep('cable-b', 'running', 'Checking…', false);
     bridge.send({ type: 'status?' });
     await new Promise((r) => setTimeout(r, 600));
     cableBOk = bridge.status().waConnected;
-    setCheckStep('cable-b', cableBOk ? 'pass' : 'fail', cableBOk ? 'टैब खुला है' : 'टैब नहीं मिला', !cableBOk);
+    setCheckStep('cable-b', cableBOk ? 'pass' : 'fail', cableBOk ? 'Open' : 'Not found', !cableBOk);
   } else {
     // Step 1: Cable A loopback (Cable A input -> Cable A output / shopperIn)
-    setCheckStep('cable-a', 'running', 'टोन जाँच…', false);
+    setCheckStep('cable-a', 'running', 'Listening…', false);
     const shopperInId = $('dev-shopper-in').value;
     const shopperInLabel = appState.devices.inputs.find((d) => d.deviceId === shopperInId)?.label || '';
     const cableAOutCandidate = appState.devices.outputs.find((d) =>
@@ -572,7 +601,7 @@ async function runFullSelfTest() {
     );
     if (!shopperInId || !cableAOutCandidate) {
       cableAOk = false;
-      setCheckStep('cable-a', 'fail', 'Cable A जोड़ी नहीं मिली', true);
+      setCheckStep('cable-a', 'fail', 'Cable A not found', true);
     } else {
       const resA = await audio.runLoopbackTest({
         inputDeviceId: shopperInId,
@@ -584,13 +613,13 @@ async function runFullSelfTest() {
       setCheckStep(
         'cable-a',
         cableAOk ? 'pass' : 'fail',
-        cableAOk ? `${resA.riseDb ?? 0} dB` : (resA.reason === 'device_missing' ? 'डिवाइस नहीं' : 'टोन नहीं मिली'),
+        cableAOk ? `${resA.riseDb ?? 0} dB` : (resA.reason === 'device_missing' ? 'No device' : 'Tone not heard'),
         !cableAOk,
       );
     }
 
     // Step 2: Cable B loopback (Cable B input / shopperOut -> Cable B output)
-    setCheckStep('cable-b', 'running', 'टोन जाँच…', false);
+    setCheckStep('cable-b', 'running', 'Listening…', false);
     const shopperOutId = $('dev-shopper-out').value;
     const shopperOutLabel = appState.devices.outputs.find((d) => d.deviceId === shopperOutId)?.label || '';
     const cableBInCandidate = appState.devices.inputs.find((d) =>
@@ -598,7 +627,7 @@ async function runFullSelfTest() {
     );
     if (!shopperOutId || !cableBInCandidate) {
       cableBOk = false;
-      setCheckStep('cable-b', 'fail', 'Cable B जोड़ी नहीं मिली', true);
+      setCheckStep('cable-b', 'fail', 'Cable B not found', true);
     } else {
       const resB = await audio.runLoopbackTest({
         inputDeviceId: cableBInCandidate.deviceId,
@@ -610,14 +639,14 @@ async function runFullSelfTest() {
       setCheckStep(
         'cable-b',
         cableBOk ? 'pass' : 'fail',
-        cableBOk ? `${resB.riseDb ?? 0} dB` : (resB.reason === 'device_missing' ? 'डिवाइस नहीं' : 'टोन नहीं मिली'),
+        cableBOk ? `${resB.riseDb ?? 0} dB` : (resB.reason === 'device_missing' ? 'No device' : 'Tone not heard'),
         !cableBOk,
       );
     }
   }
 
   // Step 3: 2-second Headset mic level meter
-  setCheckStep('mic', 'running', '2s सुन रहे हैं…', false);
+  setCheckStep('mic', 'running', 'Listening…', false);
   const meterEl = $('setup-mic-meter');
   const resMic = await audio.runMicLevelTest({
     inputDeviceId: $('dev-stylist-in').value,
@@ -630,12 +659,12 @@ async function runFullSelfTest() {
   setCheckStep(
     'mic',
     micOk ? 'pass' : 'fail',
-    micOk ? `पीक ${Math.round(resMic.peak * 100)}%` : 'आवाज़ कम/नहीं मिली',
+    micOk ? `Peak ${Math.round(resMic.peak * 100)}%` : 'Too quiet',
     !micOk,
   );
 
   // Step 4: Gateway & Sarvam ping
-  setCheckStep('ping', 'running', 'पिंग…', false);
+  setCheckStep('ping', 'running', 'Checking…', false);
   try {
     const t0 = performance.now();
     const res = await fetch('/api/self-test/ping', {
@@ -646,9 +675,9 @@ async function runFullSelfTest() {
     const data = await res.json().catch(() => ({}));
     const rtt = Number.isFinite(data.rttMs) ? Math.round(data.rttMs) : Math.round(performance.now() - t0);
     pingOk = Boolean(res.ok && data.ok);
-    setCheckStep('ping', pingOk ? 'pass' : 'fail', pingOk ? `${rtt} ms` : (data.error || 'विफल'), !pingOk);
+    setCheckStep('ping', pingOk ? 'pass' : 'fail', pingOk ? `${rtt} ms` : (data.error || 'Failed'), !pingOk);
   } catch {
-    setCheckStep('ping', 'fail', 'ऑफ़लाइन', true);
+    setCheckStep('ping', 'fail', 'Offline', true);
   }
 
   const allPassed = cableAOk && cableBOk && micOk && pingOk;
@@ -656,11 +685,11 @@ async function runFullSelfTest() {
   $('btn-to-precall').disabled = !allPassed;
 
   if (allPassed) {
-    overall.textContent = 'सभी जाँच सफल ✓';
+    overall.textContent = 'All checks passed';
     overall.className = 'pill pill-ok';
-    showToast('ऑडियो सेटअप तैयार है');
+    showToast('Audio is ready');
   } else {
-    overall.textContent = 'कुछ जाँच विफल';
+    overall.textContent = 'Some checks failed';
     overall.className = 'pill pill-danger';
   }
   runBtn.disabled = false;
@@ -736,8 +765,8 @@ function connectWebSocket({ isPlannedReconnect = false } = {}) {
         shopperGender: appState.shopperGender,
         stylistGender: appState.stylistGender,
         pair: {
-          shopper: appState.store?.pair?.shopper?.language || 'te',
-          stylist: appState.store?.pair?.stylist?.language || 'hi',
+          shopper: appState.customerLang,
+          stylist: appState.ownerLang,
         },
         context: appState.contextTurns.slice(-3),
       };
@@ -840,7 +869,7 @@ function handleServerMessage(msg) {
         const pauseBtn = $('btn-pause');
         const pauseLabel = $('btn-pause-label');
         pauseBtn.classList.toggle('is-paused', appState.paused);
-        pauseLabel.textContent = appState.paused ? 'चालू करें' : 'रोकें';
+        pauseLabel.textContent = appState.paused ? 'Resume' : 'Pause';
       }
       if (typeof msg.greetingDone === 'boolean') {
         appState.greetingDone = msg.greetingDone;
@@ -881,13 +910,13 @@ function handleServerMessage(msg) {
     case 'transcript.partial': {
       if (msg.direction === 'shopper') {
         const heroCard = $('hero-card');
-        const heroHi = $('hero-hindi');
-        const heroTe = $('hero-telugu');
+        const heroMain = $('hero-translation');
+        const heroOriginal = $('hero-original');
         heroCard.classList.add('is-live-partial');
-        if (heroHi.classList.contains('is-empty')) {
-          heroHi.textContent = 'वो बोल रही हैं…';
+        if (heroMain.classList.contains('is-empty')) {
+          heroMain.textContent = 'Customer is speaking…';
         }
-        heroTe.textContent = msg.text || '';
+        heroOriginal.textContent = msg.text || '';
         setStateLamp('shopper_speaking');
       }
       break;
@@ -899,11 +928,8 @@ function handleServerMessage(msg) {
     }
 
     case 'tts.audio': {
-      const lang = String(msg.languageCode || '').toLowerCase();
-      // Route Telugu (or greeting) -> Cable B ("shopper"); Hindi -> Headset ("stylist")
-      const target = msg.isGreeting || lang.startsWith('te') || msg.direction === 'stylist'
-        ? 'shopper'
-        : 'stylist';
+      // The server says who should hear each line. Only lines for the customer may enter the call.
+      const target = msg.direction === 'shopper' ? 'shopper' : 'stylist';
       void audio.playTtsPcm({
         target,
         pcmBase64: msg.pcmBase64,
@@ -911,10 +937,10 @@ function handleServerMessage(msg) {
       });
 
       if (msg.isGreeting && msg.text) {
-        $('output-telugu').classList.remove('is-empty');
-        $('output-telugu').innerHTML = highlightDigitsHtml(msg.text);
-        $('output-source-hi').textContent = 'अभिवादन संदेश (गोपनीयता सूचना सहित)';
-        $('output-badges').innerHTML = '<span class="pill pill-zari">नमस्ते</span>';
+        $('output-translation').classList.remove('is-empty');
+        $('output-translation').innerHTML = highlightDigitsHtml(msg.text);
+        $('output-source').textContent = 'Greeting';
+        $('output-badges').innerHTML = '<span class="pill pill-info">Greeting</span>';
         $('output-numbers-strip').classList.add('hidden');
       }
 
@@ -928,7 +954,7 @@ function handleServerMessage(msg) {
             audio.markGreetingDone(true);
             sendWs({ type: 'call.greeting_done' });
             setStateLamp('your_turn');
-            showToast('अभिवादन पूरा — अब ग्राहक की आवाज़ खुली है');
+            showToast('Greeting finished. You can both speak now');
           }
         }, waitMs);
       }
@@ -942,7 +968,7 @@ function handleServerMessage(msg) {
     }
 
     case 'notice': {
-      const text = localizeNotice(msg);
+      const text = noticeText(msg);
       const level = msg.level === 'error' ? 'error' : msg.level === 'info' ? 'info' : 'warn';
       showStageNotice(text, level, 5500);
       if (msg.code === 'loop_dropped' || msg.code === 'say_again') {
@@ -964,37 +990,45 @@ function handleServerMessage(msg) {
   }
 }
 
-function localizeNotice(msg) {
+function noticeText(msg) {
   switch (msg.code) {
     case 'loop_dropped':
-      return 'ऑडियो लूप रोका गया (अपनी आवाज़ दोबारा नहीं भेजी गई)';
+      return 'Heard our own voice back and ignored it';
     case 'say_again':
-      return 'ग्राहक ने दोबारा सुनने को कहा — पिछला तेलुगु दोहराया गया';
+      return 'Customer asked to hear it again. Repeating the last line';
     case 'check_number':
-      return 'संख्या जाँचें — कीमत/माप की पुष्टि करें';
+      return 'Check the number. Confirm the price or size';
     case 'voice_failed':
-      return 'आवाज़ विफल — "दोबारा सुनाएँ" (F2) दबाएँ';
+      return 'Voice failed. Press Repeat last line (F2)';
     case 'greeting_tts_failed':
-      return 'अभिवादन आवाज़ विफल — कृपया "नमस्ते" दोबारा दबाएँ';
+      return 'Greeting failed. Press Greet again';
     case 'translation_failed':
-      return 'अनुवाद विफल — कृपया वाक्य दोबारा कहें';
+      return msg.direction === 'shopper'
+        ? 'Translation failed. Ask the customer to say it again'
+        : 'Translation failed. Please say it again';
     case 'greeting_gate_blocked':
-      return 'पहले "नमस्ते" पूरा होने दें — अभी ग्राहक की आवाज़ बंद है';
+      return 'The customer can be heard after the greeting finishes';
     case 'stt_reconnecting':
-      return 'आवाज़ पहचान दोबारा जुड़ रही है…';
+      return 'Reconnecting to speech recognition…';
     case 'stt_error':
-      return 'आवाज़ पहचान में त्रुटि आई — कृपया दोबारा बोलें';
+      return 'Speech recognition error. Please say it again';
     case 'nothing_to_repeat':
-      return 'दोहराने के लिए अभी कोई पिछला तेलुगु वाक्य नहीं है';
+      return 'There is no line to repeat yet';
     case 'metrics_write_failed':
-      return 'मेट्रिक्स लिखने में त्रुटि आई';
+      return 'Could not save the call stats';
     case 'call_not_active':
-      return 'अभी कोई सक्रिय कॉल नहीं है';
+      return 'No call is running';
     case 'demo_disabled':
-      return 'डेमो मोड बंद है';
+      return 'Demo mode is off';
     default:
-      return msg.message || 'सूचना';
+      return msg.message || 'Notice';
   }
+}
+
+/** What the customer's line means to the owner. A repeat request has no translation of its own. */
+function customerLineText(turn) {
+  if (turn.flags?.includes('say_again')) return 'Please say that again';
+  return turn.displayText || turn.translatedText || '';
 }
 
 function handleFinalTurn(turn) {
@@ -1008,12 +1042,9 @@ function handleFinalTurn(turn) {
   if (appState.turns.length > 20) appState.turns.length = 20;
 
   if (turn.direction === 'shopper' || turn.direction === 'stylist') {
-    const lang = turn.srcLang === 'te' || turn.srcLang === 'hi'
-      ? turn.srcLang
-      : (turn.direction === 'shopper' ? 'te' : 'hi');
     appState.contextTurns.push({
       role: turn.direction,
-      lang,
+      lang: turn.srcLang,
       text: String(turn.sourceText || '').slice(0, 1000),
     });
     if (appState.contextTurns.length > 3) {
@@ -1022,27 +1053,27 @@ function handleFinalTurn(turn) {
   }
 
   if (turn.direction === 'shopper') {
-    // Shopper spoke Telugu -> Hero displays large Hindi translation + Telugu underneath
+    // Customer spoke: large translation, their own words underneath
     const heroCard = $('hero-card');
-    const heroHi = $('hero-hindi');
-    const heroTe = $('hero-telugu');
+    const heroMain = $('hero-translation');
+    const heroOriginal = $('hero-original');
     heroCard.classList.remove('is-live-partial');
-    heroHi.classList.remove('is-empty');
-    heroHi.textContent = turn.displayText || turn.translatedText || 'कृपया दोबारा कहवाएँ';
-    heroTe.textContent = turn.sourceText || '';
+    heroMain.classList.remove('is-empty');
+    heroMain.textContent = customerLineText(turn) || 'Not understood. Ask them to say it again';
+    heroOriginal.textContent = turn.sourceText || '';
     $('hero-badges').innerHTML = renderFlagPills(flags);
   } else if (turn.direction === 'stylist') {
-    // Stylist spoke Hindi -> Output card displays Telugu with highlighted digits
+    // Owner spoke: what the customer hears, with numbers highlighted
     const outCard = $('output-card');
-    const outTe = $('output-telugu');
-    const outSrc = $('output-source-hi');
+    const outMain = $('output-translation');
+    const outSrc = $('output-source');
     const outNums = $('output-numbers-strip');
     const hasCheckNum = flags.includes('check_number');
 
     outCard.classList.toggle('has-number-warning', hasCheckNum);
-    outTe.classList.remove('is-empty');
-    outTe.innerHTML = highlightDigitsHtml(turn.displayText || turn.translatedText || '');
-    outSrc.textContent = turn.sourceText ? `आपने कहा: ${turn.sourceText}` : '';
+    outMain.classList.remove('is-empty');
+    outMain.innerHTML = highlightDigitsHtml(turn.displayText || turn.translatedText || '');
+    outSrc.textContent = turn.sourceText ? `You said: ${turn.sourceText}` : '';
     $('output-badges').innerHTML = renderFlagPills(flags);
 
     if (Array.isArray(turn.numbers) && turn.numbers.length > 0) {
@@ -1056,7 +1087,7 @@ function handleFinalTurn(turn) {
         .filter(Boolean)
         .join('');
       if (chips) {
-        outNums.innerHTML = `<span>संख्याएँ (ग्राहक ने सुना):</span> ${chips}`;
+        outNums.innerHTML = `<span>Numbers:</span> ${chips}`;
         outNums.classList.remove('hidden');
       } else {
         outNums.classList.add('hidden');
@@ -1075,7 +1106,7 @@ function renderTranscript() {
   const container = $('transcript-list');
   if (!container) return;
   if (appState.turns.length === 0) {
-    container.innerHTML = '<div class="transcript-empty">बातचीत शुरू होने पर अनुवाद की सूची यहाँ दिखेगी।</div>';
+    container.innerHTML = '<div class="transcript-empty">Translated lines will show here.</div>';
     return;
   }
 
@@ -1083,9 +1114,9 @@ function renderTranscript() {
     .map((t) => {
       const isShopper = t.direction === 'shopper';
       const dirCls = isShopper ? 'is-shopper' : 'is-stylist';
-      const dirLabel = isShopper ? 'ग्राहक' : 'स्टाइलिस्ट';
+      const dirLabel = isShopper ? 'Customer' : 'You';
       const mainText = isShopper
-        ? escapeHtml(t.displayText || t.translatedText || '')
+        ? escapeHtml(customerLineText(t))
         : highlightDigitsHtml(t.displayText || t.translatedText || '');
       const subText = escapeHtml(t.sourceText || '');
       const delayStr = typeof t.durationMs === 'number' ? `${Math.round(t.durationMs)} ms` : '—';
@@ -1095,7 +1126,7 @@ function renderTranscript() {
         <div class="turn-row">
           <div class="turn-dir ${dirCls}">${dirLabel}</div>
           <div>
-            <div class="turn-text-main ${isShopper ? '' : 'telugu'}">${mainText}</div>
+            <div class="turn-text-main">${mainText}</div>
             <div class="turn-text-sub">${subText}</div>
           </div>
           <div class="turn-meta">
@@ -1108,65 +1139,49 @@ function renderTranscript() {
     .join('');
 }
 
-/* ---------------- Product Shelf & Lower Third (§7.8) ---------------- */
+/* ---------------- Products (optional, from the store config) ---------------- */
 
 function renderProductShelf() {
-  const shelf = $('product-shelf');
-  if (!shelf) return;
-  const products = appState.store?.products || [];
-  if (products.length === 0) {
-    shelf.innerHTML = '<div class="transcript-empty">स्टोर कॉन्फ़िग में कोई साड़ी सूचीबद्ध नहीं है।</div>';
-    return;
-  }
+  const products = appState.store.products;
+  const hasProducts = products.length > 0;
+  $('shelf-panel').classList.toggle('hidden', !hasProducts);
+  $('live-main').classList.toggle('has-shelf', hasProducts);
+  if (!hasProducts) return;
 
+  const shelf = $('product-shelf');
   shelf.innerHTML = products
     .map((p) => {
       const selected = appState.selectedProductIds.has(p.id);
-      const hex = resolveSilkColor(p);
       return `
         <button type="button" class="product-item ${selected ? 'is-selected' : ''}" data-product-id="${escapeHtml(p.id)}">
-          <span class="product-swatch" style="background: linear-gradient(145deg, ${hex}, #2c1015);"></span>
-          <span class="product-info">
-            <span class="product-name-hi" style="display:block;">${escapeHtml(p.nameHi || p.nameTe)}</span>
-            <span class="product-name-te" style="display:block;">${escapeHtml(p.nameTe || '')}</span>
-            <span class="product-price-row">
-              <span class="product-price">${escapeHtml(formatINR(p.price))}</span>
-              ${selected ? '<span class="product-check">✓ जुड़ा</span>' : ''}
-            </span>
+          <span class="product-name">${escapeHtml(p.name)}</span>
+          <span class="product-price-row">
+            <span class="product-price">${escapeHtml(formatINR(p.price))}</span>
+            ${selected ? '<span class="product-check">Shown</span>' : ''}
           </span>
         </button>
       `;
     })
     .join('');
 
-  const countPill = $('selected-count-pill');
-  if (countPill) {
-    countPill.textContent = `${appState.selectedProductIds.size} दिखाई गईं`;
-  }
+  $('selected-count-pill').textContent = `${appState.selectedProductIds.size} shown`;
 
   shelf.querySelectorAll('[data-product-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.productId;
-      const product = products.find((p) => p.id === id);
-      if (!product) return;
-      if (appState.selectedProductIds.has(id)) {
-        appState.selectedProductIds.delete(id);
-      } else {
-        appState.selectedProductIds.add(id);
-        showLowerThirdPreview(product);
-      }
+      if (!appState.selectedProductIds.delete(id)) appState.selectedProductIds.add(id);
       renderProductShelf();
     });
   });
 }
 
-function showLowerThirdPreview(product) {
-  const lt = $('lower-third-preview');
-  $('lt-name').textContent = product.nameTe || product.nameHi || '';
-  $('lt-price').textContent = formatINR(product.price);
-  lt.classList.remove('hidden');
-  clearTimeout(appState.lowerThirdTimer);
-  appState.lowerThirdTimer = setTimeout(() => lt.classList.add('hidden'), 15_000);
+/* ---------------- Demo mode ---------------- */
+
+function demoLine(direction, key) {
+  const lang = direction === 'shopper' ? customerLanguage() : ownerLanguage();
+  // The greeting quotes the phrase that asks for a repeat.
+  if (key === 'sayAgain') return lang.greeting.match(/'([^']+)'/)[1];
+  return lang.demo[key];
 }
 
 /* ---------------- Call Lifecycle ---------------- */
@@ -1185,14 +1200,17 @@ async function startLiveCall() {
   appState.callActive = true;
   appState.callStartedAtMs = Date.now();
 
-  $('live-shopper-name').textContent = appState.shopperName || 'ग्राहक';
-  $('hero-hindi').textContent = 'कॉल उठते ही "नमस्ते" दबाएँ';
-  $('hero-hindi').classList.add('is-empty');
-  $('hero-telugu').textContent = '';
+  $('live-shopper-name').textContent = appState.shopperName || 'Customer';
+  $('live-pair').textContent = `${ownerLanguage().name} ↔ ${customerLanguage().name}`;
+  $('hero-label').textContent = `Customer said (${customerLanguage().name} to ${ownerLanguage().name})`;
+  $('output-label').textContent = `Customer hears (${customerLanguage().name})`;
+  $('hero-translation').textContent = 'Press Greet when the customer answers';
+  $('hero-translation').classList.add('is-empty');
+  $('hero-original').textContent = '';
   $('hero-badges').innerHTML = '';
-  $('output-telugu').textContent = 'आपकी बात का तेलुगु अनुवाद यहाँ दिखेगा…';
-  $('output-telugu').classList.add('is-empty');
-  $('output-source-hi').textContent = '';
+  $('output-translation').textContent = `Your words in ${customerLanguage().name} will show here`;
+  $('output-translation').classList.add('is-empty');
+  $('output-source').textContent = '';
   $('output-badges').innerHTML = '';
   $('output-numbers-strip').classList.add('hidden');
   $('silent-alarm-banner').classList.add('hidden');
@@ -1200,7 +1218,7 @@ async function startLiveCall() {
   $('btn-greet').classList.add('is-primary-action');
   $('btn-greet').classList.remove('is-greet-done');
   $('btn-pause').classList.remove('is-paused');
-  $('btn-pause-label').textContent = 'रोकें';
+  $('btn-pause-label').textContent = 'Pause';
   updateDelayChip(null);
   renderTranscript();
   renderProductShelf();
@@ -1222,9 +1240,9 @@ async function startLiveCall() {
     await audio.startCallAudio();
   } catch (err) {
     if (appState.mockMode) {
-      showStageNotice('ऑडियो डिवाइस नहीं मिला — डेमो सिमुलेटर स्ट्रिप से टेस्ट करें', 'info', 6000);
+      showStageNotice('No audio device found. Use the demo buttons below', 'info', 6000);
     } else {
-      showStageNotice(`ऑडियो चालू नहीं हुआ: ${err?.message || 'माइक जाँचें'}`, 'error', 7000);
+      showStageNotice(`Audio did not start: ${err?.message || 'check your microphone'}`, 'error', 7000);
     }
   }
 }
@@ -1232,18 +1250,18 @@ async function startLiveCall() {
 function sendGreet() {
   setStateLamp('greeting');
   sendWs({ type: 'call.greet', shopperName: appState.shopperName });
-  showToast('तेलुगु में अभिवादन चल रहा है…');
+  showToast(`Playing the greeting in ${customerLanguage().name}`);
 }
 
 function sendRepeat() {
   if (!sendWs({ type: 'call.repeat' })) return;
-  showToast('पिछला तेलुगु वाक्य दोबारा सुना रहे हैं');
+  showToast('Repeating the last line to the customer');
 }
 
 function sendStopVoice() {
   audio.stopAllVoice();
   sendWs({ type: 'call.stop_voice' });
-  showToast('आवाज़ रोकी गई');
+  showToast('Voice stopped');
 }
 
 function togglePause() {
@@ -1251,7 +1269,7 @@ function togglePause() {
   appState.paused = next;
   sendWs({ type: 'call.pause', paused: next });
   $('btn-pause').classList.toggle('is-paused', next);
-  $('btn-pause-label').textContent = next ? 'चालू करें' : 'रोकें';
+  $('btn-pause-label').textContent = next ? 'Resume' : 'Pause';
   setStateLamp(next ? 'paused' : 'your_turn');
 }
 
@@ -1271,7 +1289,7 @@ function toggleDuckOriginal() {
 function toggleHearWhatSheHears() {
   appState.hearWhatSheHears = !appState.hearWhatSheHears;
   audio.setHearWhatSheHears(appState.hearWhatSheHears);
-  const btn = $('btn-hear-telugu');
+  const btn = $('btn-hear-customer');
   btn.classList.toggle('is-toggled', appState.hearWhatSheHears);
   btn.setAttribute('aria-pressed', String(appState.hearWhatSheHears));
 }
@@ -1287,7 +1305,7 @@ async function endLiveCall() {
   const sent = sendWs({ type: 'call.end' });
   if (!sent) {
     handleCallSummary({
-      thankYouText: appState.store?.thankYouTemplate || DEFAULT_THANK_YOU,
+      thankYouText: fillName(customerLanguage().thankYou, appState.shopperName),
       metrics: buildFallbackMetrics(),
     });
   } else {
@@ -1295,7 +1313,7 @@ async function endLiveCall() {
     setTimeout(() => {
       if (appState.callActive) {
         handleCallSummary({
-          thankYouText: appState.store?.thankYouTemplate || DEFAULT_THANK_YOU,
+          thankYouText: fillName(customerLanguage().thankYou, appState.shopperName),
           metrics: buildFallbackMetrics(),
         });
       }
@@ -1316,10 +1334,10 @@ function buildFallbackMetrics() {
   return {
     type: 'call',
     callId: `local-${Date.now()}`,
-    storeId: appState.store?.storeId || 'padma-silks',
+    storeId: appState.store.storeId,
     startMs: appState.callStartedAtMs,
     endMs: Date.now(),
-    pair: 'te-hi',
+    pair: `${appState.customerLang}-${appState.ownerLang}`,
     turns: appState.turns.length,
     p50DelayMs: pct(50),
     p95DelayMs: pct(95),
@@ -1357,15 +1375,16 @@ async function handleCallSummary(msg) {
   $('sum-errors').textContent = `${m.failedTurns ?? 0} / ${m.loopDrops ?? 0}`;
   $('summary-call-id').textContent = m.callId || '—';
 
-  $('thankyou-text').textContent = msg.thankYouText || appState.store?.thankYouTemplate || DEFAULT_THANK_YOU;
+  $('thankyou-lang').textContent = customerLanguage().name;
+  $('thankyou-text').textContent = msg.thankYouText;
   if (msg.metricsSaved) {
-    $('metrics-status-text').textContent = 'गुमनाम कॉल मेट्रिक्स कॉल समाप्त होते ही सहेजे जा चुके हैं।';
+    $('metrics-status-text').textContent = `Call stats saved. ${METRICS_NOTE}`;
     $('btn-save-metrics').disabled = true;
-    $('btn-save-metrics').textContent = 'सहेजा गया ✓';
+    $('btn-save-metrics').textContent = 'Saved';
   } else {
-    $('metrics-status-text').textContent = 'मेट्रिक्स केवल गुमनाम समय और फ़्लैग संख्या (call id, p50/p95, flags) सहेजते हैं।';
+    $('metrics-status-text').textContent = METRICS_NOTE;
     $('btn-save-metrics').disabled = false;
-    $('btn-save-metrics').textContent = 'मेट्रिक्स सहेजें';
+    $('btn-save-metrics').textContent = 'Save call stats';
   }
 
   appState.showAllCards = appState.selectedProductIds.size === 0;
@@ -1375,27 +1394,27 @@ async function handleCallSummary(msg) {
 
 async function renderAfterCallCards() {
   const grid = $('cards-grid');
-  const allProducts = appState.store?.products || [];
+  const allProducts = appState.store.products;
+  $('cards-section').classList.toggle('hidden', allProducts.length === 0);
+  if (allProducts.length === 0) return;
   const chosen = appState.showAllCards
     ? allProducts
     : allProducts.filter((p) => appState.selectedProductIds.has(p.id));
 
   $('shown-cards-count').textContent = String(chosen.length);
-  $('btn-toggle-all-cards').textContent = appState.showAllCards ? 'केवल दिखाई गई साड़ियाँ' : 'सभी साड़ियाँ दिखाएँ';
+  $('btn-toggle-all-cards').textContent = appState.showAllCards ? 'Only products I showed' : 'Show all products';
   grid.innerHTML = '';
 
   if (chosen.length === 0) {
-    grid.innerHTML = '<div class="card" style="padding:20px; grid-column:1/-1;">कोई साड़ी चुनी नहीं गई थी। "सभी साड़ियाँ दिखाएँ" पर क्लिक करें।</div>';
+    grid.innerHTML = '<div class="card" style="padding:20px; grid-column:1/-1;">No products were shown on this call.</div>';
     return;
   }
-
-  const storeName = appState.store?.name || 'Padma Silks';
 
   for (const product of chosen) {
     const box = document.createElement('div');
     box.className = 'png-card-box';
 
-    const canvas = await renderProductCardCanvas(product, storeName);
+    const canvas = await renderProductCardCanvas(product);
     box.appendChild(canvas);
 
     const actions = document.createElement('div');
@@ -1404,23 +1423,23 @@ async function renderAfterCallCards() {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-secondary btn-sm';
-    copyBtn.textContent = 'इमेज कॉपी करें';
+    copyBtn.textContent = 'Copy image';
     copyBtn.addEventListener('click', async () => {
       try {
-        const blob = await renderProductCardBlob(product, storeName);
+        const blob = await renderProductCardBlob(product);
         await copyCardImageToClipboard(blob);
-        showToast(`${product.nameHi || product.nameTe} का कार्ड कॉपी हो गया — WhatsApp में पेस्ट करें`);
+        showToast('Card copied. Paste it in the chat');
       } catch {
-        showToast('क्लिपबोर्ड इमेज समर्थित नहीं है — डाउनलोड PNG का उपयोग करें', 3200);
+        showToast('This browser cannot copy images. Download it instead', 3200);
       }
     });
 
     const dlBtn = document.createElement('button');
     dlBtn.type = 'button';
     dlBtn.className = 'btn-primary btn-sm';
-    dlBtn.textContent = 'डाउनलोड PNG';
+    dlBtn.textContent = 'Download';
     dlBtn.addEventListener('click', async () => {
-      const blob = await renderProductCardBlob(product, storeName);
+      const blob = await renderProductCardBlob(product);
       downloadCardBlob(blob, product);
     });
 
@@ -1462,16 +1481,16 @@ async function saveMetricsNow() {
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) {
-      btn.textContent = 'सहेजा गया ✓';
-      $('metrics-status-text').textContent = 'गुमनाम कॉल मेट्रिक्स सफलतापूर्वक सहेजे गए।';
-      showToast('मेट्रिक्स सहेजे गए');
+      btn.textContent = 'Saved';
+      $('metrics-status-text').textContent = `Call stats saved. ${METRICS_NOTE}`;
+      showToast('Call stats saved');
     } else {
       btn.disabled = false;
-      showToast('मेट्रिक्स सहेजने में त्रुटि आई');
+      showToast('Could not save the call stats');
     }
   } catch {
     btn.disabled = false;
-    showToast('गेटवे से संपर्क नहीं हो सका');
+    showToast('Could not reach the server');
   }
 }
 
@@ -1505,9 +1524,9 @@ function bindEvents() {
     try {
       await audio.ensureMicPermission();
       await populateDevices();
-      showToast('माइक अनुमति मिल गई');
+      showToast('Microphone allowed');
     } catch {
-      showToast('ब्राउज़र ने माइक अनुमति रोक दी है');
+      showToast('The browser blocked the microphone');
     }
   });
   $('btn-refresh-devices').addEventListener('click', populateDevices);
@@ -1520,6 +1539,8 @@ function bindEvents() {
 
   // Before call screen
   $('btn-back-setup').addEventListener('click', () => showScreen('screen-setup'));
+  $('owner-lang').addEventListener('change', handleLanguageChange);
+  $('customer-lang').addEventListener('change', handleLanguageChange);
   $('shopper-name').addEventListener('input', updateGreetingPreview);
   $('precall-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1531,18 +1552,18 @@ function bindEvents() {
   $('btn-repeat').addEventListener('click', sendRepeat);
   $('btn-stop-voice').addEventListener('click', sendStopVoice);
   $('btn-pause').addEventListener('click', togglePause);
-  $('btn-hear-telugu').addEventListener('click', toggleHearWhatSheHears);
+  $('btn-hear-customer').addEventListener('click', toggleHearWhatSheHears);
   $('btn-duck-original').addEventListener('click', toggleDuckOriginal);
   $('btn-end-call').addEventListener('click', () => void endLiveCall());
   $('btn-dismiss-alarm').addEventListener('click', () => $('silent-alarm-banner').classList.add('hidden'));
 
   // Demo simulator strip (only active in mockMode)
-  document.querySelectorAll('[data-demo-text]').forEach((btn) => {
+  document.querySelectorAll('[data-demo-line]').forEach((btn) => {
     btn.addEventListener('click', () => {
       sendWs({
         type: 'demo.inject',
         direction: btn.dataset.demoDir,
-        text: btn.dataset.demoText,
+        text: demoLine(btn.dataset.demoDir, btn.dataset.demoLine),
         final: true,
       });
     });
@@ -1571,9 +1592,9 @@ function bindEvents() {
     const text = $('thankyou-text').textContent || '';
     try {
       await navigator.clipboard.writeText(text);
-      showToast('धन्यवाद संदेश कॉपी हो गया');
+      showToast('Message copied');
     } catch {
-      showToast('कॉपी नहीं हो सका — कृपया टेक्स्ट चुनकर कॉपी करें');
+      showToast('Could not copy. Select the text and copy it');
     }
   });
   $('btn-toggle-all-cards').addEventListener('click', () => {

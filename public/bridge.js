@@ -1,7 +1,7 @@
 /*
  * Link to the "Translated Call bridge" Chrome extension (extension/ folder).
  * With it, the call runs in WhatsApp Web in Chrome and no virtual audio cables are needed:
- *   - Telugu voice + chime go into WhatsApp's microphone (the extension swaps it),
+ *   - translated voice + chime go into WhatsApp's microphone (the extension swaps it),
  *   - the shopper's voice comes back from the call as 16 kHz PCM16.
  * Messages travel page <-> extension via window.postMessage on this page's own origin.
  */
@@ -115,7 +115,7 @@ export class WhatsAppBridge {
     window.postMessage({ ...msg, __tc: 'to-ext' }, window.location.origin);
   }
 
-  playTelugu(pcmBase64, sampleRate) {
+  playToCustomer(pcmBase64, sampleRate) {
     this.send({ type: 'tts', pcmBase64, sampleRate });
   }
 

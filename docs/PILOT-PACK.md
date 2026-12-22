@@ -1,5 +1,7 @@
 # Pilot Pack — Week 0 Wiring & Week 4 Store Operations
 
+> **Update, Dec 22 2026:** the languages in this document are out of date. The owner now speaks English or Telugu, the customer speaks one of nine languages (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Odia), and the page is in plain English with no branding. See the README. The audio setup, timing and privacy sections still apply.
+
 Companion operational pack for `docs/SPEC.md` v1.2 (sections 6, 7.1, 8, 9.3, 11, 13, 14, 15, 16, 17, 19, 20).
 
 Contents:

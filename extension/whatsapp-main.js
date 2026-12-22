@@ -1,6 +1,6 @@
 // Runs in WhatsApp Web's own page context (MAIN world) before WhatsApp's scripts.
 // 1. Microphone swap: any getUserMedia() call that asks for audio gets a track that carries
-//    ONLY the interpreter's Telugu voice and chime, never the real microphone. Video is untouched.
+//    ONLY the interpreter's translated voice and chime, never the real microphone. Video is untouched.
 // 2. Shopper tap: audio tracks received from the call's RTCPeerConnection are resampled to
 //    16 kHz mono PCM16 and sent to the interpreter console.
 // 3. Ducking: the console can lower the volume of WhatsApp's own playback of the shopper.
@@ -14,7 +14,7 @@
   const TARGET_RATE = 16000;
 
   let ctx = null;
-  let dest = null; // carries the Telugu voice into WhatsApp's "mic"
+  let dest = null; // carries the translated voice into WhatsApp's "mic"
   let voiceGain = null;
   let captureBus = null; // mixes all remote audio tracks
   let captureNode = null;
@@ -168,7 +168,7 @@
     });
   }
 
-  // ---------- Telugu voice playback into the swapped mic ----------
+  // ---------- translated voice playback into the swapped mic ----------
   function playPcm(pcmBase64, sampleRate) {
     ensureCtx();
     const bin = atob(pcmBase64);

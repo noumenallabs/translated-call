@@ -1,6 +1,7 @@
-// Number lock (SPEC 7.4): find numbers in a Telugu, Hindi or code-mixed English line,
+// Number lock (SPEC 7.4): find numbers in a line (digits in any script, plus Telugu, Hindi and English words),
 // replace each with a placeholder like ⟦N1⟧ before translation, check the translator kept
 // every placeholder exactly once, and put the numbers back as digits.
+import type { Lang } from "./languages.ts";
 
 export type LockedNumber = {
   id: string; // "N1"
@@ -201,17 +202,21 @@ function lexPartsWithMeta(text: string): LexMatch[] | null {
 
 type Token = { start: number; end: number; text: string; digit: boolean };
 
-const DIGIT_MAP: Record<string, string> = {};
-"०१२३४५६७८९".split("").forEach((c, i) => (DIGIT_MAP[c] = String(i)));
-"౦౧౨౩౪౫౬౭౮౯".split("").forEach((c, i) => (DIGIT_MAP[c] = String(i)));
-const toAsciiDigits = (s: string) => s.replace(/[०-९౦-౯]/g, (c) => DIGIT_MAP[c] ?? c);
+// First digit of each supported script: Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam.
+const SCRIPT_ZEROS = [0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66];
+const toAsciiDigits = (s: string) =>
+  s.replace(/\p{Nd}/gu, (c) => {
+    const code = c.codePointAt(0)!;
+    const zero = SCRIPT_ZEROS.find((z) => code >= z && code <= z + 9);
+    return zero === undefined ? c : String(code - zero);
+  });
 
 function tokenize(text: string): Token[] {
-  const re = /(?:₹\s?|\bRs\.?\s?)?[0-9०-९౦-౯][0-9०-९౦-౯,]*(?:\.[0-9०-९౦-౯]+)?|[\p{L}\p{M}\u200C\u200D]+(?:-[\p{L}\p{M}\u200C\u200D]+)*|-/gu;
+  const re = /(?:₹\s?|\bRs\.?\s?)?\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?|[\p{L}\p{M}\u200C\u200D]+(?:-[\p{L}\p{M}\u200C\u200D]+)*|-/gu;
   const out: Token[] = [];
   for (const m of text.matchAll(re)) {
     const t = m[0];
-    out.push({ start: m.index!, end: m.index! + t.length, text: t, digit: /[0-9०-९౦-౯]/.test(t) });
+    out.push({ start: m.index!, end: m.index! + t.length, text: t, digit: /\p{Nd}/u.test(t) });
   }
   return out;
 }
@@ -235,29 +240,56 @@ type Group = {
   ordinal?: boolean;
 };
 
-function readGroups(text: string, toks: Token[]): Group[] {
+/**
+ * Whether a number can follow the one before it in the same amount: "twenty five" can,
+ * "eighteen five hundred" or "2 3" can't and must not be added together.
+ */
+function canJoin(prev: number | null, next: number): boolean {
+  return prev === null || (prev >= 20 && prev <= 90 && prev % 10 === 0 && next >= 1 && next <= 9);
+}
+
+function readGroups(text: string, toks: Token[], words: boolean): Group[] {
   const groups: Group[] = [];
   let i = 0;
   while (i < toks.length) {
     const first = toks[i];
-    if (!first.digit && !lexPartsWithMeta(first.text)) { i++; continue; }
+    if (!first.digit && !(words && lexPartsWithMeta(first.text))) { i++; continue; }
     let total = 0, current = 0, frac = 0, decimals: number[] | null = null;
     let strong = false, ambiguous = false, currency = false, units = 0, j = i;
     let lastSuffix: string | undefined;
     let lastOrdinal = false;
+    let prevUnit: number | null = null; // the bare number just read, until a scale word closes it
     for (; j < toks.length; j++) {
       const t = toks[j];
       if (j > i && !/^\s*$/.test(text.slice(toks[j - 1].end, t.start))) break;
       if (t.digit) {
         const d = digitValue(t.text);
+        if (decimals) { decimals.push(d.value); continue; } // "5 point 5"
+        if (prevUnit !== null) break;
+        prevUnit = Infinity;
         current += d.value; currency ||= d.currency; strong = true; units++;
         lastSuffix = undefined; lastOrdinal = false;
         continue;
       }
       // English "and" inside a number: "two thousand and five"
       if (normKey(t.text) === "and" && j + 1 < toks.length && lexPartsWithMeta(toks[j + 1].text) && units > 0) continue;
-      const matches = lexPartsWithMeta(t.text);
+      const matches = words ? lexPartsWithMeta(t.text) : null;
       if (!matches) break;
+      const lead = matches[0].lex;
+      if (lead.kind === "unit" && !decimals) {
+        if (!canJoin(prevUnit, lead.value)) {
+          // English prices are often said in pairs: "twelve fifty" is 1,250, "one fifty" is 150.
+          const pair = matches.length === 1 && prevUnit !== null && total === 0 && current === prevUnit &&
+            prevUnit >= 1 && prevUnit < 100 && lead.value >= 10 && lead.value < 100 && /^[a-z]+$/i.test(t.text);
+          if (!pair) break;
+          current = current * 100 + lead.value;
+          prevUnit = lead.value;
+          strong = true;
+          units++;
+          lastSuffix = undefined; lastOrdinal = false;
+          continue;
+        }
+      }
       for (const match of matches) {
         const { lex } = match;
         lastSuffix = match.suffix;
@@ -267,9 +299,11 @@ function readGroups(text: string, toks: Token[]): Group[] {
         else if (lex.kind === "unit") {
           if (decimals) { decimals.push(lex.value); continue; }
           current += lex.value + frac; frac = 0; units++;
+          prevUnit = lex.value;
           if (lex.ambiguous) ambiguous = true;
         } else {
           strong = true;
+          prevUnit = null;
           if (lex.multiplyCurrent) current = (current || 1) * lex.value;
           else { total += (current || 1) * lex.value; current = 0; }
         }
@@ -318,9 +352,15 @@ function shouldLock(g: Group, toks: Token[], locked: Set<Group>, all: Group[]): 
   return !g.ambiguous && g.value >= 2 ? true : false;
 }
 
-export function lockNumbers(text: string): LockResult {
+// Languages whose number words LEX knows. Reading another language with it would lock half a price:
+// Marathi "पंधरा हजार" (15,000) would become "पंधरा" + 1,000.
+const WORD_LANGS = new Set<Lang>(["en", "te", "hi"]);
+
+/** Lock numbers in a line. For languages without number words here, only digits are locked. */
+export function lockNumbers(text: string, lang?: Lang): LockResult {
+  const words = lang === undefined || WORD_LANGS.has(lang);
   const toks = tokenize(text);
-  const groups = readGroups(text, toks);
+  const groups = readGroups(text, toks, words);
   const locked = new Set<Group>();
   // Right to left so a range's second half is decided before its first.
   for (let k = groups.length - 1; k >= 0; k--) if (shouldLock(groups[k], toks, locked, groups)) locked.add(groups[k]);
@@ -343,6 +383,31 @@ export function lockNumbers(text: string): LockResult {
   }
   masked += text.slice(cursor);
   return { masked, numbers };
+}
+
+// "Hundred", "thousand" and "lakh" (including joined forms) in languages where words are not locked.
+// Tamil and Malayalam "was/will be" (ஆயிருந்த, ആയിരുന്നു, ആയിരിക്കും) look like "thousand" and are excluded.
+const SCALE_WORDS: Partial<Record<Lang, string>> = {
+  ta: "[ஆா]யிர(?![ுி])|நூறு|நூற்|லட்ச",
+  kn: "ಸಾವಿರ|ನೂರ|ಲಕ್ಷ",
+  ml: "[ആാ]യിര(?![ുി])|നൂറ|ലക്ഷ",
+  mr: "हजार|शंभर|लाख",
+  bn: "হাজার|একশ|লাখ|লক্ষ",
+  gu: "હજાર|લાખ|(?<![\\p{L}\\p{M}])સો(?![\\p{L}\\p{M}])",
+  pa: "ਹਜ਼ਾਰ|ਲੱਖ|(?<![\\p{L}\\p{M}])ਸੌ(?![\\p{L}\\p{M}])",
+  od: "ହଜାର|ଶହ|ଲକ୍ଷ",
+};
+const SCALE_PATTERNS = new Map(
+  Object.entries(SCALE_WORDS).map(([lang, alt]) => [
+    lang as Lang,
+    // "⟦N1⟧ ஆயிரம்" is fine: the digits are locked and only the scale word is translated.
+    new RegExp(`(?<!⟧\\s*)(?:${alt.normalize("NFC")}|\\b(?:hundred|thousand|lakh)s?\\b)`, "iu"),
+  ]),
+);
+
+/** True when a masked line still has an amount in words that the number lock could not protect. */
+export function hasUnlockedNumberWord(masked: string, lang: Lang): boolean {
+  return SCALE_PATTERNS.get(lang)?.test(masked.normalize("NFC")) ?? false;
 }
 
 /** Values of the numbers a line contains (used to check translations made without placeholders). */

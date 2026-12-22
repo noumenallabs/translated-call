@@ -32,7 +32,7 @@ No Vercel and no Supabase are used in v1.
 3. **External privacy gates completed BEFORE any real shopper call** (SPEC section 11):
    - Sarvam organisation owner has set **data retention to "No retention (0 days)"** for Model APIs (default keeps workspace data indefinitely).
    - Written **Zero Data Retention (ZDR)** confirmation for the chosen translator LLM.
-   - Native speaker review of the Telugu greeting (`config/store.example.json` / store config).
+   - Native speaker review of the greeting in each customer language you will use (`src/languages.ts`).
 
 ---
 
