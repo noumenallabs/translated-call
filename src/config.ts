@@ -1,32 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
-import {
-  CUSTOMER_LANGS,
-  CUSTOMER_LINES,
-  DEFAULT_VOICES,
-  DEMO_LINES,
-  LANGS,
-  LANG_NAME,
-  NATIVE_NAME,
-  OWNER_LANGS,
-  type CustomerLang,
-  type CustomerLines,
-  type Lang,
-  type OwnerLang,
-} from "./languages.ts";
+import { CUSTOMER_LANGS, DEFAULT_VOICES, LANGS, OWNER_LANGS, type Lang } from "./languages.ts";
 import type { Gender, Role } from "./prompt.ts";
 
 const GenderSchema = z.enum(["female", "male"]);
-
-export const ProductSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  price: z.number().nonnegative(),
-  color: z.string().min(1).optional(),
-  length: z.string().min(1).optional(),
-  photoUrl: z.string().url().optional(),
-});
 
 const VoicePairSchema = z.object({
   female: z.string().min(1),
@@ -37,7 +15,7 @@ const PaceSchema = z.number().positive().max(2.0);
 
 export const StoreConfigSchema = z.object({
   storeId: z.string().min(1),
-  /** Starting choices on the call screen. "stylist" is the owner, "shopper" is the customer. */
+  /** Languages and voices when the call doesn't say otherwise. "stylist" is the owner, "shopper" is the customer. */
   pair: z.object({
     shopper: z.object({
       language: z.enum(CUSTOMER_LANGS),
@@ -58,21 +36,16 @@ export const StoreConfigSchema = z.object({
     })
     .default({ shopper: 0.9, stylist: 1.0, greeting: 0.85 }),
   storeWords: z.array(z.string().min(1)).default([]),
-  products: z.array(ProductSchema).default([]),
 });
 
-export type Product = z.infer<typeof ProductSchema>;
 export type StoreConfig = z.infer<typeof StoreConfigSchema>;
 
 export const EnvSchema = z.object({
   PORT: z.coerce.number().int().min(0).max(65535).default(8080),
   STORE_CONFIG: z.string().min(1).default("config/store.example.json"),
-  STORE_LINK_TOKEN: z.string().optional(),
-  STORE_PIN: z.string().optional(),
   MOCK_MODE: z.string().optional(),
   ALLOW_MOCK_FALLBACK: z.string().optional(),
   METRICS_DIR: z.string().default("./metrics"),
-  GCS_BUCKET: z.string().optional(),
   SARVAM_API_KEY: z.string().optional(),
   SARVAM_CHAT_MODEL: z.string().optional(),
   TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(2000),
@@ -82,32 +55,13 @@ export type AppConfig = {
   port: number;
   storeConfigPath: string;
   store: StoreConfig;
-  storeLinkToken: string;
-  storePin: string;
   mockMode: boolean;
   allowMockFallback: boolean;
   metricsDir: string;
-  gcsBucket?: string;
   sarvamApiKey?: string;
   translatorTimeoutMs: number;
   version: string;
 };
-
-type DemoLines = (typeof DEMO_LINES)[Lang];
-
-export type PublicStoreInfo = {
-  storeId: string;
-  pair: StoreConfig["pair"];
-  languages: {
-    owner: Array<{ code: OwnerLang; name: string; nativeName: string; demo?: DemoLines }>;
-    customer: Array<{ code: CustomerLang; name: string; nativeName: string; demo?: DemoLines } & CustomerLines>;
-  };
-  products: Product[];
-  mockMode: boolean;
-};
-
-const DEV_MOCK_TOKEN = "demo";
-const DEV_MOCK_PIN = "123456";
 
 function parseBoolEnv(value: string | undefined): boolean {
   if (!value) return false;
@@ -139,83 +93,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const sarvamApiKey = parsedEnv.SARVAM_API_KEY?.trim() || undefined;
   const mockMode = explicitMock || (!sarvamApiKey && allowMockFallback);
 
-  const rawToken = parsedEnv.STORE_LINK_TOKEN?.trim() || undefined;
-  const rawPin = parsedEnv.STORE_PIN?.trim() || undefined;
-
-  let storeLinkToken = rawToken;
-  let storePin = rawPin;
-
-  if (!storeLinkToken) {
-    if (mockMode) {
-      storeLinkToken = DEV_MOCK_TOKEN;
-    } else {
-      throw new Error(
-        "STORE_LINK_TOKEN is required when MOCK_MODE is not enabled (set MOCK_MODE=1 for local offline dev).",
-      );
-    }
-  } else if (!mockMode && storeLinkToken.length < 32) {
-    throw new Error(
-      "STORE_LINK_TOKEN must be at least 32 characters when MOCK_MODE is not enabled.",
-    );
-  }
-
-  if (!storePin) {
-    if (mockMode) {
-      storePin = DEV_MOCK_PIN;
-    } else {
-      throw new Error(
-        "STORE_PIN (6 digits) is required when MOCK_MODE is not enabled (set MOCK_MODE=1 for local offline dev).",
-      );
-    }
-  }
-
-  if (!/^\d{6}$/.test(storePin)) {
-    throw new Error("STORE_PIN must be exactly 6 digits.");
-  }
-
   const storeConfigPath = resolve(parsedEnv.STORE_CONFIG);
   const store = loadStoreConfig(storeConfigPath);
   const metricsDir = parsedEnv.METRICS_DIR.trim();
-  const gcsBucket = parsedEnv.GCS_BUCKET?.trim() || undefined;
 
   return {
     port: parsedEnv.PORT,
     storeConfigPath,
     store,
-    storeLinkToken,
-    storePin,
     mockMode,
     allowMockFallback,
     metricsDir,
-    gcsBucket,
     sarvamApiKey,
     translatorTimeoutMs: parsedEnv.TRANSLATOR_TIMEOUT_MS,
     version: readPackageVersion(),
-  };
-}
-
-/** Return ONLY non-secret store fields safe to expose to the call page. */
-export function toPublicStoreInfo(config: AppConfig): PublicStoreInfo {
-  const { store, mockMode } = config;
-  const demo = (lang: Lang) => (mockMode ? { demo: DEMO_LINES[lang] } : {});
-  return {
-    storeId: store.storeId,
-    pair: {
-      shopper: { ...store.pair.shopper },
-      stylist: { ...store.pair.stylist },
-    },
-    languages: {
-      owner: OWNER_LANGS.map((code) => ({ code, name: LANG_NAME[code], nativeName: NATIVE_NAME[code], ...demo(code) })),
-      customer: CUSTOMER_LANGS.map((code) => ({
-        code,
-        name: LANG_NAME[code],
-        nativeName: NATIVE_NAME[code],
-        ...CUSTOMER_LINES[code],
-        ...demo(code),
-      })),
-    },
-    products: store.products.map((p) => ({ ...p })),
-    mockMode,
   };
 }
 

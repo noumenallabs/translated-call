@@ -172,7 +172,6 @@ export type SessionOptions = {
   translator: TranslatorService;
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
-  onMetricsSaved?: (callId: string) => void;
   /** Max wait (ms) for playback to the customer while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
   turnTakingCapMs?: number;
   /** Optional clock override for deterministic unit tests. */
@@ -197,7 +196,6 @@ export class CallSession {
   private readonly translator: TranslatorService;
   private readonly emit: (event: ServerEvent) => void;
   private readonly metricsDir?: string;
-  private readonly onMetricsSaved?: (callId: string) => void;
   private readonly turnTakingCapMs: number;
   private readonly now: () => number;
   private readonly loopGuard = createLoopGuard();
@@ -264,7 +262,6 @@ export class CallSession {
     this.translator = opts.translator;
     this.emit = opts.emit;
     this.metricsDir = opts.metricsDir;
-    this.onMetricsSaved = opts.onMetricsSaved;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
     this.now = opts.now ?? (() => Date.now());
 
@@ -624,7 +621,6 @@ export class CallSession {
         appendMetricsJsonl(this.metricsDir, tm);
       }
       this.metricsPersistedForCall = true;
-      this.onMetricsSaved?.(metrics.callId);
       return true;
     } catch {
       return false;
@@ -1241,7 +1237,7 @@ export class CallSession {
 
     const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
     const pace = getPaceForListener(this.store, "shopper");
-    await this.synthesizeAndEmit({
+    const ok = await this.synthesizeAndEmit({
       turnId,
       direction: "shopper",
       lang: this.shopperLang,
@@ -1255,6 +1251,16 @@ export class CallSession {
 
     if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
       return;
+    }
+
+    if (!ok) {
+      this.emit({
+        type: "notice",
+        level: "error",
+        code: "voice_failed",
+        message: "Voice failed. Repeat to retry.",
+        direction: "shopper",
+      });
     }
 
     if (!this.paused) {
