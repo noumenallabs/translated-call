@@ -67,6 +67,7 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     ...(o.storeWords?.length ? [`Keep these shop words as they are: ${o.storeWords.join(", ")}.`] : []),
     "Keep every number and price exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
+    "Words such as \"Sorry, I didn't catch that\" or \"Can you say that again?\" are the speaker's own: translate them too.",
     "If there is nothing to translate, stay silent.",
     `Never speak any language but ${LANG_NAME[o.target]}.`,
   ].join(" ");
