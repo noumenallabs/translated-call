@@ -6,6 +6,8 @@ const BYTES_PER_MS = 32;
 /** Loudness (RMS) under which nothing counts as speech, and how far above the room's noise it must be. */
 const MIN_SPEECH_RMS = 250;
 const OVER_NOISE = 3;
+/** Lower once speaking, so that hiss doesn't chop a sentence into words. */
+const STILL_OVER_NOISE = 1.6;
 const MAX_NOISE_RMS = 2000;
 /** Speech needed before an utterance starts, so that a click doesn't make one. */
 const ONSET_MS = 90;
@@ -18,7 +20,7 @@ const MAX_MS = 12_000;
 /** Audio waiting to be taken. Beyond this the oldest utterance not yet begun is given up. */
 const MAX_WAITING_MS = 60_000;
 
-export type Utterance = { chunks: Buffer[]; ended: boolean };
+export type Utterance = { chunks: Buffer[]; ended: boolean; retried?: boolean };
 
 function rms(pcm: Buffer): number {
   let sum = 0;
@@ -53,7 +55,7 @@ export function createUtteranceQueue(onReady: () => void) {
     // Follows the quietest recent sound: down at once, up slowly.
     noise = Math.min(level, noise * (1 + ms / 4000), MAX_NOISE_RMS);
     noise = Math.max(noise, 1);
-    const speech = level > Math.max(MIN_SPEECH_RMS, noise * OVER_NOISE);
+    const speech = level > Math.max(MIN_SPEECH_RMS, noise * (current ? STILL_OVER_NOISE : OVER_NOISE));
     if (!current) {
       preRoll.push(pcm);
       preRollMs += ms;
@@ -92,6 +94,8 @@ export function createUtteranceQueue(onReady: () => void) {
     /** The oldest utterance, which may still be growing. */
     first: (): Utterance | undefined => waiting[0],
     shift: (): void => void waiting.shift(),
+    /** Puts a finished utterance back at the front. */
+    unshift: (u: Utterance): void => void waiting.unshift(u),
     clear(): void {
       if (idle) clearTimeout(idle);
       idle = null;

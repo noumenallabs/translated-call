@@ -11,7 +11,7 @@
 import WebSocket from "ws";
 import { LANG_NAME, RESPECT_FORMS, type Lang } from "../languages.ts";
 import type { Gender, Role } from "../prompt.ts";
-import { createUtteranceQueue } from "./utterances.ts";
+import { createUtteranceQueue, type Utterance } from "./utterances.ts";
 
 export const GEMINI_LIVE_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -91,9 +91,9 @@ function setupFor(model: string, o: LiveOpenOptions): object {
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICES[o.speakerGender] } } },
     },
     systemInstruction: { parts: [{ text: interpreterInstruction(o) }] },
-    // We say where each utterance begins and ends (see utterances.ts). The speaker carrying on must
-    // not cut off the translation of what they just said.
-    realtimeInputConfig: { automaticActivityDetection: { disabled: true }, activityHandling: "NO_INTERRUPTION" },
+    // We say where each utterance begins and ends (see utterances.ts), and begin the next one only
+    // when the whole answer has arrived, so the interruption that causes cuts nothing off.
+    realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
     // Without it an audio session ends after about a quarter of an hour.
     contextWindowCompression: { slidingWindow: {} },
     ...transcripts,
@@ -162,6 +162,14 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       let answerMs = 0;
       let answerStartedAt = 0;
       let answerTimer: NodeJS.Timeout | null = null;
+      /** The utterance being answered, kept in case the answer has to be asked for again. */
+      let asked: Utterance | null = null;
+      /** We went on before the last turn's turnComplete, which is still to come. */
+      let stale = false;
+      /** The answer is a marker such as "<no speech detected>": nobody gets it. */
+      let junk = false;
+      /** Voice that arrived before any of its words, which might turn out to be a marker's. */
+      let unread: Array<{ pcm16: Buffer; sampleRate: number }> = [];
       let gapTimer: NodeJS.Timeout | null = null;
       let setupTimer: NodeJS.Timeout | null = null;
 
@@ -197,6 +205,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         answering = false;
         answerMs = 0;
         answerStartedAt = 0;
+        junk = false;
+        unread = [];
       }
 
       /** Starts, or moves, the deadline after which the model is no longer waited for. */
@@ -207,8 +217,32 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         answerTimer.unref?.();
       }
 
-      /** The model listens again. */
+      function play(pcm16: Buffer, sampleRate: number): void {
+        onEvent({ type: "audio", pcm16, sampleRate, sourceText, translatedText });
+      }
+
+      function playUnread(): void {
+        for (const { pcm16, sampleRate } of unread.splice(0)) play(pcm16, sampleRate);
+      }
+
+      /** Drop the answer, and ask once more in case it stood for real speech. */
+      function reject(): void {
+        junk = true;
+        unread = [];
+        sourceText = "";
+        translatedText = "";
+        if (gapTimer) clearTimeout(gapTimer);
+        gapTimer = null;
+        if (asked && !asked.retried) {
+          asked.retried = true;
+          utterances!.unshift(asked);
+        }
+        asked = null;
+      }
+
+      /** The model can be given the next utterance. */
       function answered(): void {
+        playUnread();
         stopWaiting();
         // The line is over; the answer to the next utterance must not join it.
         endTurn();
@@ -224,6 +258,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (!next.ended) return;
         ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
         utterances!.shift();
+        asked = next;
         sentChunks = 0;
         answering = true;
         awaitAnswer();
@@ -268,6 +303,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         // An utterance cut off by this is sent again from its start to the next connection.
         stopWaiting();
         sentChunks = 0;
+        stale = false;
         if (!expected && !translated && (!wasReady || Date.now() - readyAt < DIED_YOUNG_MS)) {
           failedConnects += 1;
           if (failedConnects >= MAX_FAILED_CONNECTS) fail("Gemini Live could not connect.");
@@ -335,6 +371,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
         const content = msg.serverContent;
         if (!content) return;
+        // The marker, and whatever comes with it, up to the end of its turn.
+        if (junk) {
+          if (content.turnComplete) answered();
+          return;
+        }
         if (content.inputTranscription?.text) {
           if (complete) {
             nextSource += content.inputTranscription.text;
@@ -346,6 +387,12 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
         if (content.outputTranscription?.text) {
           translatedText += content.outputTranscription.text;
+          if (utterances && translatedText.trimStart().startsWith("<")) {
+            reject();
+            if (content.turnComplete) answered();
+            return;
+          }
+          playUnread();
           extendTurn();
         }
         for (const part of content.modelTurn?.parts ?? []) {
@@ -365,15 +412,30 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             answerMs += (pcm16.length / 2 / rate) * 1000;
             awaitAnswer();
           }
-          onEvent({ type: "audio", pcm16, sampleRate: rate, sourceText, translatedText });
+          if (utterances && !translatedText) unread.push({ pcm16, sampleRate: rate });
+          else play(pcm16, rate);
         }
         if (content.generationComplete && (sourceText || translatedText)) {
+          playUnread();
           complete = true;
           extendTurn();
+          // Don't wait for turnComplete, which waits out the playing time. Allow for late words.
+          if (answering) {
+            if (answerTimer) clearTimeout(answerTimer);
+            answerTimer = setTimeout(() => {
+              stale = true;
+              answered();
+            }, AFTER_COMPLETE_MS);
+            answerTimer.unref?.();
+          }
         }
         // turnComplete follows the playing time of the voice, so it usually comes after the above.
+        if (content.turnComplete && stale) {
+          stale = false;
+          return;
+        }
         if (content.turnComplete && !complete) endTurn();
-        if (answering && (content.turnComplete || content.interrupted)) answered();
+        if (answering && content.turnComplete) answered();
       }
 
       function shutdown(): void {

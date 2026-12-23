@@ -373,7 +373,7 @@ describe("a notice that was cut off", () => {
 });
 
 describe("the interpreter model", () => {
-  it("is told the languages, not to be interrupted, and ends a line when it has finished", async () => {
+  it("is told the languages, marks its own utterances, and ends a line when it has finished", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
     const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 5000 }).open({
@@ -387,7 +387,7 @@ describe("the interpreter model", () => {
     await until(() => g.sockets[0]?.received.length === 1);
     const { setup } = g.sockets[0]!.received[0];
     assert.equal(setup.model, "models/gemini-3.8-live");
-    assert.equal(setup.realtimeInputConfig.activityHandling, "NO_INTERRUPTION");
+    assert.deepEqual(setup.realtimeInputConfig, { automaticActivityDetection: { disabled: true } });
     assert.equal(setup.generationConfig.translationConfig, undefined);
     const text = setup.systemInstruction.parts[0].text;
     assert.match(text, /speaking English\. Say the same thing in everyday spoken Hindi/);
@@ -464,6 +464,60 @@ describe("speech to the interpreter model", () => {
     stream.sendAudio(loud);
     stream.sendAudio(loud);
     await until(() => Boolean(received.at(-1).realtimeInput?.activityEnd));
+    stream.close();
+    g.close();
+  });
+});
+
+describe("answers from the interpreter model", () => {
+  async function open() {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    const { ws, received } = g.sockets[0]!;
+    const ends = () => received.filter((m) => m.realtimeInput?.activityEnd).length;
+    const speak = () => {
+      for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+      for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    };
+    return { g, ws, events, ends, speak, stream };
+  }
+
+  it("drops a no-speech marker, voice and all, and asks once more", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    for (const attempt of [2, 2]) {
+      g.say(ws, g.audio(loud));
+      g.say(ws, { outputTranscription: { text: "<no speech detected>" } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { turnComplete: true });
+      await until(() => ends() === attempt);
+    }
+    await sleep(30);
+    assert.equal(ends(), 2);
+    assert.deepEqual(events, []);
+    stream.close();
+    g.close();
+  });
+
+  it("goes on after generationComplete, and ignores that turn's late turnComplete", async () => {
+    const { g, ws, ends, speak, stream } = await open();
+    speak();
+    speak();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { outputTranscription: { text: "एक" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    await until(() => ends() === 2);
+    g.say(ws, { interrupted: true });
+    g.say(ws, { turnComplete: true });
+    await sleep(50);
+    assert.equal(ends(), 2);
     stream.close();
     g.close();
   });
