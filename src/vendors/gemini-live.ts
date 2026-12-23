@@ -11,6 +11,7 @@
 import WebSocket from "ws";
 import { LANG_NAME, RESPECT_FORMS, type Lang } from "../languages.ts";
 import type { Gender, Role } from "../prompt.ts";
+import { createUtteranceQueue } from "./utterances.ts";
 
 export const GEMINI_LIVE_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -67,6 +68,7 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     "Keep every number and price exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
     "If there is nothing to translate, stay silent.",
+    `Never speak any language but ${LANG_NAME[o.target]}.`,
   ].join(" ");
 }
 
@@ -89,8 +91,9 @@ function setupFor(model: string, o: LiveOpenOptions): object {
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICES[o.speakerGender] } } },
     },
     systemInstruction: { parts: [{ text: interpreterInstruction(o) }] },
-    // The speaker carrying on must not cut off the translation of what they just said.
-    realtimeInputConfig: { activityHandling: "NO_INTERRUPTION" },
+    // We say where each utterance begins and ends (see utterances.ts). The speaker carrying on must
+    // not cut off the translation of what they just said.
+    realtimeInputConfig: { automaticActivityDetection: { disabled: true }, activityHandling: "NO_INTERRUPTION" },
     // Without it an audio session ends after about a quarter of an hour.
     contextWindowCompression: { slidingWindow: {} },
     ...transcripts,
@@ -112,20 +115,12 @@ const MAX_BUFFERED_BYTES = 160_000;
 const MAX_FAILED_CONNECTS = 2;
 const DIED_YOUNG_MS = 30_000;
 const SILENCE_PEAK = 64;
-/**
- * The interpreter model throws away audio it is sent while it answers (from its first sound to
- * turnComplete, which waits out the playing time). That audio is kept back and sent afterwards,
- * with pauses cut to a second so the delay doesn't pile up.
- */
-const MAX_HELD_BYTES = 60 * 32_000;
-const HELD_QUIET_BYTES = 32_000;
-const QUIET_MIC_PEAK = 500;
-/** Longest wait for turnComplete beyond the playing time of the answer. */
-const TURN_COMPLETE_SPARE_MS = 5000;
+/** How long to wait for an answer to an utterance, and for turnComplete beyond its playing time. */
+const ANSWER_SPARE_MS = 8000;
 
-function isSilent(pcm: Buffer, peak = SILENCE_PEAK): boolean {
+function isSilent(pcm: Buffer): boolean {
   for (let i = 0; i + 1 < pcm.length; i += 2) {
-    if (Math.abs(pcm.readInt16LE(i)) > peak) return false;
+    if (Math.abs(pcm.readInt16LE(i)) > SILENCE_PEAK) return false;
   }
   return true;
 }
@@ -155,14 +150,18 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       /** The model has finished this line; what is heard now belongs to the next one. */
       let complete = false;
       let nextSource = "";
-      const losesInput = !model.includes("translate");
+      /**
+       * The interpreter model throws away audio sent while it answers, so it gets one utterance at
+       * a time, the next once it has answered. The translate model takes the stream as it comes.
+       */
+      const utterances = model.includes("translate") ? null : createUtteranceQueue(() => pump());
+      /** An utterance has been sent whole and its turnComplete has not come. */
       let answering = false;
+      /** How much of the first waiting utterance this connection has been sent. */
+      let sentChunks = 0;
       let answerMs = 0;
       let answerStartedAt = 0;
       let answerTimer: NodeJS.Timeout | null = null;
-      let held: Buffer[] = [];
-      let heldBytes = 0;
-      let heldQuiet = 0;
       let gapTimer: NodeJS.Timeout | null = null;
       let setupTimer: NodeJS.Timeout | null = null;
 
@@ -192,41 +191,53 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         gapTimer.unref?.();
       }
 
-      function hold(pcm: Buffer): void {
-        heldQuiet = isSilent(pcm, QUIET_MIC_PEAK) ? heldQuiet + pcm.length : 0;
-        if (heldQuiet > HELD_QUIET_BYTES) return;
-        held.push(pcm);
-        heldBytes += pcm.length;
-        while (heldBytes > MAX_HELD_BYTES) heldBytes -= held.shift()!.length;
-      }
-
-      /** The model listens again: give it what it missed. */
-      function answered(): void {
+      function stopWaiting(): void {
         if (answerTimer) clearTimeout(answerTimer);
         answerTimer = null;
         answering = false;
         answerMs = 0;
-        const missed = held;
-        held = [];
-        heldBytes = 0;
-        heldQuiet = 0;
-        for (const pcm of missed) deliver(pcm);
+        answerStartedAt = 0;
       }
 
-      /** Starts, or moves, the deadline after which turnComplete is no longer waited for. */
-      function awaitTurnComplete(): void {
+      /** Starts, or moves, the deadline after which the model is no longer waited for. */
+      function awaitAnswer(): void {
         if (answerTimer) clearTimeout(answerTimer);
-        const left = Math.max(0, answerStartedAt + answerMs - Date.now());
-        answerTimer = setTimeout(answered, left + TURN_COMPLETE_SPARE_MS);
+        const left = answerStartedAt ? Math.max(0, answerStartedAt + answerMs - Date.now()) : 0;
+        answerTimer = setTimeout(answered, left + ANSWER_SPARE_MS);
         answerTimer.unref?.();
+      }
+
+      /** The model listens again. */
+      function answered(): void {
+        stopWaiting();
+        // The line is over; the answer to the next utterance must not join it.
+        endTurn();
+        pump();
+      }
+
+      /** Sends what there is of the first waiting utterance. */
+      function pump(): void {
+        const next = utterances?.first();
+        if (closed || answering || !next || !ready || ws?.readyState !== WebSocket.OPEN) return;
+        if (!sentChunks) ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+        while (sentChunks < next.chunks.length) send(ws, next.chunks[sentChunks++]!);
+        if (!next.ended) return;
+        ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+        utterances!.shift();
+        sentChunks = 0;
+        answering = true;
+        awaitAnswer();
       }
 
       function deliver(pcm16: Buffer): void {
         if (closed) return;
         if (!ws) connect();
+        if (utterances) {
+          utterances.push(pcm16);
+          return;
+        }
         if (ready && ws?.readyState === WebSocket.OPEN) {
-          if (answering) hold(pcm16);
-          else send(ws, pcm16);
+          send(ws, pcm16);
           return;
         }
         buffered.push(pcm16);
@@ -254,18 +265,9 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         sock.on("error", () => {});
         sock.terminate();
         endTurn();
-        // What was held goes to the next connection.
-        if (answerTimer) clearTimeout(answerTimer);
-        answerTimer = null;
-        answering = false;
-        answerMs = 0;
-        for (const pcm of held) {
-          buffered.push(pcm);
-          bufferedBytes += pcm.length;
-        }
-        held = [];
-        heldBytes = 0;
-        heldQuiet = 0;
+        // An utterance cut off by this is sent again from its start to the next connection.
+        stopWaiting();
+        sentChunks = 0;
         if (!expected && !translated && (!wasReady || Date.now() - readyAt < DIED_YOUNG_MS)) {
           failedConnects += 1;
           if (failedConnects >= MAX_FAILED_CONNECTS) fail("Gemini Live could not connect.");
@@ -321,6 +323,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           for (const pcm of buffered) send(sock, pcm);
           buffered = [];
           bufferedBytes = 0;
+          pump();
           return;
         }
 
@@ -357,11 +360,10 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             failedConnects = 0;
           }
           const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1]) || 24000;
-          if (losesInput) {
-            if (!answering) answerStartedAt = Date.now();
-            answering = true;
+          if (answering) {
+            answerStartedAt ||= Date.now();
             answerMs += (pcm16.length / 2 / rate) * 1000;
-            awaitTurnComplete();
+            awaitAnswer();
           }
           onEvent({ type: "audio", pcm16, sampleRate: rate, sourceText, translatedText });
         }
@@ -371,15 +373,15 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
         // turnComplete follows the playing time of the voice, so it usually comes after the above.
         if (content.turnComplete && !complete) endTurn();
-        if (content.turnComplete || content.interrupted) answered();
+        if (answering && (content.turnComplete || content.interrupted)) answered();
       }
 
       function shutdown(): void {
         closed = true;
         if (gapTimer) clearTimeout(gapTimer);
         if (setupTimer) clearTimeout(setupTimer);
-        if (answerTimer) clearTimeout(answerTimer);
-        held = [];
+        stopWaiting();
+        utterances?.clear();
         buffered = [];
         nextSource = "";
         sourceText = "";
