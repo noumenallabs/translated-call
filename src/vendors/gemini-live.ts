@@ -112,10 +112,20 @@ const MAX_BUFFERED_BYTES = 160_000;
 const MAX_FAILED_CONNECTS = 2;
 const DIED_YOUNG_MS = 30_000;
 const SILENCE_PEAK = 64;
+/**
+ * The interpreter model throws away audio it is sent while it answers (from its first sound to
+ * turnComplete, which waits out the playing time). That audio is kept back and sent afterwards,
+ * with pauses cut to a second so the delay doesn't pile up.
+ */
+const MAX_HELD_BYTES = 60 * 32_000;
+const HELD_QUIET_BYTES = 32_000;
+const QUIET_MIC_PEAK = 500;
+/** Longest wait for turnComplete beyond the playing time of the answer. */
+const TURN_COMPLETE_SPARE_MS = 5000;
 
-function isSilent(pcm: Buffer): boolean {
+function isSilent(pcm: Buffer, peak = SILENCE_PEAK): boolean {
   for (let i = 0; i + 1 < pcm.length; i += 2) {
-    if (Math.abs(pcm.readInt16LE(i)) > SILENCE_PEAK) return false;
+    if (Math.abs(pcm.readInt16LE(i)) > peak) return false;
   }
   return true;
 }
@@ -145,6 +155,14 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       /** The model has finished this line; what is heard now belongs to the next one. */
       let complete = false;
       let nextSource = "";
+      const losesInput = !model.includes("translate");
+      let answering = false;
+      let answerMs = 0;
+      let answerStartedAt = 0;
+      let answerTimer: NodeJS.Timeout | null = null;
+      let held: Buffer[] = [];
+      let heldBytes = 0;
+      let heldQuiet = 0;
       let gapTimer: NodeJS.Timeout | null = null;
       let setupTimer: NodeJS.Timeout | null = null;
 
@@ -174,6 +192,50 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         gapTimer.unref?.();
       }
 
+      function hold(pcm: Buffer): void {
+        heldQuiet = isSilent(pcm, QUIET_MIC_PEAK) ? heldQuiet + pcm.length : 0;
+        if (heldQuiet > HELD_QUIET_BYTES) return;
+        held.push(pcm);
+        heldBytes += pcm.length;
+        while (heldBytes > MAX_HELD_BYTES) heldBytes -= held.shift()!.length;
+      }
+
+      /** The model listens again: give it what it missed. */
+      function answered(): void {
+        if (answerTimer) clearTimeout(answerTimer);
+        answerTimer = null;
+        answering = false;
+        answerMs = 0;
+        const missed = held;
+        held = [];
+        heldBytes = 0;
+        heldQuiet = 0;
+        for (const pcm of missed) deliver(pcm);
+      }
+
+      /** Starts, or moves, the deadline after which turnComplete is no longer waited for. */
+      function awaitTurnComplete(): void {
+        if (answerTimer) clearTimeout(answerTimer);
+        const left = Math.max(0, answerStartedAt + answerMs - Date.now());
+        answerTimer = setTimeout(answered, left + TURN_COMPLETE_SPARE_MS);
+        answerTimer.unref?.();
+      }
+
+      function deliver(pcm16: Buffer): void {
+        if (closed) return;
+        if (!ws) connect();
+        if (ready && ws?.readyState === WebSocket.OPEN) {
+          if (answering) hold(pcm16);
+          else send(ws, pcm16);
+          return;
+        }
+        buffered.push(pcm16);
+        bufferedBytes += pcm16.length;
+        while (bufferedBytes > MAX_BUFFERED_BYTES) {
+          bufferedBytes -= buffered.shift()!.length;
+        }
+      }
+
       function fail(error: string): void {
         if (closed) return;
         shutdown();
@@ -192,6 +254,18 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         sock.on("error", () => {});
         sock.terminate();
         endTurn();
+        // What was held goes to the next connection.
+        if (answerTimer) clearTimeout(answerTimer);
+        answerTimer = null;
+        answering = false;
+        answerMs = 0;
+        for (const pcm of held) {
+          buffered.push(pcm);
+          bufferedBytes += pcm.length;
+        }
+        held = [];
+        heldBytes = 0;
+        heldQuiet = 0;
         if (!expected && !translated && (!wasReady || Date.now() - readyAt < DIED_YOUNG_MS)) {
           failedConnects += 1;
           if (failedConnects >= MAX_FAILED_CONNECTS) fail("Gemini Live could not connect.");
@@ -283,6 +357,12 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             failedConnects = 0;
           }
           const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1]) || 24000;
+          if (losesInput) {
+            if (!answering) answerStartedAt = Date.now();
+            answering = true;
+            answerMs += (pcm16.length / 2 / rate) * 1000;
+            awaitTurnComplete();
+          }
           onEvent({ type: "audio", pcm16, sampleRate: rate, sourceText, translatedText });
         }
         if (content.generationComplete && (sourceText || translatedText)) {
@@ -291,12 +371,15 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
         // turnComplete follows the playing time of the voice, so it usually comes after the above.
         if (content.turnComplete && !complete) endTurn();
+        if (content.turnComplete || content.interrupted) answered();
       }
 
       function shutdown(): void {
         closed = true;
         if (gapTimer) clearTimeout(gapTimer);
         if (setupTimer) clearTimeout(setupTimer);
+        if (answerTimer) clearTimeout(answerTimer);
+        held = [];
         buffered = [];
         nextSource = "";
         sourceText = "";
@@ -312,19 +395,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       connect();
 
       return {
-        sendAudio(pcm16) {
-          if (closed) return;
-          if (!ws) connect();
-          if (ready && ws?.readyState === WebSocket.OPEN) {
-            send(ws, pcm16);
-            return;
-          }
-          buffered.push(pcm16);
-          bufferedBytes += pcm16.length;
-          while (bufferedBytes > MAX_BUFFERED_BYTES) {
-            bufferedBytes -= buffered.shift()!.length;
-          }
-        },
+        sendAudio: deliver,
         close: shutdown,
       };
     },

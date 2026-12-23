@@ -12,7 +12,7 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, type LockedNumber } from "./numbers.ts";
+import { checkNumbers, type LockedNumber, normKey } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
   greetingFor,
@@ -228,6 +228,24 @@ type SpeakOptions = {
 
 const CLOCK_TIME = /(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])/g;
 
+const HINDI_HOURS = "एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह".split(" ");
+const HINDI_CLOCK = new RegExp(
+  `(?:(साढे|सवा|पौने) )?(डेढ|ढाई|छः|छे|${HINDI_HOURS.join("|")}) बजे`.normalize("NFC"),
+  "g",
+);
+
+function hindiClockToDigits(text: string): string {
+  return normKey(text).replace(HINDI_CLOCK, (_, part: string | undefined, word: string) => {
+    if (word === normKey("डेढ")) return "1:30 बजे";
+    if (word === "ढाई") return "2:30 बजे";
+    const hour = word === "छः" || word === "छे" ? 6 : HINDI_HOURS.indexOf(word) + 1;
+    if (part === normKey("साढे")) return `${hour}:30 बजे`;
+    if (part === "सवा") return `${hour}:15 बजे`;
+    if (part === "पौने") return `${hour === 1 ? 12 : hour - 1}:45 बजे`;
+    return `${hour}:00 बजे`;
+  });
+}
+
 /**
  * The number check for a line made without placeholders. Clock times that both sides write as
  * digits are compared exactly and set aside; checkNumbers only reads them loosely.
@@ -236,6 +254,8 @@ export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): 
   const times = (text: string) =>
     [...text.matchAll(CLOCK_TIME)].map((m) => `${Number(m[1])}:${m[2]}`).sort().join(" ");
   const before = times(heard);
+  // Hindi may say the time in words ("साढ़े पाँच बजे"); read those as digits first.
+  if (before && !times(said) && dst === "hi") said = hindiClockToDigits(said);
   const after = times(said);
   if (before && after) {
     if (before !== after) return false;

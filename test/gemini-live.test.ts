@@ -415,3 +415,38 @@ describe("the interpreter model", () => {
     assert.equal(sameNumbers(heard, "ये अट्ठाइस सौ का है, लेकिन आपके लिए मैं पंद्रह सौ लगा दूंगा।", "en", "hi"), false);
   });
 });
+
+describe("speech that arrives while the model is answering", () => {
+  it("is held until turnComplete, with long pauses cut", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    const { ws, received } = g.sockets[0]!;
+    g.say(ws, g.audio(loud));
+    await until(() => events.length === 1);
+    const speech = Buffer.alloc(3200, 0x10);
+    const pause = Buffer.alloc(3200);
+    stream.sendAudio(speech);
+    for (let i = 0; i < 30; i++) stream.sendAudio(pause);
+    stream.sendAudio(speech);
+    g.say(ws, { generationComplete: true });
+    await sleep(50);
+    assert.equal(received.length, 1, "nothing is sent while the model answers");
+    g.say(ws, { turnComplete: true });
+    await until(() => received.length === 13); // setup, speech, one second of pause, speech
+    await sleep(30);
+    assert.equal(received.length, 13);
+    stream.sendAudio(speech);
+    await until(() => received.length === 14);
+    stream.close();
+    g.close();
+  });
+
+  it("passes a time said in words, and blocks another one", () => {
+    assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);
+    assert.equal(sameNumbers("please pay by 6:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), false);
+  });
+});
