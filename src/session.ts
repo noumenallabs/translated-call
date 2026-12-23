@@ -450,7 +450,11 @@ export class CallSession {
 
     const gen = this.callGen;
     this.liveStreams[direction] = this.live.open({
+      source: src,
       target: dst,
+      speaker: direction,
+      speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
+      storeWords: this.store.storeWords,
       onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
     });
     return true;

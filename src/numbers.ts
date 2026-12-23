@@ -69,6 +69,9 @@ unit("डेढ़|डेढ", 1.5);
 unit("ढाई", 2.5);
 unit("सतरह|सत्तरह", 17);
 unit("अट्ठारह|अठ्ठारह", 18);
+// Speech transcripts often write these with a short इ.
+unit("इक्किस", 21); unit("बाइस", 22); unit("तेइस", 23); unit("चौबिस", 24); unit("पच्चिस", 25);
+unit("सत्ताइस", 27); unit("अट्ठाइस", 28);
 unit("पंदरह", 15);
 unit("चौदा", 14);
 unit("तैतीस", 33);

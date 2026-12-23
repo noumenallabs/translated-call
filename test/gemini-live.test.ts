@@ -48,8 +48,8 @@ describe("Gemini Live Translate stream", () => {
   it("sends setup, buffers early audio, and groups output into lines", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
-    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 40 });
-    const stream = live.open({ target: "hi", onEvent: (e) => events.push(e) });
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 40, model: "gemini-4-live-translate" });
+    const stream = live.open({ source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e) });
     stream.sendAudio(loud);
 
     await until(() => g.sockets[0]?.received.length === 2);
@@ -84,7 +84,7 @@ describe("Gemini Live Translate stream", () => {
   it("reports failure when it cannot connect", async () => {
     const events: LiveEvent[] = [];
     const live = createGeminiLiveTranslator({ apiKey: "k", url: "ws://127.0.0.1:1" });
-    const stream = live.open({ target: "en", onEvent: (e) => events.push(e) });
+    const stream = live.open({ source: "hi", target: "en", speaker: "shopper", speakerGender: "female", onEvent: (e) => events.push(e) });
     await sleep(50);
     stream.sendAudio(loud);
     await until(() => events.length > 0);
@@ -134,9 +134,9 @@ describe("CallSession with a live engine", () => {
     await session.handleMessage({ type: "call.greet" });
     await session.handleMessage({ type: "call.greeting_done" });
     await until(() => g.sockets.length === 2);
-    const target = (i: number) => g.sockets[i]!.received[0]?.setup.generationConfig.translationConfig.targetLanguageCode;
+    const target = (i: number) => /in everyday spoken (\w+)/.exec(g.sockets[i]!.received[0]?.setup.systemInstruction.parts[0].text ?? "")?.[1];
     await until(() => Boolean(target(1)));
-    assert.deepEqual([target(0), target(1)], ["hi", "en"]);
+    assert.deepEqual([target(0), target(1)], ["Hindi", "English"]);
 
     await session.handleMessage(chunk("stylist"));
     await until(() => g.sockets[0]!.received.length === 2);
@@ -257,6 +257,7 @@ describe("Gemini on its own", () => {
     g.server.on("connection", (ws) => ws.on("message", () => setTimeout(() => ws.close(1011, "quota"), 10)));
     const events: LiveEvent[] = [];
     const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", speaker: "stylist", speakerGender: "female",
       target: "hi",
       onEvent: (e) => events.push(e),
     });
@@ -298,6 +299,7 @@ describe("what a real run turned up", () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
     const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 80 }).open({
+      source: "en", speaker: "stylist", speakerGender: "female",
       target: "hi",
       onEvent: (e) => events.push(e),
     });
@@ -366,5 +368,50 @@ describe("a notice that was cut off", () => {
     }
     assert.equal(readdirSync(dir).length, 0);
     rmSync(dir, { recursive: true });
+  });
+});
+
+describe("the interpreter model", () => {
+  it("is told the languages, not to be interrupted, and ends a line when it has finished", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 5000 }).open({
+      source: "en",
+      target: "hi",
+      speaker: "stylist",
+      speakerGender: "male",
+      storeWords: ["zari"],
+      onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    const { setup } = g.sockets[0]!.received[0];
+    assert.equal(setup.model, "models/gemini-3.8-live");
+    assert.equal(setup.realtimeInputConfig.activityHandling, "NO_INTERRUPTION");
+    assert.equal(setup.generationConfig.translationConfig, undefined);
+    const text = setup.systemInstruction.parts[0].text;
+    assert.match(text, /speaking English\. Say the same thing in everyday spoken Hindi/);
+    assert.match(text, /a man/);
+    assert.match(text, /zari/);
+
+    const ws = g.sockets[0]!.ws;
+    g.say(ws, { inputTranscription: { text: "one" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { outputTranscription: { text: "एक" } });
+    g.say(ws, { inputTranscription: { text: "two" } });
+    await until(() => events.some((e) => e.type === "turn_end"));
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    await until(() => events.filter((e) => e.type === "turn_end").length === 2);
+    const ends = events.flatMap((e) => (e.type === "turn_end" ? [[e.sourceText, e.translatedText]] : []));
+    assert.deepEqual(ends, [["one", "एक"], ["two", ""]]);
+    stream.close();
+    g.close();
+  });
+
+  it("has prices said in words pass the number check", () => {
+    const heard = "It's 2,800, but for you I can do 2,500.";
+    assert.equal(sameNumbers(heard, "ये अट्ठाइस सौ का है, लेकिन आपके लिए मैं पच्चीस सौ लगा दूंगा।", "en", "hi"), true);
+    assert.equal(sameNumbers(heard, "ये अट्ठाइस सौ का है, लेकिन आपके लिए मैं पंद्रह सौ लगा दूंगा।", "en", "hi"), false);
   });
 });
