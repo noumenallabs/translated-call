@@ -12,7 +12,7 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import type { LockedNumber } from "./numbers.ts";
+import { checkNumbers, type LockedNumber, normKey } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
   greetingFor,
@@ -34,6 +34,7 @@ import type {
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
+import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
   | "idle"
@@ -63,6 +64,8 @@ export type ServerEvent =
       storeId: string;
       version: string;
       pair: StoreConfig["pair"];
+      /** Customer languages that can't be used with the keys given. */
+      unavailable?: CustomerLang[];
     }
   | {
       type: "state";
@@ -174,6 +177,12 @@ export type SessionOptions = {
   stt: SttProvider;
   tts: TtsProvider;
   translator: TranslatorService;
+  /** Speech-to-speech engine. Used for the language pairs it supports instead of STT, translate, TTS. */
+  live?: LiveTranslator;
+  /** False when there is no STT, translator and TTS pipeline to fall back to (no Sarvam key). */
+  pipeline?: boolean;
+  /** True when words reach a service that may keep them, so the notice must not promise otherwise. */
+  sharesWithGoogle?: boolean;
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
   /** Max wait (ms) for playback to the customer while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
@@ -191,6 +200,19 @@ type CachedAudio = {
   chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
 };
 
+/** A line being spoken by the live engine. */
+type LiveLine = {
+  turnId: string;
+  seq: number;
+  startedMs: number;
+  voiceGen: number;
+  chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
+  /** Sends audio once the listener's earlier voices are done. */
+  play: (chunk: { pcm16: Buffer; sampleRate: number; isFinal: boolean }) => void;
+  /** Gives the listener's voice queue back. */
+  done: () => void;
+};
+
 type SpeakOptions = {
   turnId: string;
   direction: Direction;
@@ -205,6 +227,45 @@ type SpeakOptions = {
   voiceGen: number;
   onFirstChunk?: () => void;
 };
+
+const CLOCK_TIME = /(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])/g;
+
+const HINDI_HOURS = "एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह".split(" ");
+const HINDI_CLOCK = new RegExp(
+  `(?:(साढे|सवा|पौने) )?(डेढ|ढाई|छः|छे|${HINDI_HOURS.join("|")}) बजे`.normalize("NFC"),
+  "g",
+);
+
+function hindiClockToDigits(text: string): string {
+  return normKey(text).replace(HINDI_CLOCK, (_, part: string | undefined, word: string) => {
+    if (word === normKey("डेढ")) return "1:30 बजे";
+    if (word === "ढाई") return "2:30 बजे";
+    const hour = word === "छः" || word === "छे" ? 6 : HINDI_HOURS.indexOf(word) + 1;
+    if (part === normKey("साढे")) return `${hour}:30 बजे`;
+    if (part === "सवा") return `${hour}:15 बजे`;
+    if (part === "पौने") return `${hour === 1 ? 12 : hour - 1}:45 बजे`;
+    return `${hour}:00 बजे`;
+  });
+}
+
+/**
+ * The number check for a line made without placeholders. Clock times that both sides write as
+ * digits are compared exactly and set aside; checkNumbers only reads them loosely.
+ */
+export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): boolean {
+  const times = (text: string) =>
+    [...text.matchAll(CLOCK_TIME)].map((m) => `${Number(m[1])}:${m[2]}`).sort().join(" ");
+  const before = times(heard);
+  // Hindi may say the time in words ("साढ़े पाँच बजे"); read those as digits first.
+  if (before && !times(said) && dst === "hi") said = hindiClockToDigits(said);
+  const after = times(said);
+  if (before && after) {
+    if (before !== after) return false;
+    heard = heard.replace(CLOCK_TIME, " ");
+    said = said.replace(CLOCK_TIME, " ");
+  }
+  return checkNumbers(said, [], heard, src, dst);
+}
 
 const MAX_CONTEXT_TURNS = 3;
 const DEFAULT_TURN_TAKING_CAP_MS = 1500;
@@ -232,6 +293,13 @@ export class CallSession {
   private readonly stt: SttProvider;
   private readonly tts: TtsProvider;
   private readonly translator: TranslatorService;
+  private readonly live?: LiveTranslator;
+  private readonly pipeline: boolean;
+  private readonly sharesWithGoogle: boolean;
+  private liveStreams: Partial<Record<Direction, LiveStream>> = {};
+  private liveLines: Partial<Record<Direction, LiveLine>> = {};
+  /** Directions whose live stream failed during this call. */
+  private liveFailed = new Set<Direction>();
   private readonly emit: (event: ServerEvent) => void;
   private readonly metricsDir?: string;
   private readonly turnTakingCapMs: number;
@@ -306,6 +374,9 @@ export class CallSession {
     this.stt = opts.stt;
     this.tts = opts.tts;
     this.translator = opts.translator;
+    this.live = opts.live;
+    this.pipeline = opts.pipeline ?? true;
+    this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
     this.emit = opts.emit;
     this.metricsDir = opts.metricsDir;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
@@ -348,6 +419,7 @@ export class CallSession {
   }
 
   private openSttStream(direction: Direction): void {
+    if (this.openLiveStream(direction) || !this.pipeline) return;
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     const languageCode = sttCode(lang);
     const gen = this.callGen;
@@ -382,6 +454,233 @@ export class CallSession {
     }
     this.shopperStream = null;
     this.stylistStream = null;
+    this.closeLiveStreams();
+  }
+
+  private closeLiveStreams(): void {
+    this.liveStreams.shopper?.close();
+    this.liveStreams.stylist?.close();
+    this.liveStreams = {};
+    for (const line of Object.values(this.liveLines)) line.done();
+    this.liveLines = {};
+  }
+
+  private openLiveStream(direction: Direction): boolean {
+    if (!this.live || this.liveFailed.has(direction)) return false;
+    const src: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const dst: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
+    if (!this.live.supports(src, dst)) return false;
+    if (this.liveStreams[direction]) return true;
+
+    const gen = this.callGen;
+    this.liveStreams[direction] = this.live.open({
+      source: src,
+      target: dst,
+      speaker: direction,
+      speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
+      storeWords: this.store.storeWords,
+      onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
+    });
+    return true;
+  }
+
+  /** Without the pipeline, a language the live engine lacks can't be translated at all. */
+  private refuseUnavailableLanguage(): boolean {
+    if (this.pipeline || this.live?.supports(this.stylistLang, this.shopperLang)) return false;
+    this.emit({
+      type: "notice",
+      level: "error",
+      code: "language_unavailable",
+      message: "This language is not available.",
+      direction: "shopper",
+    });
+    return true;
+  }
+
+  private handleLiveEvent(direction: Direction, ev: LiveEvent, gen: number): void {
+    if (this.disposed || !this.callActive || this.callGen !== gen) return;
+
+    if (ev.type === "failed") {
+      this.liveStreams[direction]?.close();
+      delete this.liveStreams[direction];
+      this.liveLines[direction]?.done();
+      delete this.liveLines[direction];
+      this.liveFailed.add(direction);
+      if (!this.pipeline) {
+        this.emit({
+          type: "notice",
+          level: "error",
+          code: "engine_failed",
+          message: "Gemini is unavailable.",
+          direction,
+        });
+        return;
+      }
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "live_unavailable",
+        message: "Gemini is unavailable. Using the other translator.",
+        direction,
+      });
+      this.openSttStream(direction);
+      return;
+    }
+
+    if (this.paused) return;
+    const listener: Direction = direction === "stylist" ? "shopper" : "stylist";
+    const srcLang: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
+    let line = this.liveLines[direction];
+
+    if (ev.type === "audio") {
+      if (!line) {
+        const seq = ++this.seq;
+        line = {
+          turnId: `${this.callId}-t${seq}`,
+          seq,
+          startedMs: this.now(),
+          voiceGen: this.voiceGen,
+          chunks: [],
+          ...this.queueLiveVoice(`${this.callId}-t${seq}`, listener, dstLang, this.voiceGen, gen),
+        };
+        this.liveLines[direction] = line;
+        this.status = listener === "shopper" ? "speaking_to_shopper" : "speaking_to_stylist";
+        this.emitState();
+      }
+      // Stop Voice silences the rest of the line that was playing.
+      if (line.voiceGen !== this.voiceGen) return;
+      line.chunks.push({ pcm16: ev.pcm16, sampleRate: ev.sampleRate, isFinal: false });
+      // The customer must never hear a wrong price, and the transcript can trail the voice,
+      // so their line is kept back until it is complete and checked.
+      if (listener === "stylist") line.play(line.chunks[line.chunks.length - 1]!);
+      return;
+    }
+
+    delete this.liveLines[direction];
+    const { sourceText, translatedText } = ev;
+    if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
+    const stopped = line.voiceGen !== this.voiceGen;
+    const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
+    // The engine cannot lock numbers, so compare what was heard with what was said.
+    const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
+    // A line for the customer that has no transcript can't be checked.
+    const blocked = listener === "shopper" && (wrong || !translatedText);
+    const flags: TurnFlag[] = blocked ? ["check_number", "failed"] : wrong ? ["check_number"] : [];
+    if (!stopped) {
+      if (listener === "shopper" && !blocked) line.chunks.forEach(line.play);
+      // Close the voice the client has queued under this turnId.
+      const silence = Buffer.alloc(Math.round(sampleRate / 100) * 2);
+      const closing = { pcm16: silence, sampleRate, isFinal: true };
+      line.chunks.push(closing);
+      line.play(closing);
+    }
+    line.done();
+    if (blocked) {
+      this.emitFailure("translation_failed", direction, "number");
+    } else if (wrong) {
+      this.emit({ type: "tick", kind: "check_number" });
+      this.emit({
+        type: "notice",
+        level: "warn",
+        code: "check_number",
+        message: "Check number on this turn.",
+        direction,
+      });
+    }
+
+    const elapsed = this.now() - line.startedMs;
+    this.turnMetrics.push({
+      type: "turn",
+      callId: this.callId,
+      seq: line.seq,
+      direction,
+      timings: { totalMs: elapsed },
+      flagged: wrong || blocked,
+      numberFlag: wrong,
+      failed: blocked,
+      fallbackUsed: false,
+    });
+    this.emit({
+      type: "turn.final",
+      turnId: line.turnId,
+      seq: line.seq,
+      direction,
+      srcLang,
+      dstLang,
+      sourceText,
+      translatedText,
+      displayText: translatedText,
+      numbers: [],
+      flags,
+      durationMs: elapsed,
+      fallbackUsed: false,
+      ts: this.now(),
+    });
+
+    const askedToRepeat = direction === "shopper" && isSayAgain(sourceText).matched;
+    if (askedToRepeat && !blocked) {
+      void this.replayLastLine("say_again", line.turnId);
+      return;
+    }
+
+    if (stopped || blocked) {
+      this.status = "listening";
+      this.emitState();
+      return;
+    }
+    if (sourceText) this.pushContext({ role: direction, lang: srcLang, text: sourceText });
+
+    const samples = line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0);
+    this.loopGuard.recordPlayed(listener, translatedText, this.now(), Math.round((samples / sampleRate) * 1000));
+    if (listener === "shopper") {
+      this.lastCustomerText = translatedText || null;
+      this.lastCustomerAudio = {
+        turnId: line.turnId,
+        text: translatedText,
+        languageCode: SARVAM_CODE[dstLang],
+        chunks: line.chunks,
+      };
+      this.status = "your_turn";
+      this.emit({ type: "tick", kind: "your_turn" });
+    } else {
+      this.status = "listening";
+    }
+    this.emitState();
+  }
+
+  /** Takes a place in the listener's voice queue for a line that is still being generated. */
+  private queueLiveVoice(
+    turnId: string,
+    listener: Direction,
+    lang: Lang,
+    voiceGen: number,
+    callGen: number,
+  ): Pick<LiveLine, "play" | "done"> {
+    type Chunk = { pcm16: Buffer; sampleRate: number; isFinal: boolean };
+    const waiting: Chunk[] = [];
+    let open = false;
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => { done = resolve; });
+    const send = ({ pcm16, sampleRate, isFinal }: Chunk) => {
+      if (this.disposed || !this.callActive || this.callGen !== callGen || this.voiceGen !== voiceGen) return;
+      this.emit({
+        type: "tts.audio",
+        turnId,
+        direction: listener,
+        languageCode: SARVAM_CODE[lang],
+        sampleRate,
+        pcmBase64: pcm16.toString("base64"),
+        isFinal,
+        text: "",
+      });
+    };
+    void this.inTurn(listener, () => {
+      open = true;
+      waiting.splice(0).forEach(send);
+      return finished;
+    });
+    return { play: (chunk) => (open ? send(chunk) : void waiting.push(chunk)), done };
   }
 
   public async handleMessage(msg: ClientMessage): Promise<void> {
@@ -420,6 +719,7 @@ export class CallSession {
         this.lastCustomerAudio = null;
         this.lastCustomerText = null;
         this.shopperSpeaking = false;
+        this.liveFailed.clear();
 
         this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
         this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
@@ -439,6 +739,7 @@ export class CallSession {
         // Open ONLY stylist STT stream initially. Shopper stream opens on call.greeting_done.
         this.openSttStream("stylist");
         this.emitState();
+        this.refuseUnavailableLanguage();
         return;
       }
 
@@ -455,11 +756,13 @@ export class CallSession {
         if (typeof msg.shopperName === "string") {
           this.shopperName = msg.shopperName.trim();
         }
+        if (this.refuseUnavailableLanguage()) return;
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
-        const greetingText = renderTemplate(greetingFor(this.shopperLang, this.promiseNothingKept), {
-          name: this.shopperName,
-        });
+        const greetingText = renderTemplate(
+          greetingFor(this.shopperLang, { sharesWithGoogle: this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
+          { name: this.shopperName },
+        );
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
         this.status = "greeting";
         this.emitState();
@@ -536,6 +839,10 @@ export class CallSession {
         if (this.paused) {
           this.dropLines();
           this.shopperSpeaking = false;
+          this.closeLiveStreams();
+        } else {
+          if (!this.liveStreams.stylist) this.openLiveStream("stylist");
+          if (this.shopperOpen && !this.liveStreams.shopper) this.openLiveStream("shopper");
         }
         this.status = this.paused
           ? "paused"
@@ -574,7 +881,8 @@ export class CallSession {
         if (pcmBuf.length === 0) return;
 
         const stream =
-          msg.direction === "shopper" ? this.shopperStream : this.stylistStream;
+          this.liveStreams[msg.direction] ??
+          (msg.direction === "shopper" ? this.shopperStream : this.stylistStream);
         stream?.sendAudio(pcmBuf);
         return;
       }

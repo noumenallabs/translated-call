@@ -67,7 +67,8 @@ describe("server on the owner's computer", () => {
 
   it("starts with only a Sarvam key set", () => {
     assert.equal(loadConfig({ SARVAM_API_KEY: "key" }).mockMode, false);
-    assert.throws(() => createGatewayServer({ config: loadConfig({}) }), /SARVAM_API_KEY is missing/);
+    assert.throws(() => createGatewayServer({ config: loadConfig({}) }), /SARVAM_API_KEY or GEMINI_API_KEY/);
+    createGatewayServer({ config: loadConfig({ GEMINI_API_KEY: "key" }) });
   });
 
   it("accepts only our extension, without a proxy in between", async () => {

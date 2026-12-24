@@ -107,8 +107,10 @@ test("config rejects a customer language on the owner's side", () => {
 test("the greeting promises nothing is saved only when that is confirmed", async () => {
   const { greetingFor, CUSTOMER_LANGS, CUSTOMER_LINES } = await import("../src/languages.ts");
   for (const lang of CUSTOMER_LANGS) {
-    assert.equal(greetingFor(lang, true), CUSTOMER_LINES[lang].greeting);
-    const without = greetingFor(lang, false);
+    assert.equal(greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: true }), CUSTOMER_LINES[lang].greeting);
+    const without = greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: false });
+    const google = greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: true });
+    assert.notEqual(google, CUSTOMER_LINES[lang].greeting, `${lang}: Google wins over the promise`);
     assert.ok(without.length < CUSTOMER_LINES[lang].greeting.length, `${lang}: promise left out`);
     assert.ok(!/\s{2,}/.test(without), `${lang}: no double spaces`);
     assert.ok(/'[^']+'/.test(without), `${lang}: still teaches the say-again phrase`);

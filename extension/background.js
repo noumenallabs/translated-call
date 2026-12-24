@@ -25,6 +25,7 @@ const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
 const langs = { customerLang: 'hi', ownerLang: 'en' };
+let unavailable = []; // customer languages the translator says it can't do
 let saved = null; // { id, on, greeted, serverId }: enough to pick the call up again if this worker is restarted
 
 // One call at a time: { port, id, connected, on, greeted, greeting, context, failed, offline, ... }.
@@ -185,6 +186,7 @@ function show() {
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
       problem: mine && (call.on || call.failed) ? problem() : null,
       ...langs,
+      ...(unavailable.length && { unavailable }),
       popout,
     };
     const key = JSON.stringify(state);
@@ -499,6 +501,7 @@ function fromServer(m) {
   switch (m.type) {
     case 'session.ready':
       link.ready = true;
+      unavailable = m.unavailable ?? [];
       link.timers.push(setTimeout(works, PATIENCE));
       update();
       break;
@@ -561,6 +564,12 @@ function noticed({ code, direction, message, reason }) {
   switch (code) {
     case 'greeting_tts_failed':
       greetingFailed();
+      break;
+    case 'language_unavailable':
+      fail('Language not available');
+      break;
+    case 'engine_failed':
+      fail("Translation isn't working");
       break;
     case 'greeting_missing':
       // The server was restarted and doesn't know that this customer was greeted.

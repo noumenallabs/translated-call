@@ -7,13 +7,15 @@ import { claude } from "./candidates/claude.ts";
 import { gemini } from "./candidates/gemini.ts";
 import { sarvamChat, sarvamTranslate } from "./candidates/sarvam.ts";
 import type { Candidate } from "./candidates/types.ts";
-import { loadConfig, type AppConfig } from "./config.ts";
-import { CUSTOMER_LANGS, LANGS, OWNER_LANGS } from "./languages.ts";
+import { loadConfig, renderTemplate, type AppConfig } from "./config.ts";
+import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
 import {
   CallSession,
   type ClientMessage,
   type ServerEvent,
 } from "./session.ts";
+import { createGeminiLiveTranslator, type LiveTranslator } from "./vendors/gemini-live.ts";
+import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
@@ -84,6 +86,9 @@ export type VendorBundle = {
   stt: SttProvider;
   tts: TtsProvider;
   translator: TranslatorService;
+  live?: LiveTranslator;
+  /** False when stt and translator are absent and only `live` translates. */
+  pipeline?: boolean;
 };
 
 export type GatewayServerOptions = {
@@ -130,9 +135,29 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
     };
   }
 
+  if (!config.sarvamApiKey && config.geminiLive) {
+    const absent = (): never => {
+      throw new Error("no_pipeline_without_sarvam");
+    };
+    const nameless = new Set(CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: false }), {})));
+    return {
+      pipeline: false,
+      stt: { openStream: absent },
+      translator: { translate: absent },
+      tts: createGeminiTtsProvider({
+        apiKey: config.geminiLive.apiKey,
+        model: config.geminiLive.ttsModel,
+        cacheDir: "cache/notices",
+        // Only greetings with no name in them.
+        mayStore: (text) => nameless.has(text),
+      }),
+      live: createGeminiLiveTranslator(config.geminiLive),
+    };
+  }
+
   if (!config.sarvamApiKey) {
     throw new Error(
-      "SARVAM_API_KEY is missing. Put your Sarvam key in the .env file and start again.",
+      "No key found. Put SARVAM_API_KEY or GEMINI_API_KEY in the .env file and start again.",
     );
   }
 
@@ -140,6 +165,7 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
   return {
     stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
     tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
+    live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     translator: createTranslator({
       primary,
       fallback: sarvamTranslate,
@@ -197,6 +223,9 @@ export function createGatewayServer(
       stt: vendors.stt,
       tts: vendors.tts,
       translator: vendors.translator,
+      live: vendors.live,
+      pipeline: vendors.pipeline,
+      sharesWithGoogle: config.sharesWithGoogle,
       metricsDir: config.metricsDir || undefined,
       promiseNothingKept: config.promiseNothingKept,
       emit: (event) => safeSendWs(ws, event),
@@ -209,6 +238,9 @@ export function createGatewayServer(
       storeId: config.store.storeId,
       version: config.version,
       pair: config.store.pair,
+      ...(vendors.pipeline === false && {
+        unavailable: CUSTOMER_LANGS.filter((lang) => !vendors.live!.supports("en", lang)),
+      }),
     });
     safeSendWs(ws, {
       type: "state",

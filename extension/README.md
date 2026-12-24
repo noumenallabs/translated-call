@@ -18,6 +18,13 @@ You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a S
 
 Each day after that, you only need step 3 (`npm start`).
 
+### Using Gemini instead of Sarvam
+
+To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
+leave `SARVAM_API_KEY=` empty. Gemini then translates and speaks the greeting. Odia is not available. On Google's free tier, Google
+may use the call audio to improve its products, so use it for your own test calls only; the greeting tells the other person so.
+The customer hears each of your lines after you finish it, once its numbers have been checked.
+
 ## Try it with a spare number first
 
 WhatsApp doesn't know about this extension and hasn't approved it. Its terms restrict software that changes how WhatsApp works, so it
