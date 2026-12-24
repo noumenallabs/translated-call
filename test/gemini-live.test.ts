@@ -531,6 +531,20 @@ describe("answers from the interpreter model", () => {
     await sleep(60);
     assert.equal(events.length, 0);
     assert.equal(ends(), 1, "noise is not asked about again");
+    // Nor a voice without words, nor an answer to something transcribed as Spanish.
+    for (const [heard, said] of [["what", ""], ["¿Qué te pasó?", "क्या हुआ?"]]) {
+      const n = ends() + 1;
+      speak();
+      await until(() => ends() === n);
+      g.say(ws, { inputTranscription: { text: heard } });
+      if (said) g.say(ws, { outputTranscription: { text: said } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { generationComplete: true });
+      g.say(ws, { turnComplete: true });
+      await sleep(60);
+    }
+    assert.equal(events.filter((e) => e.type === "audio").length, 0);
+    assert.equal(events.some((e) => e.type === "turn_end" && e.translatedText !== ""), false);
     stream.close();
     g.close();
   });

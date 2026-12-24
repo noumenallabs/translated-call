@@ -26,6 +26,9 @@ const FALLBACKS: Readonly<Record<string, string>> = { "gemini-live-1": "gemini-3
 const REFUSED_FOR_MS = 10 * 60_000;
 /** Something to say: a transcript of only punctuation ("---") is noise given a voice. */
 const HAS_WORDS = /[\p{L}\p{N}]/u;
+/** None of our languages uses these; on noise the model transcribes Spanish and then answers it. */
+const FOREIGN_MARKS = /[¿¡ñáíóú]/i;
+const reallyHeard = (text: string) => HAS_WORDS.test(text) && !FOREIGN_MARKS.test(text);
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
@@ -320,7 +323,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (utterances) {
           // The interpreter model can answer noise with a sentence of its own: what it did not also
           // transcribe as heard is nobody's words.
-          if (HAS_WORDS.test(sourceText)) playUnread();
+          if (reallyHeard(sourceText) && HAS_WORDS.test(translatedText)) playUnread();
           else {
             unread = [];
             translatedText = "";
@@ -539,7 +542,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             sourceText += content.inputTranscription.text;
             // Still talking: a pause in the translation is not the end of the line.
             if (gapTimer) extendTurn();
-            if (HAS_WORDS.test(translatedText) && HAS_WORDS.test(sourceText)) playUnread();
+            if (HAS_WORDS.test(translatedText) && reallyHeard(sourceText)) playUnread();
           }
         }
         if (content.outputTranscription?.text) {
@@ -549,7 +552,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             if (content.turnComplete) answered();
             return;
           }
-          if (HAS_WORDS.test(translatedText) && HAS_WORDS.test(sourceText)) playUnread();
+          if (HAS_WORDS.test(translatedText) && reallyHeard(sourceText)) playUnread();
           extendTurn();
         }
         for (const part of content.modelTurn?.parts ?? []) {
@@ -569,7 +572,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             answerMs += (pcm16.length / 2 / rate) * 1000;
             awaitAnswer();
           }
-          if (utterances && !(HAS_WORDS.test(translatedText) && HAS_WORDS.test(sourceText))) unread.push({ pcm16, sampleRate: rate });
+          if (utterances && !(HAS_WORDS.test(translatedText) && reallyHeard(sourceText))) unread.push({ pcm16, sampleRate: rate });
           else play(pcm16, rate);
         }
         if ((content.generationComplete || content.turnComplete) && utterances && translatedText && !HAS_WORDS.test(translatedText)) {
