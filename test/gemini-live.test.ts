@@ -567,8 +567,8 @@ describe("a time said in words", () => {
   });
 });
 
-it("uses Gemini 4 Live Translate by default", async () => {
+it("uses Gemini Live 1 by default", async () => {
   const { DEFAULT_GEMINI_LIVE_MODEL } = await import("../src/vendors/gemini-live.ts");
-  assert.equal(DEFAULT_GEMINI_LIVE_MODEL, "gemini-4-live-translate");
+  assert.equal(DEFAULT_GEMINI_LIVE_MODEL, "gemini-live-1");
   assert.equal(loadConfig({ GEMINI_API_KEY: "g", METRICS_DIR: "" }).geminiLive?.model, undefined, "no override: the default applies");
 });
