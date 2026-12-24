@@ -523,6 +523,43 @@ describe("answers from the interpreter model", () => {
   });
 });
 
+describe("a model that answers at the pace it speaks", () => {
+  it("gives the next line to a spare connection, and keeps the order spoken", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live" }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets.length === 2 && g.sockets.every((s) => s.received.length === 1));
+    const ends = (i: number) => g.sockets[i]!.received.filter((m) => m.realtimeInput?.activityEnd).length;
+    for (let line = 0; line < 3; line++) {
+      for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+      for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    }
+    await until(() => ends(0) === 1 && ends(1) === 1);
+    const [first, second] = g.sockets.map((s) => s.ws);
+    const answer = (ws: WebSocket, text: string) => {
+      g.say(ws, { outputTranscription: { text } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { generationComplete: true });
+      g.say(ws, { turnComplete: true });
+    };
+    answer(second!, "दो");
+    await until(() => ends(1) === 2); // free again, so it takes the third line
+    assert.equal(events.length, 0, "the second line waits for the first");
+    answer(first!, "एक");
+    await until(() => events.filter((e) => e.type === "turn_end").length === 2);
+    answer(second!, "तीन");
+    await until(() => events.filter((e) => e.type === "turn_end").length === 3);
+    assert.deepEqual(
+      events.map((e) => e.type === "turn_end" && e.translatedText).filter(Boolean),
+      ["एक", "दो", "तीन"],
+    );
+    stream.close();
+    g.close();
+  });
+});
+
 describe("a time said in words", () => {
   it("passes the same one and blocks another", () => {
     assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);

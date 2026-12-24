@@ -127,6 +127,25 @@ function isSilent(pcm: Buffer): boolean {
   return true;
 }
 
+/** Where a connection gets its utterances from, when it cuts or is handed them. */
+type Utterances = {
+  push(pcm: Buffer): void;
+  /** The utterance to send next, which may still be growing. */
+  first(): Utterance | undefined;
+  shift(): void;
+  unshift(u: Utterance): void;
+  /** Nothing more will come for what was last taken, unless it was put back. */
+  done(): void;
+  clear(): void;
+};
+
+/**
+ * Models whose answer arrives only as fast as it is spoken. Sending them the next utterance cuts that
+ * answer off, so each direction keeps a spare connection to translate the next line meanwhile.
+ */
+const SPOKEN_PACE_MODELS = /^gemini-(?:4-live|live-1)(?!.*translate)/;
+const CONNECTIONS = 2;
+
 export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTranslator {
   const model = opts.model ?? DEFAULT_GEMINI_LIVE_MODEL;
   const url = opts.url ?? GEMINI_LIVE_URL;
@@ -137,7 +156,77 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
   return {
     supports: (src, dst) => SUPPORTED.has(src) && SUPPORTED.has(dst),
 
-    open(options) {
+    open: (options) => (SPOKEN_PACE_MODELS.test(model) ? openInTurns(options) : connection(options)),
+  };
+
+  /** Shares the utterances between connections, and hands on their lines in the order spoken. */
+  function openInTurns({ onEvent, ...options }: LiveOpenOptions): LiveStream {
+    type Line = { events: LiveEvent[]; done: boolean };
+    const lines: Line[] = [];
+    const queue = createUtteranceQueue(() => connections.forEach((c) => c.pump()));
+
+    function finish(line: Line): void {
+      line.done = true;
+      while (lines[0]?.done) {
+        lines.shift();
+        for (const e of lines[0]?.events.splice(0) ?? []) onEvent(e);
+      }
+    }
+
+    function close(): void {
+      queue.clear();
+      lines.length = 0;
+      for (const c of connections) c.close();
+    }
+
+    const connections = Array.from({ length: CONNECTIONS }, () => {
+      let taken: Utterance | undefined;
+      let line: Line | undefined;
+      return connection(
+        {
+          ...options,
+          onEvent: (e) => {
+            if (e.type === "failed") {
+              close();
+              onEvent(e);
+            } else if (!line || line === lines[0]) onEvent(e);
+            else line.events.push(e);
+          },
+        },
+        {
+          push: () => {},
+          first() {
+            if (!taken && (taken = queue.first())) {
+              queue.shift();
+              lines.push((line = { events: [], done: false }));
+            }
+            return taken;
+          },
+          shift: () => void (taken = undefined),
+          unshift: (u) => void (taken = u),
+          done() {
+            if (taken || !line) return;
+            const finished = line;
+            line = undefined;
+            finish(finished);
+          },
+          clear: () => void (taken = undefined),
+        },
+      );
+    });
+
+    return {
+      sendAudio(pcm16) {
+        // Connect first, so that a connection is there for what the queue reports.
+        for (const c of connections) c.sendAudio(pcm16);
+        queue.push(pcm16);
+      },
+      close,
+    };
+  }
+
+  /** One WebSocket session at a time. */
+  function connection(options: LiveOpenOptions, shared?: Utterances): LiveStream & { pump(): void } {
       const { onEvent } = options;
       let ws: WebSocket | null = null;
       let ready = false;
@@ -156,7 +245,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
        * The interpreter model throws away audio sent while it answers, so it gets one utterance at
        * a time, the next once it has answered. The translate model takes the stream as it comes.
        */
-      const utterances = model.includes("translate") ? null : createUtteranceQueue(() => pump());
+      const own = () => {
+        const queue = createUtteranceQueue(() => pump());
+        return { ...queue, done: () => {} };
+      };
+      const utterances: Utterances | null = shared ?? (model.includes("translate") ? null : own());
       /** An utterance has been sent whole and its turnComplete has not come. */
       let answering = false;
       /** How much of the first waiting utterance this connection has been sent. */
@@ -248,13 +341,15 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         stopWaiting();
         // The line is over; the answer to the next utterance must not join it.
         endTurn();
+        utterances?.done();
         pump();
       }
 
       /** Sends what there is of the first waiting utterance. */
       function pump(): void {
+        if (closed || answering || !ready || ws?.readyState !== WebSocket.OPEN) return;
         const next = utterances?.first();
-        if (closed || answering || !next || !ready || ws?.readyState !== WebSocket.OPEN) return;
+        if (!next) return;
         if (!sentChunks) ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
         while (sentChunks < next.chunks.length) send(ws, next.chunks[sentChunks++]!);
         if (!next.ended) return;
@@ -306,6 +401,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         stopWaiting();
         sentChunks = 0;
         stale = false;
+        utterances?.done();
         if (!expected && !translated && (!wasReady || Date.now() - readyAt < DIED_YOUNG_MS)) {
           failedConnects += 1;
           if (failedConnects >= MAX_FAILED_CONNECTS) fail("Gemini Live could not connect.");
@@ -463,7 +559,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       return {
         sendAudio: deliver,
         close: shutdown,
+        pump,
       };
-    },
-  };
+  }
 }
