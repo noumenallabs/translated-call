@@ -300,6 +300,15 @@ export class CallSession {
   private liveLines: Partial<Record<Direction, LiveLine>> = {};
   /** Directions whose live stream failed during this call. */
   private liveFailed = new Set<Direction>();
+  /** Diagnostics: what the live engine did per direction since the last report. Counts only. */
+  private liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
+    emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
+  public takeLiveStats(): object {
+    const out = { ...this.liveStats, streams: Object.keys(this.liveStreams), paused: this.paused, shopperOpen: this.shopperOpen };
+    this.liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
+      emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
+    return out;
+  }
   private readonly emit: (event: ServerEvent) => void;
   private readonly metricsDir?: string;
   private readonly turnTakingCapMs: number;
@@ -471,6 +480,7 @@ export class CallSession {
     const dst: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
     if (!this.live.supports(src, dst)) return false;
     if (this.liveStreams[direction]) return true;
+    this.liveStats.opened[direction]++;
 
     const gen = this.callGen;
     this.liveStreams[direction] = this.live.open({
@@ -498,7 +508,16 @@ export class CallSession {
   }
 
   private handleLiveEvent(direction: Direction, ev: LiveEvent, gen: number): void {
-    if (this.disposed || !this.callActive || this.callGen !== gen) return;
+    if (this.disposed || !this.callActive || this.callGen !== gen) {
+      this.liveStats.ignored[direction]++;
+      return;
+    }
+    if (ev.type === "failed") this.liveStats.failed[direction]++;
+    else if (ev.type === "audio") this.liveStats.audio[direction]++;
+    else {
+      this.liveStats.turnEnd[direction]++;
+      if (!this.liveLines[direction]) this.liveStats.emptyEnd[direction]++;
+    }
 
     if (ev.type === "failed") {
       this.liveStreams[direction]?.close();

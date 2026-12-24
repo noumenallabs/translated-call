@@ -93,6 +93,7 @@ function fromRelay(port, m) {
           on: call.on, offline: call.offline, failed: call.failed, muted: call.muted, pair: link.pair, ready: link.ready,
           open: link.open, voices: link.voices.size, greeted: call.greeted, kind: relay.kind,
           greeting: g && { lang: g.lang, attempt: g.attempt, last: g.last, ms: Math.round(g.ms) },
+          audio: audioStats, ending: link.ending, buffered: link.ws.bufferedAmount,
         } } });
       }
       break;
@@ -475,7 +476,12 @@ function sendAudio({ from, pcm }) {
   }
   // The customer only after the greeting. The owner once the greeting is ahead of them in the queue.
   const allowed = from === 'customer' ? link?.open : link?.pair && (!call.greeting || call.greeting.last);
-  if (!allowed || link.ws.bufferedAmount > MAX_UNSENT) return;
+  const side = from === 'customer' ? 'customer' : 'owner';
+  if (!allowed || link.ws.bufferedAmount > MAX_UNSENT) {
+    audioStats.held[side]++;
+    return;
+  }
+  audioStats.sent[side]++;
   send({
     type: 'audio.chunk',
     direction: from === 'customer' ? 'shopper' : 'stylist',
@@ -484,6 +490,8 @@ function sendAudio({ from, pcm }) {
     pcmBase64: pcm,
   });
 }
+
+const audioStats = { sent: { owner: 0, customer: 0 }, held: { owner: 0, customer: 0 } };
 
 function checkCustomerHeard() {
   if (!link.pair || call.unheard || Date.now() - call.customerAt < CUSTOMER_UNHEARD) return;

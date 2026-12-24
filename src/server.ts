@@ -29,6 +29,37 @@ import type {
 
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
 
+type AudioStats = Record<"stylist" | "shopper", { chunks: number; ms: number; peak: number; rmsSum: number; rates: number[]; maxGapMs: number; lastAt: number }>;
+const newAudioStats = (): AudioStats => ({
+  stylist: { chunks: 0, ms: 0, peak: 0, rmsSum: 0, rates: [], maxGapMs: 0, lastAt: 0 },
+  shopper: { chunks: 0, ms: 0, peak: 0, rmsSum: 0, rates: [], maxGapMs: 0, lastAt: 0 },
+});
+
+/** Counts and levels of the audio the extension sends, per side. No audio is kept. */
+function countAudio(stats: AudioStats, msg: { direction: "stylist" | "shopper"; sampleRate?: number; pcmBase64?: string }): void {
+  const s = stats[msg.direction];
+  if (!s || !msg.pcmBase64) return;
+  const pcm = Buffer.from(msg.pcmBase64, "base64");
+  const n = Math.floor(pcm.length / 2);
+  if (!n) return;
+  let peak = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = pcm.readInt16LE(i * 2) / 32768;
+    peak = Math.max(peak, Math.abs(v));
+    sum += v * v;
+  }
+  const rate = msg.sampleRate ?? 16000;
+  if (!s.rates.includes(rate)) s.rates.push(rate);
+  const now = Date.now();
+  if (s.lastAt) s.maxGapMs = Math.max(s.maxGapMs, now - s.lastAt);
+  s.lastAt = now;
+  s.chunks++;
+  s.ms += Math.round((n / rate) * 1000);
+  s.peak = Math.max(s.peak, Math.round(peak * 1000) / 1000);
+  s.rmsSum += Math.sqrt(sum / n);
+}
+
 /** Appends one line of the extension's diagnostics to debug.jsonl in the metrics folder (or the working folder). */
 function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
   try {
@@ -230,6 +261,7 @@ export function createGatewayServer(
 
   wss.on("connection", (ws: WebSocket) => {
     activeSockets.add(ws);
+    let audioStats = newAudioStats();
 
     const session = new CallSession({
       store: config.store,
@@ -288,9 +320,11 @@ export function createGatewayServer(
       }
 
       if (parsed.data.type === "client.debug") {
-        writeDebug(config.metricsDir, parsed.data.stats);
+        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats() } });
+        audioStats = newAudioStats();
         return;
       }
+      if (parsed.data.type === "audio.chunk") countAudio(audioStats, parsed.data);
       void session.handleMessage(parsed.data as ClientMessage);
     });
 

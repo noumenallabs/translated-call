@@ -38,7 +38,8 @@
 
   // Diagnostics: counts and levels sent with the call every 2 seconds, so a silent side can be traced. No audio, no words.
   const stats = { gum: 0, gumForCall: 0, mixed: 0, mixFailed: 0, mixError: '', voiceMsgs: { customer: 0, owner: 0 },
-    voiceDropped: 0, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
+    voiceDropped: 0, heard: { owner: 0, customer: 0 }, sent: { owner: 0, customer: 0 },
+    gated: { off: 0, muted: 0, busy: 0 }, heardPeak: { owner: 0, customer: 0 }, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
   const peakOf = (analyser) => {
     if (!analyser) return null;
     const data = new Float32Array(analyser.fftSize);
@@ -408,6 +409,8 @@
 
   function heard(from, { pcm, loudness, translation }) {
     if (call.state !== 'connected') return;
+    stats.heard[from]++;
+    stats.heardPeak[from] = Math.max(stats.heardPeak[from], Math.round(loudness * 1000) / 1000);
     const isMuted = from === 'owner' && call.muted;
     loudest = Math.max(loudest, isMuted ? 0 : loudness, translation);
     if (performance.now() >= levelDue) {
@@ -417,7 +420,11 @@
       levelDue = performance.now() + 60;
     }
     // The owner's microphone also picks up a translation that comes out of the laptop's speaker.
-    if (!on || isMuted || (from === 'owner' && toOwner.isBusy())) return;
+    if (!on || isMuted || (from === 'owner' && toOwner.isBusy())) {
+      stats.gated[!on ? 'off' : isMuted ? 'muted' : 'busy']++;
+      return;
+    }
+    stats.sent[from]++;
     post({ type: 'audio', from, pcm: btoa(String.fromCharCode(...new Uint8Array(pcm))) });
   }
 
@@ -631,6 +638,7 @@
         toCustomer: toCustomer.debug(), toOwner: toOwner.debug(),
       } });
       for (const m of mics) m.maxPeak = 0;
+      stats.heardPeak = { owner: 0, customer: 0 };
     } catch {
       // diagnostics only
     }
