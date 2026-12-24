@@ -520,6 +520,21 @@ describe("answers from the interpreter model", () => {
     g.close();
   });
 
+  it("says nothing when the model speaks but heard no words", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { outputTranscription: { text: "आपकी जन्म तारीख क्या है?" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { turnComplete: true });
+    await sleep(60);
+    assert.equal(events.length, 0);
+    assert.equal(ends(), 1, "noise is not asked about again");
+    stream.close();
+    g.close();
+  });
+
   it("goes on after generationComplete, and ignores that turn's late turnComplete", async () => {
     const { g, ws, ends, speak, stream } = await open();
     speak();
@@ -555,6 +570,7 @@ describe("a model that answers at the pace it speaks", () => {
     await until(() => ends(0) === 1 && ends(1) === 1);
     const [first, second] = g.sockets.map((s) => s.ws);
     const answer = (ws: WebSocket, text: string) => {
+      g.say(ws, { inputTranscription: { text: "line" } });
       g.say(ws, { outputTranscription: { text } });
       g.say(ws, g.audio(loud));
       g.say(ws, { generationComplete: true });

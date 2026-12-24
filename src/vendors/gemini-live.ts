@@ -317,6 +317,16 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (gapTimer) clearTimeout(gapTimer);
         gapTimer = null;
         complete = false;
+        if (utterances) {
+          // The interpreter model can answer noise with a sentence of its own: what it did not also
+          // transcribe as heard is nobody's words.
+          if (HAS_WORDS.test(sourceText)) playUnread();
+          else {
+            unread = [];
+            translatedText = "";
+            sourceText = "";
+          }
+        }
         if (!sourceText && !translatedText) {
           sourceText = nextSource;
           nextSource = "";
@@ -382,10 +392,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
       /** The model can be given the next utterance. */
       function answered(): void {
-        playUnread();
-        stopWaiting();
-        // The line is over; the answer to the next utterance must not join it.
+        // The line is over; the answer to the next utterance must not join it, and nor may words
+        // transcribed late.
         endTurn();
+        stopWaiting();
+        if (utterances) sourceText = "";
         utterances?.done();
         pump();
       }
@@ -522,12 +533,13 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           return;
         }
         if (content.inputTranscription?.text) {
-          if (complete) {
+          if (complete && !(utterances && !HAS_WORDS.test(sourceText))) {
             nextSource += content.inputTranscription.text;
           } else {
             sourceText += content.inputTranscription.text;
             // Still talking: a pause in the translation is not the end of the line.
             if (gapTimer) extendTurn();
+            if (HAS_WORDS.test(translatedText) && HAS_WORDS.test(sourceText)) playUnread();
           }
         }
         if (content.outputTranscription?.text) {
@@ -537,7 +549,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             if (content.turnComplete) answered();
             return;
           }
-          if (HAS_WORDS.test(translatedText)) playUnread();
+          if (HAS_WORDS.test(translatedText) && HAS_WORDS.test(sourceText)) playUnread();
           extendTurn();
         }
         for (const part of content.modelTurn?.parts ?? []) {
@@ -557,7 +569,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             answerMs += (pcm16.length / 2 / rate) * 1000;
             awaitAnswer();
           }
-          if (utterances && !HAS_WORDS.test(translatedText)) unread.push({ pcm16, sampleRate: rate });
+          if (utterances && !(HAS_WORDS.test(translatedText) && HAS_WORDS.test(sourceText))) unread.push({ pcm16, sampleRate: rate });
           else play(pcm16, rate);
         }
         if ((content.generationComplete || content.turnComplete) && utterances && translatedText && !HAS_WORDS.test(translatedText)) {
@@ -566,7 +578,6 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           return;
         }
         if (content.generationComplete && (sourceText || translatedText)) {
-          playUnread();
           complete = true;
           extendTurn();
           // Don't wait for turnComplete, which waits out the playing time. Allow for late words.
