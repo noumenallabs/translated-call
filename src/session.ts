@@ -12,7 +12,7 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, type LockedNumber, normKey } from "./numbers.ts";
+import { checkNumbers, type LockedNumber, lockNumbers, normKey } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
   greetingFor,
@@ -217,12 +217,23 @@ type LiveLine = {
   echo: boolean;
 };
 
-/** Words of a transcript, for comparing lines across the two sides. */
+/** Words of a transcript, for comparing lines across the two sides. A number, in digits or words, is one word. */
 function wordsOf(text: string): string[] {
-  return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const { masked, numbers } = lockNumbers(text);
+  const values = new Map(numbers.map((n) => [n.id, `#${n.value}`]));
+  return masked
+    .replace(/⟦(N\d+)⟧/g, (_, id: string) => ` ${values.get(id) ?? "#"} `)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}#\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
 }
-/** Words heard before owner-bound voice may play, so an echo can be recognised first. */
-const ECHO_CHECK_WORDS = 3;
+/**
+ * An echo must be a long, near-exact repeat: losing a real line, such as a customer repeating a price to agree to it,
+ * is worse than letting an occasional echo through. Owner-bound voice waits for this many heard words.
+ */
+const ECHO_CHECK_WORDS = 5;
+const ECHO_SHARE = 0.8;
 /** How long what was said or played can come back as an echo. */
 const ECHO_WINDOW_MS = 15_000;
 
@@ -533,7 +544,8 @@ export class CallSession {
     return this.liveHeard.some((e) => {
       if ((e.kind === "played") !== (e.who === direction)) return false;
       const known = new Set(e.words);
-      return words.filter((w) => known.has(w)).length / words.length >= 0.6;
+      const matching = words.filter((w) => known.has(w)).length;
+      return matching >= ECHO_CHECK_WORDS && matching / words.length >= ECHO_SHARE;
     });
   }
 

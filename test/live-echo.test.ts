@@ -61,7 +61,7 @@ test("live: a translation heard again by the owner's microphone is not sent to t
   assert.deepEqual(c.finals().at(-1)!.flags, ["loop_dropped"]);
 });
 
-test("live: ordinary lines both ways still play, and owner-bound voice waits for three heard words", async () => {
+test("live: ordinary lines both ways still play, and owner-bound voice waits for five heard words", async () => {
   const c = await start();
   const s = c.events.length;
   c.say("shopper", "नमस्ते जी", "Hello", []);
@@ -74,4 +74,19 @@ test("live: ordinary lines both ways still play, and owner-bound voice waits for
   await wait(20);
   assert.ok(c.voices("shopper").length >= 2);
   assert.ok(c.finals().every((f) => !f.flags.includes("loop_dropped")), JSON.stringify(c.events.slice(s).filter((e) => e.type === "turn.final")));
+});
+
+test("live: a customer repeating a price to agree to it is not an echo", async () => {
+  const c = await start();
+  c.say("stylist", "The price is 2500 rupees", "इसकी कीमत दो हज़ार पाँच सौ रुपये है");
+  await wait(20);
+  const before = c.voices("stylist").length;
+  c.say("shopper", "दो हज़ार पाँच सौ, ठीक है।", "Two thousand five hundred, okay.", ["दो हज़ार", "दो हज़ार पाँच सौ"]);
+  await wait(20);
+  assert.ok(c.voices("stylist").length > before + 1, "the confirmation reaches the owner");
+  c.say("shopper", "Two thousand five hundred is too much? Okay.", "Two thousand five hundred is too much? Okay.", ["Two thousand", "Two thousand five hundred is"]);
+  await wait(20);
+  const last = c.voices("stylist").filter((v) => v.turnId === c.finals().at(-1)!.turnId);
+  assert.equal(last.length, 4, "all of the line: three pieces and its end");
+  assert.ok(c.finals().every((f) => !f.flags.includes("loop_dropped")));
 });
