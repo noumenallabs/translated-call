@@ -924,17 +924,7 @@ export class CallSession {
 
       case "call.greeting_done": {
         if (!this.callActive) return;
-        // Nothing the customer says may be used before they heard the notice in their language.
-        if (!this.notices.has(this.shopperLang)) {
-          this.emit({
-            type: "notice",
-            level: "error",
-            code: "greeting_missing",
-            message: "The customer has not heard the greeting in this language yet.",
-            direction: "shopper",
-          });
-          return;
-        }
+        // No spoken greeting any more: the customer side opens when the extension says so.
         this.greetingDone = true;
         this.shopperOpen = true;
         this.loopGuard.reset(); // the greeting has been heard; the next voice starts at once

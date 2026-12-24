@@ -14,7 +14,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 | `extension/page.js` | Page world. Swaps WhatsApp's microphone for a mix we control, taps the customer's voice, plays translated voices, reports the call state. No network, no UI. |
 | `extension/relay.js` | Isolated world. Passes messages between `page.js` and `background.js`; mounts the popup where the call shows. |
 | `extension/popup.js` | Isolated world. Draws the popup into a given document. Knows nothing about audio or network. Its language list is kept equal to `src/languages.ts` by a test. |
-| `extension/background.js` | Service worker. Decides what happens: one WebSocket per call, greeting, on/off, languages, reconnecting. |
+| `extension/background.js` | Service worker. Decides what happens: one WebSocket per call, on/off, languages, reconnecting. |
 
 "owner" is the person using the laptop and "customer" the person called. On the server's WebSocket they are `stylist` and `shopper`.
 
@@ -35,14 +35,14 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 
 1. Every call starts with translation off; the owner switches it on for a customer. On: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
-3. Nothing from the customer is sent until the spoken notice (greeting) in their language has finished playing.
-   It plays once per call and customer language, by itself, as soon as the call is connected and translation is on.
+3. No spoken greeting (Hemanth, 24 Dec 2026): once switched on, both sides are sent for translation straight away.
+   The extension still sends `call.greeting_done` after `call.start` to open the customer's side on the server.
 4. Muted in WhatsApp: the owner's voice is not sent for translation.
-5. If translation breaks (server gone or crashing, extension reloaded, a late greeting, a microphone we can't switch), the owner's
+5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
 6. No text, names or audio are stored or logged. Only the two languages and the chosen model are remembered (`chrome.storage.local`).
-   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, on/off and which languages were greeted, in case Chrome restarts the worker.
+   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
@@ -87,8 +87,7 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
 ## Reaching the server
 
-The server remembers which calls it greeted. After it was restarted it answers `call.greeting_done` with the notice
-`greeting_missing`, and the greeting plays again. A line it holds back because a number doesn't match comes as the notice
+A line it holds back because a number doesn't match comes as the notice
 `translation_failed` with `reason: 'number'`; the owner is asked to say it again, and it doesn't count as a broken service.
 
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only

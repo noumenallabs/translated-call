@@ -83,7 +83,6 @@ test('a nearly silent microphone: the popup says so', async () => {
   await until(() => pill(page), 'popup while ringing');
   await page.evaluate(async () => { wa.setState(6); await wa.play(); });
   await press('.sw');
-  await until(opened, 'the greeting to end', 30000);
   await until(async () => (await label()) === "Can't hear your microphone", 'the warning', 20000);
   await page.evaluate(() => wa.endCall());
   await until(async () => !(await pill(page)), 'popup gone');

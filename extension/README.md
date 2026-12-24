@@ -21,8 +21,8 @@ Each day after that, you only need step 3 (`npm start`).
 ### Using Gemini instead of Sarvam
 
 To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
-leave `SARVAM_API_KEY=` empty. Gemini then translates and speaks the greeting. Odia is not available. On Google's free tier, Google
-may use the call audio to improve its products, so use it for your own test calls only; the greeting tells the other person so.
+leave `SARVAM_API_KEY=` empty. Gemini then translates. Odia is not available. On Google's free tier, Google may use the call audio
+to improve its products, so use it for your own test calls only. Nothing tells the other person, so tell them yourself.
 The customer hears each of your lines after you finish it, once its numbers have been checked.
 
 ## Try it with a spare number first
@@ -31,7 +31,7 @@ WhatsApp doesn't know about this extension and hasn't approved it. Its terms res
 could limit or block the number you use. Start with a spare number, not the shop's main one, and call a friend.
 On that first call, check that:
 
-- your friend hears the greeting, and then only the translated voice, not your own voice;
+- your friend hears only the translated voice, not your own voice;
 - you hear your friend's words in your language;
 - switching off gives a normal call.
 
@@ -45,11 +45,12 @@ The popup appears by itself.
 - **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
 
 **Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
-and nothing from them is greeted or sent anywhere.
+and nothing from them is sent anywhere.
 
-When you switch it on, a computer voice greets the customer in their language and says that the call is translated. It says that their
-words are not saved only when `NOTHING_KEPT_CONFIRMED=1` is set (see `.env.example`). Wait until it ends, then speak in short sentences.
-Nothing the customer says is sent before that.
+When you switch it on, both sides are translated straight away; there is no spoken greeting (removed 24 Dec 2026). Tell the customer
+yourself that the call is translated. Speak in short sentences.
+If the popup says **Can't hear your microphone**, your voice isn't reaching the call: pick another microphone (Bluetooth earbuds
+often come through nearly silent), or check that it isn't muted in Windows.
 
 ## Choosing the translation model
 
@@ -63,8 +64,7 @@ instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes i
 |---|---|
 | Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
-| Greeting is delayed | The customer hears your own voice until the greeting is ready. It then starts by itself. |
-| Greeting didn't play | Translation has switched off and the customer hears your own voice. Switch on to try again. |
+| Can't hear your microphone | Your microphone gives next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
