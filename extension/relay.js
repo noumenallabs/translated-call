@@ -1,7 +1,7 @@
 // Passes messages between page.js and background.js, and puts the popup where the call shows.
 
 (() => {
-  const FROM_PAGE = new Set(['call', 'audio', 'level', 'voice-end']);
+  const FROM_PAGE = new Set(['call', 'audio', 'level', 'voice-end', 'debug']);
   const RETRY_MS = 500;
   const DOWN_MS = 2000; // without the extension's worker for this long, the owner's own voice comes back
   const LOOK_MS = 400;

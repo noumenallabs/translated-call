@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { resolve } from "node:path";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
@@ -27,6 +28,17 @@ import type {
 } from "./vendors/types.ts";
 
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
+
+/** Appends one line of the extension's diagnostics to debug.jsonl in the metrics folder (or the working folder). */
+function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
+  try {
+    const dir = metricsDir || ".";
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "debug.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ...stats }) + "\n");
+  } catch {
+    // diagnostics only
+  }
+}
 
 /** Our extension. `key` in extension/manifest.json fixes this id, and a web page can't fake its origin. */
 export const EXTENSION_ORIGIN = "chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi";
@@ -65,6 +77,8 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("call.pause"), paused: z.boolean().optional() }),
   z.object({ type: z.literal("call.stop_voice") }),
   z.object({ type: z.literal("call.end") }),
+  // Diagnostics from the extension: counts and levels only, never audio or words. Written to debug.jsonl.
+  z.object({ type: z.literal("client.debug"), stats: z.record(z.string(), z.unknown()) }),
   z.object({ type: z.literal("call.duck_original"), enabled: z.boolean() }),
   z.object({
     type: z.literal("audio.chunk"),
@@ -273,6 +287,10 @@ export function createGatewayServer(
         return;
       }
 
+      if (parsed.data.type === "client.debug") {
+        writeDebug(config.metricsDir, parsed.data.stats);
+        return;
+      }
       void session.handleMessage(parsed.data as ClientMessage);
     });
 

@@ -86,6 +86,16 @@ function fromRelay(port, m) {
     case 'voice-end':
       if (isCall) voiceEnded(m);
       break;
+    case 'debug':
+      if (isCall && link?.ws) {
+        const g = call.greeting;
+        send({ type: 'client.debug', stats: { ...m.stats, bg: {
+          on: call.on, offline: call.offline, failed: call.failed, muted: call.muted, pair: link.pair, ready: link.ready,
+          open: link.open, voices: link.voices.size, greeted: call.greeted, kind: relay.kind,
+          greeting: g && { lang: g.lang, attempt: g.attempt, last: g.last, ms: Math.round(g.ms) },
+        } } });
+      }
+      break;
     case 'set':
       if (setLangs(m)) {
         chrome.storage.local.set({ ...langs });
