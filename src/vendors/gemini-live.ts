@@ -24,6 +24,8 @@ export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-1";
 const FALLBACKS: Readonly<Record<string, string>> = { "gemini-live-1": "gemini-3.8-live" };
 /** How long a refused model is left alone before it is tried again. */
 const REFUSED_FOR_MS = 10 * 60_000;
+/** Something to say: a transcript of only punctuation ("---") is noise given a voice. */
+const HAS_WORDS = /[\p{L}\p{N}]/u;
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
@@ -76,6 +78,7 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     "Keep every number and price exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
     "Words such as \"Sorry, I didn't catch that\" or \"Can you say that again?\" are the speaker's own: translate them too.",
+    "Never remark on what you heard or on whether you can translate it: translate a half sentence as far as it goes.",
     "If there is nothing to translate, stay silent.",
     `Never speak any language but ${LANG_NAME[o.target]}.`,
   ].join(" ");
@@ -532,7 +535,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             if (content.turnComplete) answered();
             return;
           }
-          playUnread();
+          if (HAS_WORDS.test(translatedText)) playUnread();
           extendTurn();
         }
         for (const part of content.modelTurn?.parts ?? []) {
@@ -552,8 +555,13 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             answerMs += (pcm16.length / 2 / rate) * 1000;
             awaitAnswer();
           }
-          if (utterances && !translatedText) unread.push({ pcm16, sampleRate: rate });
+          if (utterances && !HAS_WORDS.test(translatedText)) unread.push({ pcm16, sampleRate: rate });
           else play(pcm16, rate);
+        }
+        if ((content.generationComplete || content.turnComplete) && utterances && translatedText && !HAS_WORDS.test(translatedText)) {
+          reject();
+          if (content.turnComplete) answered();
+          return;
         }
         if (content.generationComplete && (sourceText || translatedText)) {
           playUnread();

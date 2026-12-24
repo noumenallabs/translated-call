@@ -506,6 +506,20 @@ describe("answers from the interpreter model", () => {
     g.close();
   });
 
+  it("drops an answer that is only punctuation", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { outputTranscription: { text: "---" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { turnComplete: true });
+    await until(() => ends() === 2); // asked once more
+    assert.equal(events.length, 0);
+    stream.close();
+    g.close();
+  });
+
   it("goes on after generationComplete, and ignores that turn's late turnComplete", async () => {
     const { g, ws, ends, speak, stream } = await open();
     speak();
