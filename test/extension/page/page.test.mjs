@@ -184,7 +184,7 @@ describe('page.js', { concurrency: 3 }, () => {
     assert.deepEqual(await wa.said('audio'), [], 'off');
   });
 
-  check('a translation for the owner: only in their ears, over a quieter customer, with their microphone held', {}, async (wa) => {
+  check('a translation for the owner: only in their ears, over a quieter customer, with their microphone still heard', {}, async (wa) => {
     await wa.connected();
     await wa.tell('translate', { on: true });
     await wait(200);
@@ -201,8 +201,9 @@ describe('page.js', { concurrency: 3 }, () => {
     silent(loudness(customer, VOICE), 'translation in the customer direction');
     assert.deepEqual(await wa.said('voice-end'), []);
     await wait(300);
+    // The owner may talk over it: the translator drops an echo of the translation itself.
     const held = (await wa.said('audio')).filter((m) => m.from === 'owner');
-    assert.ok(held.length <= 2, `${held.length} owner frames during it`);
+    assert.ok(held.length > 5, `${held.length} owner frames during it`);
     await wait(900);
     const [end, ...more] = await wa.said('voice-end');
     assert.deepEqual([end.to, end.id, more], ['owner', 'o1', []]);

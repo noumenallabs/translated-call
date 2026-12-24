@@ -52,7 +52,7 @@ From the page, `{ __tc: 'page', type, ... }`:
 | type | fields | meaning |
 |---|---|---|
 | `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed) | sent on every change and in answer to `hello` |
-| `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted or while a translation plays to the owner |
+| `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted (also while a translation plays: the server drops echoes) |
 | `level` | `value: 0..1` | loudest of all voices, about 15 a second while connected |
 | `voice-end` | `to: 'owner' \| 'customer'`, `id` | the queued voice with this id has finished playing. Not sent for dropped voices. Late while the owner is muted or WhatsApp has no microphone open, because voices for the customer wait then |
 

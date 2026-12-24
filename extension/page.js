@@ -6,7 +6,7 @@
   const FRAME = 0.04; // seconds of audio in one message
   const FADE = 0.008; // between the owner's voice and the translated one: no click, and no syllable gets through
   const DUCKED = 0.3; // the customer's own voice under its translation
-  const ECHO = 0.3; // seconds the owner's microphone stays shut after a translation, and the longest gap inside one
+  const ECHO = 0.3; // seconds the customer's own voice stays lowered after a translation, and the longest gap inside one
   const HISS = 0.0012; // see hiss()
 
   if (window[KEY] || window.top !== window) return;
@@ -39,7 +39,7 @@
   // Diagnostics: counts and levels sent with the call every 2 seconds, so a silent side can be traced. No audio, no words.
   const stats = { gum: 0, gumForCall: 0, mixed: 0, mixFailed: 0, mixError: '', voiceMsgs: { customer: 0, owner: 0 },
     voiceDropped: 0, heard: { owner: 0, customer: 0 }, sent: { owner: 0, customer: 0 },
-    gated: { off: 0, muted: 0, busy: 0 }, heardPeak: { owner: 0, customer: 0 }, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
+    gated: { off: 0, muted: 0 }, heardPeak: { owner: 0, customer: 0 }, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
   const peakOf = (analyser) => {
     if (!analyser) return null;
     const data = new Float32Array(analyser.fftSize);
@@ -366,7 +366,6 @@
         place = next;
         if (place) queue.forEach(plan);
       },
-      isBusy: () => Boolean(place) && place.ctx.currentTime < end + ECHO,
       debug: () => ({ place: Boolean(place), queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
         ahead: place ? Math.round((end - place.ctx.currentTime) * 100) / 100 : null }),
     };
@@ -419,9 +418,10 @@
       loudest = 0;
       levelDue = performance.now() + 60;
     }
-    // The owner's microphone also picks up a translation that comes out of the laptop's speaker.
-    if (!on || isMuted || (from === 'owner' && toOwner.isBusy())) {
-      stats.gated[!on ? 'off' : isMuted ? 'muted' : 'busy']++;
+    // Both sides are always heard, even while a translation plays: the translator drops an echo of one
+    // (the laptop's speaker heard by the owner's microphone) itself.
+    if (!on || isMuted) {
+      stats.gated[!on ? 'off' : 'muted']++;
       return;
     }
     stats.sent[from]++;
