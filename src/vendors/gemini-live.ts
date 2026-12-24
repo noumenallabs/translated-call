@@ -75,11 +75,13 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     `Say the same thing in everyday spoken ${LANG_NAME[o.target]}, ${how}.`,
     `The speaker is a ${o.speakerGender === "female" ? "woman" : "man"}: use matching verb forms.`,
     ...(o.storeWords?.length ? [`Keep these shop words as they are: ${o.storeWords.join(", ")}.`] : []),
-    "Keep every number and price exact. Say only the translation.",
+    "When a number or price is said, keep it exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
     "Words such as \"Sorry, I didn't catch that\" or \"Can you say that again?\" are the speaker's own: translate them too.",
     "Never remark on what you heard or on whether you can translate it: translate a half sentence as far as it goes.",
     "If there is nothing to translate, stay silent.",
+    `Stay silent too for noise, faint or distant voices, and speech wholly in ${LANG_NAME[o.target]}, which is an echo of the other side.`,
+    "Never make up words, names or numbers that were not clearly said.",
     `Never speak any language but ${LANG_NAME[o.target]}.`,
   ].join(" ");
 }
