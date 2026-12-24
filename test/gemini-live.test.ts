@@ -115,7 +115,7 @@ describe("CallSession with a live engine", () => {
         timeoutMs: 2000,
         storeWords: [],
       }),
-      live: createGeminiLiveTranslator({ apiKey: "k", url, turnGapMs: 40 }),
+      live: createGeminiLiveTranslator({ apiKey: "k", url, turnGapMs: 40, model: "gemini-3.8-live" }),
       emit: (e) => events.push(e),
     });
     return { session, events };
@@ -212,7 +212,7 @@ describe("Gemini on its own", () => {
       stt: { openStream: absent },
       translator: { translate: absent },
       tts: createMockVendors({ ttsLatencyMs: 0 }).tts,
-      live: createGeminiLiveTranslator({ apiKey: "k", url }),
+      live: createGeminiLiveTranslator({ apiKey: "k", url, model: "gemini-3.8-live" }),
       pipeline: false,
       sharesWithGoogle: true,
       emit: (e) => events.push(e),
@@ -257,7 +257,7 @@ describe("Gemini on its own", () => {
     const g = await fakeGemini();
     g.server.on("connection", (ws) => ws.on("message", () => setTimeout(() => ws.close(1011, "quota"), 10)));
     const events: LiveEvent[] = [];
-    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-3.8-live" }).open({
       source: "en", speaker: "stylist", speakerGender: "female",
       target: "hi",
       onEvent: (e) => events.push(e),
@@ -299,7 +299,7 @@ describe("what a real run turned up", () => {
   it("keeps a line open while the speaker is still being transcribed", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
-    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 80 }).open({
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 80, model: "gemini-3.8-live" }).open({
       source: "en", speaker: "stylist", speakerGender: "female",
       target: "hi",
       onEvent: (e) => events.push(e),
@@ -376,7 +376,7 @@ describe("the interpreter model", () => {
   it("is told the languages, marks its own utterances, and ends a line when it has finished", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
-    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 5000 }).open({
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, turnGapMs: 5000, model: "gemini-3.8-live" }).open({
       source: "en",
       target: "hi",
       speaker: "stylist",
@@ -421,7 +421,7 @@ describe("speech to the interpreter model", () => {
   it("goes one utterance at a time, the next after turnComplete", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
-    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-3.8-live" }).open({
       source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
     });
     await until(() => g.sockets[0]?.received.length === 1);
@@ -453,7 +453,7 @@ describe("speech to the interpreter model", () => {
 
   it("sends nothing for a quiet room, and ends an utterance when the audio stops", async () => {
     const g = await fakeGemini();
-    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-3.8-live" }).open({
       source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: () => {},
     });
     await until(() => g.sockets[0]?.received.length === 1);
@@ -473,7 +473,7 @@ describe("answers from the interpreter model", () => {
   async function open() {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
-    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-3.8-live" }).open({
       source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
     });
     await until(() => g.sockets[0]?.received.length === 1);
@@ -528,4 +528,10 @@ describe("a time said in words", () => {
     assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);
     assert.equal(sameNumbers("please pay by 6:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), false);
   });
+});
+
+it("uses Gemini 4 Live Translate by default", async () => {
+  const { DEFAULT_GEMINI_LIVE_MODEL } = await import("../src/vendors/gemini-live.ts");
+  assert.equal(DEFAULT_GEMINI_LIVE_MODEL, "gemini-4-live-translate");
+  assert.equal(loadConfig({ GEMINI_API_KEY: "g", METRICS_DIR: "" }).geminiLive?.model, undefined, "no override: the default applies");
 });

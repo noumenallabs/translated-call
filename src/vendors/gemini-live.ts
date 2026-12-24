@@ -1,10 +1,11 @@
 // Gemini Live: speech in, translated speech out, one WebSocket per direction.
 // https://ai.google.dev/gemini-api/docs/live-api/live-translate
 //
-// The default is the general Live model told by instruction to interpret. In a comparison on the same
-// speech (English and Hindi, clean, noisy and real) it made no meaning error that we saw, where the
-// Live Translate model, which takes no instructions, dropped a price and garbled words.
-// GEMINI_LIVE_MODEL=gemini-4-live-translate goes back to that one.
+// The default is Gemini 4 Live Translate, which translates as the speaker talks and takes no instructions;
+// Google's own pause detection decides the turns. In an earlier comparison on the same speech (English and
+// Hindi, clean, noisy and real) it dropped a price and garbled words where gemini-3.8-live, told by instruction
+// to interpret, made no meaning error that we saw. GEMINI_LIVE_MODEL=gemini-3.8-live switches to that one,
+// with our own utterance cutting.
 //
 // Session resumption is deliberately not requested, so Google keeps no session state to resume from.
 
@@ -15,7 +16,7 @@ import { createUtteranceQueue, type Utterance } from "./utterances.ts";
 
 export const GEMINI_LIVE_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.8-live";
+export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-4-live-translate";
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
