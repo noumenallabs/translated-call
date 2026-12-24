@@ -15,14 +15,14 @@ run `npm install` and `npm start`, load the `extension` folder in Chrome, and tr
 
 - **WhatsApp's terms.** The extension changes how WhatsApp Web handles sound, without WhatsApp's approval. WhatsApp could limit or block
   the number. Get legal advice before using it for a business.
-- **Every call is translated unless it is switched off,** including calls that have nothing to do with the shop.
+- **Every call starts with translation off.** The owner switches it on for a customer; other calls stay normal and nothing is sent.
 - **Greetings.** They were written by Claude and need a native speaker's check in each language (`src/languages.ts`).
 - **Voices.** Sarvam has no female Tamil voice and no Malayalam or Odia voices, so those borrow one from another language. Listen first, or
   set others under `voices` in the store config.
 - **Prices.** Numbers said by the owner, and by Hindi customers, are locked before translation. In the other languages only digits are; a
   price said in words is checked afterwards and marked "Check the number". A line whose number is missing, changed or added is not spoken.
 - **Privacy.** Audio goes to Sarvam, and text to Sarvam, Gemini or Claude, depending on which keys are set. Set Sarvam's data retention to
-  0 days. This project keeps no names, words or audio, only call times and counts in `metrics/`.
+  0 days. The greeting says words are not saved only when `NOTHING_KEPT_CONFIRMED=1` is set (see `.env.example`). This project keeps no names, words or audio, only call times and counts in `metrics/`.
 
 ## How it works
 

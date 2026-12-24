@@ -198,6 +198,7 @@ export function createGatewayServer(
       tts: vendors.tts,
       translator: vendors.translator,
       metricsDir: config.metricsDir || undefined,
+      promiseNothingKept: config.promiseNothingKept,
       emit: (event) => safeSendWs(ws, event),
     });
     activeCallSessions.add(session);
@@ -305,6 +306,11 @@ async function main(): Promise<void> {
     }),
   );
   console.log("Call translation is running. Leave this window open while you make calls.");
+  if (!gateway.config.promiseNothingKept) {
+    console.log(
+      "The greeting leaves out \"your words are not saved\". Set NOTHING_KEPT_CONFIRMED=1 in .env once every service you use keeps nothing (see .env.example).",
+    );
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

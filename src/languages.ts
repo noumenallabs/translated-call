@@ -156,6 +156,30 @@ export const CUSTOMER_LINES: Record<CustomerLang, CustomerLines> = {
   },
 };
 
+/**
+ * The greeting's promise that nothing is kept. It is spoken only when the server is told that no service keeps
+ * what is said (NOTHING_KEPT_CONFIRMED, see .env.example); otherwise the sentence is left out.
+ */
+const NOT_SAVED: Record<CustomerLang, string> = {
+  hi: "आपकी बातें सिर्फ़ अनुवाद के लिए इस्तेमाल होंगी, कहीं सेव नहीं की जाएँगी।",
+  ta: "உங்கள் பேச்சு மொழிபெயர்ப்புக்கு மட்டுமே பயன்படும், எங்கும் சேமிக்கப்படாது.",
+  kn: "ನಿಮ್ಮ ಮಾತುಗಳನ್ನು ಅನುವಾದಕ್ಕೆ ಮಾತ್ರ ಬಳಸುತ್ತೇವೆ, ಎಲ್ಲೂ ಉಳಿಸುವುದಿಲ್ಲ.",
+  ml: "നിങ്ങളുടെ വാക്കുകൾ പരിഭാഷയ്ക്ക് മാത്രമേ ഉപയോഗിക്കൂ, എവിടെയും സൂക്ഷിക്കില്ല.",
+  mr: "तुमचे बोलणे फक्त भाषांतरासाठी वापरले जाईल, कुठेही साठवले जाणार नाही.",
+  bn: "আপনার কথা শুধু অনুবাদের জন্য ব্যবহার হবে, কোথাও রাখা হবে না।",
+  gu: "તમારી વાતો ફક્ત અનુવાદ માટે વપરાશે, ક્યાંય સાચવવામાં નહીં આવે.",
+  pa: "ਤੁਹਾਡੀਆਂ ਗੱਲਾਂ ਸਿਰਫ਼ ਅਨੁਵਾਦ ਲਈ ਵਰਤੀਆਂ ਜਾਣਗੀਆਂ, ਕਿਤੇ ਸੰਭਾਲੀਆਂ ਨਹੀਂ ਜਾਣਗੀਆਂ।",
+  od: "ଆପଣଙ୍କ କଥା କେବଳ ଅନୁବାଦ ପାଇଁ ବ୍ୟବହାର ହେବ, କେଉଁଠି ସଞ୍ଚୟ ହେବ ନାହିଁ।",
+};
+
+export function greetingFor(lang: CustomerLang, promiseNothingKept: boolean): string {
+  const greeting = CUSTOMER_LINES[lang].greeting;
+  if (promiseNothingKept) return greeting;
+  const promise = NOT_SAVED[lang];
+  if (!greeting.includes(promise)) throw new Error(`greeting for ${lang} changed: update NOT_SAVED`);
+  return greeting.replace(promise, "").replace(/\s{2,}/g, " ").trim();
+}
+
 /** Short replay requests. Each customer language includes the phrase its greeting teaches. */
 export const SAY_AGAIN: Partial<Record<Lang, readonly string[]>> = {
   en: ["once more", "repeat", "again", "say that again", "say it again"],

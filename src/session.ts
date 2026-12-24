@@ -15,6 +15,7 @@ import {
 import type { LockedNumber } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
+  greetingFor,
   SARVAM_CODE,
   sttCode,
   type CustomerLang,
@@ -179,6 +180,8 @@ export type SessionOptions = {
   turnTakingCapMs?: number;
   /** Optional clock override for deterministic unit tests. */
   now?: () => number;
+  /** Whether the greeting may promise that nothing is saved. Defaults to mock mode, which sends nothing anywhere. */
+  promiseNothingKept?: boolean;
 };
 
 type CachedAudio = {
@@ -234,6 +237,7 @@ export class CallSession {
   private readonly turnTakingCapMs: number;
   private readonly now: () => number;
   private readonly loopGuard = createLoopGuard();
+  private readonly promiseNothingKept: boolean;
 
   private callId = "";
   private parentCallId: string | undefined = undefined;
@@ -306,6 +310,7 @@ export class CallSession {
     this.metricsDir = opts.metricsDir;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
     this.now = opts.now ?? (() => Date.now());
+    this.promiseNothingKept = opts.promiseNothingKept ?? opts.mockMode;
 
     this.shopperLang = opts.store.pair.shopper.language;
     this.stylistLang = opts.store.pair.stylist.language;
@@ -452,7 +457,7 @@ export class CallSession {
         }
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
-        const greetingText = renderTemplate(CUSTOMER_LINES[this.shopperLang].greeting, {
+        const greetingText = renderTemplate(greetingFor(this.shopperLang, this.promiseNothingKept), {
           name: this.shopperName,
         });
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;

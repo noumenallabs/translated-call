@@ -125,7 +125,9 @@ function followCall() {
   if (relay) {
     const { id, state, muted, raw } = relay.call;
     if (!call) {
-      const known = id && saved?.id === id ? saved : { on: true, greeted: [], serverId: undefined };
+      // A new call starts with translation off: the owner switches it on for a customer. Personal calls are never
+      // greeted or sent anywhere unless the owner asks.
+      const known = id && saved?.id === id ? saved : { on: false, greeted: [], serverId: undefined };
       call = { port, id, connected: false, on: known.on, greeted: [...known.greeted], greeting: null, context: [],
         serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, note: '', misses: 0, customerAt: 0 };
     }

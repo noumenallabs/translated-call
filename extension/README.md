@@ -37,10 +37,12 @@ The popup appears by itself.
   Odia) and what you speak (English or Telugu). It remembers your last choice. If you can, choose before the customer answers.
 - **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
 
-**Every call starts translated, whoever it is with.** Switch it off when you call family or a supplier.
+**Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
+and nothing from them is greeted or sent anywhere.
 
-When the customer answers, a computer voice greets them in their language. It says that the call is translated and that their words are
-used only for that. Wait until it ends, then speak in short sentences. Nothing the customer says is sent before that.
+When you switch it on, a computer voice greets the customer in their language and says that the call is translated. It says that their
+words are not saved only when `NOTHING_KEPT_CONFIRMED=1` is set (see `.env.example`). Wait until it ends, then speak in short sentences.
+Nothing the customer says is sent before that.
 
 ## If the popup shows a message
 
