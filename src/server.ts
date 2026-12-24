@@ -15,7 +15,7 @@ import {
   type ClientMessage,
   type ServerEvent,
 } from "./session.ts";
-import { createGeminiLiveTranslator, type LiveTranslator } from "./vendors/gemini-live.ts";
+import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } from "./vendors/gemini-live.ts";
 import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
@@ -82,6 +82,7 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
     shopperName: z.string().max(80).optional(),
     shopperGender: z.enum(["female", "male"]).optional(),
     stylistGender: z.enum(["female", "male"]).optional(),
+    model: z.enum(GEMINI_LIVE_MODELS).optional(),
     pair: z
       .object({
         shopper: z.enum(CUSTOMER_LANGS).optional(),

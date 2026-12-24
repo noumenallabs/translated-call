@@ -147,6 +147,8 @@ export type ClientMessage =
       shopperGender?: Gender;
       stylistGender?: Gender;
       pair?: { shopper?: CustomerLang; stylist?: OwnerLang };
+      /** The live model the owner chose; the translator's own when absent. */
+      model?: string;
       context?: Turn[];
     }
   | { type: "call.greet"; shopperName?: string }
@@ -355,6 +357,7 @@ export class CallSession {
   private paused = false;
   private shopperOpen = false;
   private greetingDone = false;
+  private liveModel: string | undefined;
   private notices = new Set<Lang>();
   private duckOriginal = false;
   private status: SessionStatus = "idle";
@@ -518,6 +521,7 @@ export class CallSession {
       speaker: direction,
       speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
       storeWords: this.store.storeWords,
+      model: this.liveModel,
       onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
     });
     return true;
@@ -839,6 +843,7 @@ export class CallSession {
         this.shopperGender = msg.shopperGender ?? this.store.pair.shopper.gender;
         this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
         this.shopperName = (msg.shopperName ?? "").trim();
+        this.liveModel = msg.model;
 
         // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
         this.context = Array.isArray(msg.context)

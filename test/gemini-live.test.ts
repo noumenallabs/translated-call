@@ -634,6 +634,20 @@ describe("when the default model is refused for quota", () => {
   });
 });
 
+describe("the model chosen in the popup", () => {
+  it("is used in place of the translator's own", async () => {
+    const g = await fakeGemini();
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: () => {},
+      model: "gemini-4-live-translate",
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    assert.equal(g.sockets[0]!.received[0].setup.model, "models/gemini-4-live-translate");
+    stream.close();
+    g.close();
+  });
+});
+
 describe("a time said in words", () => {
   it("passes the same one and blocks another", () => {
     assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);

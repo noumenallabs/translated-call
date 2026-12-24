@@ -51,6 +51,12 @@ When you switch it on, a computer voice greets the customer in their language an
 words are not saved only when `NOTHING_KEPT_CONFIRMED=1` is set (see `.env.example`). Wait until it ends, then speak in short sentences.
 Nothing the customer says is sent before that.
 
+## Choosing the translation model
+
+Open the list in the popup (the language name) and pick under **Translation model**. It applies at once, also during a
+call, and is remembered. Gemini Live 1 has a small free allowance; when Google refuses it, Gemini 3.8 Live is used
+instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes in tests.
+
 ## If the popup shows a message
 
 | Message | What to do |

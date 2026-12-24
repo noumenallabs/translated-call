@@ -6,6 +6,7 @@ const SERVER = 'ws://127.0.0.1:8080/ws';
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
+const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate'];
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -24,7 +25,7 @@ const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en' };
+const langs = { customerLang: 'hi', ownerLang: 'en', model: MODELS[0] }; // everything chosen in the popup
 let unavailable = []; // customer languages the translator says it can't do
 let saved = null; // { id, on, greeted, serverId }: enough to pick the call up again if this worker is restarted
 
@@ -38,7 +39,7 @@ let attempts = 0;
 let retryTimer, patienceTimer, noteTimer, greetingTimer;
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'model']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
@@ -115,11 +116,12 @@ function fromRelay(port, m) {
   }
 }
 
-function setLangs({ customerLang, ownerLang }) {
-  const before = langs.customerLang + langs.ownerLang;
+function setLangs({ customerLang, ownerLang, model }) {
+  const before = Object.values(langs).join();
+  if (MODELS.includes(model)) langs.model = model;
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
-  return before !== langs.customerLang + langs.ownerLang;
+  return before !== Object.values(langs).join();
 }
 
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
@@ -384,10 +386,10 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
-  const { customerLang, ownerLang } = langs;
+  const { customerLang, ownerLang, model } = langs;
   if (pair?.customerLang === customerLang) {
-    if (pair.ownerLang === ownerLang) return;
-    // Only the owner's language changed. Let the greeting finish; voiceEnded comes back here.
+    if (pair.ownerLang === ownerLang && pair.model === model) return;
+    // Only the owner's language or the model changed. Let the greeting finish; voiceEnded comes back here.
     if (call.greeting) return;
   }
   if (pair) {
@@ -398,13 +400,14 @@ function startSession() {
     link.voices.clear();
   }
   if (call.greeting && call.greeting.lang !== customerLang) cancelGreeting();
-  link.pair = { customerLang, ownerLang };
+  link.pair = { customerLang, ownerLang, model };
   link.open = false;
   link.quiet = false;
   call.customerAt = Date.now();
   send({
     type: 'call.start',
     pair: { shopper: customerLang, stylist: ownerLang },
+    model,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
@@ -457,7 +460,8 @@ function voiceEnded({ to, id }) {
   call.greeting = null;
   call.greeted.push(g.lang);
   save();
-  if (link?.pair?.customerLang === g.lang && link.pair.ownerLang === langs.ownerLang) hearCustomer();
+  const { pair } = link ?? {};
+  if (pair?.customerLang === g.lang && pair.ownerLang === langs.ownerLang && pair.model === langs.model) hearCustomer();
   else update();
 }
 

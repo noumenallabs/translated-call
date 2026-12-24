@@ -41,7 +41,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 5. If translation breaks (server gone or crashing, extension reloaded, a late greeting, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
-6. No text, names or audio are stored or logged. Only the two languages are remembered (`chrome.storage.local`).
+6. No text, names or audio are stored or logged. Only the two languages and the chosen model are remembered (`chrome.storage.local`).
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, on/off and which languages were greeted, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 
@@ -70,11 +70,11 @@ To the page, `{ __tc: 'ext', type, ... }`:
 
 The relay forwards the page's messages as they are. After a reconnect `set` can arrive before `call`.
 If the port stays closed for 2 seconds the relay itself gives the owner's own voice back and shows "Translation stopped". It also sends `{ type: 'window', kind: 'tab' \| 'popout' }` when it connects,
-and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang? }`. The background sends the page's messages above plus:
+and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, model? }`. The background sends the page's messages above plus:
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do) |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `model` (the Gemini model chosen in the popup, sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL` and Sarvam ignores it), `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do) |
 | `level` | `value` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.

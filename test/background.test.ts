@@ -322,11 +322,27 @@ it("greets in a new customer language, once each, and not for a new owner langua
   await until(() => worker.count("call.greeting_done") === 4, "back to Hindi");
   assert.equal(tab.greetings().length, 2);
   assert.deepEqual(sessions(), ["hi-en", "hi-te", "ta-te", "hi-te"]);
-  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te" });
+  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", model: "gemini-live-1" });
 
   tab.send({ type: "set", customerLang: "klingon" });
   await sleep(50);
   assert.equal(sessions().length, 4);
+});
+
+it("starts a new session for another model, without greeting again", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  const models = () => worker.sent.filter((m) => m.type === "call.start").map((m) => m.model);
+
+  tab.send({ type: "set", model: "gemini-3.8-live" });
+  await until(() => worker.count("call.greeting_done") === 2, "open again");
+  assert.deepEqual(models(), ["gemini-live-1", "gemini-3.8-live"]);
+  assert.equal(tab.greetings().length, 1);
+  assert.equal(worker.storage.local.model, "gemini-3.8-live");
+
+  tab.send({ type: "set", model: "made-up" });
+  await sleep(50);
+  assert.equal(models().length, 2);
 });
 
 it("doesn't cut the greeting short when only the owner's language changes during it", async () => {

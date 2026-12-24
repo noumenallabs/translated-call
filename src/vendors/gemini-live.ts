@@ -36,6 +36,10 @@ const AFTER_COMPLETE_MS = 400;
 /** Odia is not in Google's published list, so those calls stay on the Sarvam pipeline. */
 const SUPPORTED: ReadonlySet<Lang> = new Set(["en", "te", "hi", "ta", "kn", "ml", "mr", "bn", "gu", "pa"]);
 
+/** The models the owner can choose between in the popup, which names them (extension/popup.js). */
+export const GEMINI_LIVE_MODELS = ["gemini-live-1", "gemini-3.8-live", "gemini-4-live-translate"] as const;
+export type GeminiLiveModel = (typeof GEMINI_LIVE_MODELS)[number];
+
 export type LiveEvent =
   /** The transcripts are the line so far, so the caller can spot an amount before playing it. */
   | { type: "audio"; pcm16: Buffer; sampleRate: number; sourceText: string; translatedText: string }
@@ -57,6 +61,8 @@ export type LiveOpenOptions = {
   speakerGender: Gender;
   /** Names of the shop's things, to be kept as they are. */
   storeWords?: string[];
+  /** The owner's choice for this call, in place of the translator's own model. */
+  model?: string;
   onEvent: (e: LiveEvent) => void;
 };
 
@@ -168,8 +174,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
   const turnGapMs = opts.turnGapMs ?? 1500;
   const setupTimeoutMs = opts.setupTimeoutMs ?? 5000;
 
-  const fallback = FALLBACKS[model];
-  let refusedUntil = 0;
+  const refusedUntil = new Map<string, number>();
 
   return {
     supports: (src, dst) => SUPPORTED.has(src) && SUPPORTED.has(dst),
@@ -181,15 +186,17 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
   }
 
   function openWithFallback(options: LiveOpenOptions): LiveStream {
-    if (!fallback) return openModel(model, options);
-    if (Date.now() < refusedUntil) return openModel(fallback, options);
+    const chosen = options.model ?? model;
+    const fallback = FALLBACKS[chosen];
+    if (!fallback) return openModel(chosen, options);
+    if (Date.now() < (refusedUntil.get(chosen) ?? 0)) return openModel(fallback, options);
     let closed = false;
-    let stream = openModel(model, {
+    let stream = openModel(chosen, {
       ...options,
       onEvent: (e) => {
         if (e.type !== "failed" || closed) return options.onEvent(e);
-        console.warn(`gemini-live: ${model} is not answering, using ${fallback}`);
-        refusedUntil = Date.now() + REFUSED_FOR_MS;
+        console.warn(`gemini-live: ${chosen} is not answering, using ${fallback}`);
+        refusedUntil.set(chosen, Date.now() + REFUSED_FOR_MS);
         stream = openModel(fallback, options);
       },
     });
