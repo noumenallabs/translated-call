@@ -182,6 +182,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
           pending = outBuf;
         }
       } finally {
+        await reader.cancel().catch(() => {}); // a listener that stopped early leaves the connection open
         reader.releaseLock();
       }
 

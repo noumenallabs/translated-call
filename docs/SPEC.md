@@ -1,5 +1,7 @@
 # Spec: Store-side interpreter for WhatsApp video shopping calls
 
+> **Update, Dec 22 2026:** this document describes the first design, with a separate interpreter page, virtual audio cables and Cloud Run. All three are gone: translation now runs inside WhatsApp Web, with a server on the owner's computer. See `EXTENSION.md`. The page, routing, access and deployment parts (sections 4, 5, 6.1 to 6.3, 7.8, 8 and 9.2) no longer apply, and the languages have changed (see the README). The pipeline, timing, privacy and testing sections still do.
+
 Version 1.2 · Dec 21 2026 · Status: reviewed, ready to build after week 0 (v1.2 adds a web check for newer options, section 19)
 v1.0 was reviewed by an independent reviewer with no context from the planning chat. Every change is listed in section 18, with the findings not taken and why.
 Owner: Hemanth (Noumenal Labs). Context: a friend's idea for stores that sell to shoppers who speak another Indian language.

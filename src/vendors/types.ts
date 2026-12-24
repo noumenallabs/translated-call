@@ -60,6 +60,8 @@ export type TranslationResult = {
   durationMs: number;
   fallbackUsed: boolean;
   error?: string;
+  /** With "failed": the line was held back because of its numbers; the service itself works. */
+  reason?: "number";
 };
 
 export type TranslatorService = {

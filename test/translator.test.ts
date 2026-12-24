@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Candidate } from "../src/candidates/types.ts";
+import type { Lang } from "../src/languages.ts";
 import type { TranslateInput } from "../src/prompt.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
 
@@ -150,57 +151,49 @@ describe("createTranslator", () => {
     assert.equal(res.error.includes(secretLine), false);
   });
 
-  it("flags check_number when placeholder is missing", async () => {
-    const primary = makeCandidate("p", async () => "कीमत बहुत कम है");
-    const tr = createTranslator({ primary, timeoutMs: 500 });
-    const res = await tr.translate({
-      direction: "shopper",
-      src: "te",
-      dst: "hi",
-      speakerGender: "female",
-      listenerGender: "female",
-      text: "ధర ₹15,000",
-      context: [],
-    });
+  const ask = (tr: ReturnType<typeof createTranslator>, text: string, src: Lang = "en", dst: Lang = "hi") =>
+    tr.translate({ direction: "stylist", src, dst, speakerGender: "female", listenerGender: "female", text, context: [] });
 
-    assert.equal(res.fallbackUsed, false);
-    assert.deepEqual(res.flags, ["check_number"]);
-    assert.equal(res.numbers[0]?.value, 15000);
+  it("never returns a translation with a lost, changed, repeated or invented number", async () => {
+    const cases: Array<[text: string, wrong: string]> = [
+      ["500 rupees", "पाँच हज़ार"],
+      ["700 rupees", "ठीक है"],
+      ["100 rupees", "900 नहीं, ⟦N1⟧"],
+      ["100 rupees", "नौ सौ नहीं, ⟦N1⟧"],
+      ["100 rupees", "⟦N1⟧ और ⟦N1⟧"],
+      ["100 rupees", "⟦N1⟧ ⟦N9⟧"],
+      ["100 rupees", "⟦N1⟧ हज़ार"],
+      ["100 rupees", "⟦N1"],
+      ["it is ready", "₹५०० में तैयार है"],
+    ];
+    for (const [text, wrong] of cases) {
+      const primary = makeCandidate("p", async () => wrong);
+      const alone = await ask(createTranslator({ primary }), text);
+      assert.deepEqual([alone.flags, alone.translatedText, alone.error], [["failed"], "", "primary:numbers_changed"], wrong);
+
+      const fallback = makeCandidate("f", async (x) => `जी ${x.text}`);
+      const saved = await ask(createTranslator({ primary, fallback }), text);
+      assert.deepEqual([saved.flags, saved.fallbackUsed], [["fallback"], true], wrong);
+
+      const both = await ask(createTranslator({ primary, fallback: primary }), text);
+      assert.deepEqual([both.flags, both.translatedText], [["failed"], ""], wrong);
+    }
   });
 
-  it("flags check_number when placeholder is duplicated", async () => {
-    const primary = makeCandidate("p", async () => "कीमत ⟦N1⟧ और ⟦N1⟧ है");
-    const tr = createTranslator({ primary, timeoutMs: 500 });
-    const res = await tr.translate({
-      direction: "shopper",
-      src: "te",
-      dst: "hi",
-      speakerGender: "female",
-      listenerGender: "female",
-      text: "ధర ₹15,000",
-      context: [],
-    });
-
-    assert.deepEqual(res.flags, ["check_number"]);
-    assert.equal(res.displayText, "कीमत ₹15,000 और ₹15,000 है");
+  it("flags an amount in words that couldn't be locked, and speaks it only with a number", async () => {
+    const say = (out: string) => ask(createTranslator({ primary: makeCandidate("p", async () => out) }), "पाचशे रुपये", "mr", "en");
+    assert.deepEqual((await say("500 rupees")).flags, ["check_number"]);
+    assert.deepEqual((await say("five hundred rupees")).flags, ["check_number"]);
+    assert.deepEqual((await say("5,000 rupees")).flags, ["failed"]);
+    assert.deepEqual((await say("rupees")).flags, ["failed"]);
   });
 
-  it("flags check_number when placeholder is unknown and strips stray bracket marker from spoken text", async () => {
-    const primary = makeCandidate("p", async () => "कीमत ⟦N1⟧ ⟦N9⟧ है");
-    const tr = createTranslator({ primary, timeoutMs: 500 });
-    const res = await tr.translate({
-      direction: "shopper",
-      src: "te",
-      dst: "hi",
-      speakerGender: "female",
-      listenerGender: "female",
-      text: "ధర ₹15,000",
-      context: [],
-    });
-
-    assert.deepEqual(res.flags, ["check_number"]);
-    assert.equal(res.translatedText.includes("⟦N9⟧"), false);
-    assert.match(res.translatedText, /₹15,000/);
+  it("doesn't wait for a translator that ignores its signal", async () => {
+    const primary = makeCandidate("p", () => new Promise(() => {}));
+    const tr = createTranslator({ primary, timeoutMs: 20 });
+    const keepAlive = setTimeout(() => {}, 1000);
+    assert.equal((await ask(tr, "hello")).error, "primary:timeout");
+    clearTimeout(keepAlive);
   });
 
   it("short-circuits blank input without calling primary", async () => {

@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { parseCsv } from "../csv.ts";
 import { lockNumbers } from "../numbers.ts";
 import type { Candidate } from "../candidates/types.ts";
-import type { Lang, TranslateInput } from "../prompt.ts";
+import { DEMO_LINES, LANGS, type Lang } from "../languages.ts";
+import type { TranslateInput } from "../prompt.ts";
 import { DEFAULT_TTS_SAMPLE_RATE, normalizePcmLoudness } from "./sarvam-tts.ts";
 import type { Direction, SttEvent, SttProvider, SttStream, TtsChunk, TtsProvider } from "./types.ts";
 
@@ -133,6 +134,15 @@ function loadDictionary(csvPath?: string | URL): {
       registerPair(other, p.lang, p.ref, p.src);
       if (p.lang === "te") teSamples.push(p.src);
       else hiSamples.push(p.src);
+    }
+  }
+
+  // Demo lines: every language to every other, so any owner/customer pair can be tried offline.
+  for (const src of LANGS) {
+    for (const dst of LANGS) {
+      if (src === dst) continue;
+      registerPair(src, dst, DEMO_LINES[src].askPrice, DEMO_LINES[dst].askPrice);
+      registerPair(src, dst, DEMO_LINES[src].price, DEMO_LINES[dst].price);
     }
   }
 
@@ -272,7 +282,7 @@ export function createMockVendors(opts: MockVendorsOptions = {}): MockVendors {
 
     // Fallback text for unseen lines keeps every placeholder intact so number lock passes.
     const prefix = isFallback && fallbackPrefix
-      ? (x.dst === "hi" ? "कृपया देखिए: " : "దయచేసి చూడండి: ")
+      ? "[fallback] "
       : "";
     return `${prefix}${x.text}`;
   };

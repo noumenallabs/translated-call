@@ -1,44 +1,61 @@
-# Translated Call bridge (Chrome extension)
+# Call translation for WhatsApp Web
 
-Runs the call in **WhatsApp Web in Chrome** instead of WhatsApp for Windows, so the store laptop
-needs **no virtual audio cables (VB-CABLE), drivers or licences**.
+A small Chrome extension. When you are on a call in WhatsApp Web, it shows a popup on the call and translates both ways.
+It works together with a program on the same computer, which has to be running.
 
-What it does, only on `web.whatsapp.com`:
+## Set it up (once)
 
-- **Mic swap.** When WhatsApp Web asks for the microphone, it gets a track that carries only the
-  interpreter's Telugu voice and chime. The stylist's raw Hindi never reaches the call. The camera is untouched.
-- **Shopper tap.** The shopper's voice from the call is resampled to 16 kHz and sent to the interpreter page.
-- **Ducking.** WhatsApp Web still plays the shopper into the stylist's headset; the interpreter lowers it to 30% while Hindi plays.
+You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a Sarvam account.
 
-The stylist's mic and headset are whatever is plugged in. If nothing is chosen, the page uses the most recently
-plugged-in mic, or the system default, and switches if a headset is plugged in or out during a call.
+1. **Install Node.js** from [nodejs.org](https://nodejs.org), version 22.18 or newer. Download this project and unzip it.
+2. **Add your key.** In the project folder, make a copy of the file `.env.example` and name it `.env`. Open it in a text editor and
+   paste your Sarvam key after `SARVAM_API_KEY=`. In the Sarvam dashboard, set data retention to "No retention (0 days)".
+3. **Start the program.** Open a terminal in the project folder. The first time, type `npm install`. Then type `npm start`.
+   It says "Call translation is running". Leave that window open while you make calls.
+4. **Add the extension.** In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose this
+   `extension` folder.
+5. Open `https://web.whatsapp.com`, or reload it if it was already open.
 
-Nothing is stored. Audio only moves between the WhatsApp Web tab and the interpreter tab in the same Chrome.
+Each day after that, you only need step 3 (`npm start`).
 
-## Install (once per laptop)
+## Try it with a spare number first
 
-1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick this `extension/` folder.
-2. The interpreter page must be opened from `http://localhost` or `http://127.0.0.1` (run `npm start` on the laptop).
-   If the gateway runs on Cloud Run instead, add its exact origin (for example `https://tc-gateway-xxxx.a.run.app/*`)
-   to the `console-relay.js` entry under `content_scripts` in `manifest.json`, then reload the extension.
-   Don't use a wildcard such as `https://*.run.app/*`: any page on that domain could then send audio into the call.
-3. In the same Chrome, open `https://web.whatsapp.com` and sign in with the store's WhatsApp.
-   If WhatsApp Web was already open, reload it after loading the extension.
+WhatsApp doesn't know about this extension and hasn't approved it. Its terms restrict software that changes how WhatsApp works, so it
+could limit or block the number you use. Start with a spare number, not the shop's main one, and call a friend.
+On that first call, check that:
 
-## Each call
+- your friend hears the greeting, and then only the translated voice, not your own voice;
+- you hear your friend's words in your language;
+- switching off gives a normal call.
 
-1. Open the interpreter page and run the self-test. Steps 1–2 now check "extension connected" and "WhatsApp Web tab open".
-2. Start the interpreter, then start the video call **from WhatsApp Web**.
-3. Allow the camera and mic when Chrome asks. WhatsApp shows the mic as "MediaStreamAudioDestinationNode"; that is expected.
+## On a call
 
-## Check on the first real call
+The popup appears by itself.
 
-This has been tested against a stand-in WebRTC call page, not real WhatsApp Web. On the first real call, confirm:
+- **Moving bars:** they follow the voices on the call.
+- **Languages:** click to choose what the customer speaks (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi or
+  Odia) and what you speak (English or Telugu). It remembers your last choice. If you can, choose before the customer answers.
+- **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
 
-- [ ] The phone hears the Telugu greeting and **does not** hear the stylist speaking Hindi.
-- [ ] The interpreter page's shopper level meter moves when the phone speaks, and her lines get translated.
-- [ ] The shopper's voice in the headset drops while Hindi plays.
-- [ ] The same works with the WhatsApp **Business** account the store uses.
+**Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
+and nothing from them is greeted or sent anywhere.
 
-If WhatsApp Web changes how it sets up calls, the hooks in `whatsapp-main.js` may stop working.
-The self-test then still shows the WhatsApp tab as open, but the meter stays flat during the call.
+When you switch it on, a computer voice greets the customer in their language and says that the call is translated. It says that their
+words are not saved only when `NOTHING_KEPT_CONFIRMED=1` is set (see `.env.example`). Wait until it ends, then speak in short sentences.
+Nothing the customer says is sent before that.
+
+## If the popup shows a message
+
+| Message | What to do |
+|---|---|
+| Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
+| Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
+| Greeting is delayed | The customer hears your own voice until the greeting is ready. It then starts by itself. |
+| Greeting didn't play | Translation has switched off and the customer hears your own voice. Switch on to try again. |
+| Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
+| Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
+| Reconnecting | Wait a few seconds, then say it again. |
+| Check the number | A price or size may be wrong. Confirm it with the customer. |
+| Not translated. Say it again | The customer didn't hear your last sentence. |
+| Missed that. Ask them again | The customer's last sentence couldn't be translated. |
+| Translation stopped, Stopped. Reload the tab later | Reload WhatsApp Web after the call. |

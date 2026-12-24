@@ -2,7 +2,7 @@
   "name": "translated-call",
   "private": true,
   "version": "0.1.0",
-  "description": "Store-laptop interpreter for translated WhatsApp video shopping calls. Week 0: translator bake-off.",
+  "description": "Translates WhatsApp Web calls: a Chrome extension and the server it uses on the same computer.",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -13,6 +13,7 @@
     "score": "node scripts/score.ts",
     "models": "node --env-file-if-exists=.env scripts/models.ts",
     "test": "node --test test/*.test.ts",
+    "test:extension": "node --test test/extension/*/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev:mock": "MOCK_MODE=1 node src/server.ts"

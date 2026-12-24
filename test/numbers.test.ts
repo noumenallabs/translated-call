@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lockNumbers, checkPlaceholders, restoreNumbers } from "../src/numbers.ts";
+import type { Lang } from "../src/languages.ts";
+import { checkNumbers, lockNumbers, checkPlaceholders, hasUnlockedNumberWord, restoreNumbers } from "../src/numbers.ts";
 
 const values = (s: string) => lockNumbers(s).numbers.map((n) => n.value);
 
@@ -116,3 +117,135 @@ test("Telugu fused suffix and ordinal metadata", () => {
   assert.deepEqual(values("ఒక గ్రాము జరీ"), [1]);
 });
 
+
+test("numbers that don't form one amount are never added together", () => {
+  assert.deepEqual(values("twelve fifty"), [1250]);
+  assert.deepEqual(values("one fifty rupees"), [150]);
+  assert.deepEqual(values("two twenty five"), [225]);
+  assert.deepEqual(values("twenty five"), [25]);
+  assert.deepEqual(values("eighteen thousand five hundred"), [18500]);
+  assert.deepEqual(values("eighteen five hundred"), [18, 500]);
+  assert.deepEqual(values("2 3 days"), [2, 3]);
+  assert.deepEqual(values("चार पाँच दिन"), [4, 5]);
+  assert.deepEqual(values("2 thousand 500"), [2500]);
+  assert.deepEqual(values("5 point 5 meters"), [5.5]);
+});
+
+test("English 'and a half' is part of the number, and a plain 'and' is not", () => {
+  assert.deepEqual(values("five and a half metres"), [5.5]);
+  assert.deepEqual(values("5 and a half metres"), [5.5]);
+  assert.deepEqual(values("one and a half lakh rupees"), [150000]);
+  assert.deepEqual(values("two thousand and five"), [2005]);
+  assert.equal(lockNumbers("five and six metres", "en").masked, "⟦N1⟧ and ⟦N2⟧ metres");
+});
+
+test("digits lock in every customer language's script", () => {
+  for (const s of ["१८,५००", "১৮,৫০০", "੧੮,੫੦੦", "૧૮,૫૦૦", "୧୮,୫୦୦", "௧௮,௫௦௦", "౧౮,౫౦౦", "೧೮,೫೦೦", "൧൮,൫൦൦"]) {
+    assert.deepEqual(values(`₹${s}`), [18500], s);
+  }
+});
+
+test("languages without number words lock digits only, and flag amounts in words", () => {
+  const locked = (s: string, lang: Lang) => {
+    const { masked, numbers } = lockNumbers(s, lang);
+    return { values: numbers.map((n) => n.value), flag: hasUnlockedNumberWord(masked, lang) };
+  };
+  // Must not become "पंधरा" + 1,000.
+  assert.deepEqual(locked("पंधरा हजार रुपये", "mr"), { values: [], flag: true });
+  assert.deepEqual(locked("₹15,000 ला द्याल का?", "mr"), { values: [15000], flag: false });
+  assert.deepEqual(locked("15 ஆயிரம் சரியா?", "ta"), { values: [15], flag: false });
+  assert.deepEqual(locked("பதினைந்தாயிரம் சரியா?", "ta"), { values: [], flag: true });
+  assert.deepEqual(locked("ಹದಿನೈದು ಸಾವಿರ", "kn"), { values: [], flag: true });
+  assert.deepEqual(locked("പതിനയ്യായിരം രൂപ", "ml"), { values: [], flag: true });
+  assert.deepEqual(locked("നല്ലതായിരുന്നു", "ml"), { values: [], flag: false }); // "it was good"
+  assert.deepEqual(locked("પંદર હજાર", "gu"), { values: [], flag: true });
+  assert.deepEqual(locked("ਪੰਦਰਾਂ ਹਜ਼ਾਰ", "pa"), { values: [], flag: true });
+  assert.deepEqual(locked("পনেরো হাজার", "bn"), { values: [], flag: true });
+  assert.deepEqual(locked("ପନ୍ଦର ହଜାର", "od"), { values: [], flag: true });
+  assert.deepEqual(locked("अठारह हज़ार पाँच सौ", "hi"), { values: [18500], flag: false });
+});
+
+test("ranges, phone numbers and years are not turned into one wrong amount", () => {
+  const spoken = (s: string, lang: Lang) => {
+    const { masked, numbers, unsure } = lockNumbers(s, lang);
+    return [restoreNumbers(masked, numbers), !!unsure];
+  };
+  // 500 to 600, not 5 and 600: left in words for the translator, and flagged
+  for (const [s, lang] of [["पाँच छह सौ रुपये", "hi"], ["पाँच से छह सौ", "hi"], ["दो तीन सौ", "hi"], ["5-6 हज़ार", "hi"], ["five six hundred", "en"], ["ఐదు ఆరు వందలు", "te"]] as const) {
+    assert.deepEqual(spoken(s, lang), [s, true], s);
+  }
+  assert.deepEqual(spoken("ten twenty pieces", "en"), ["10, 20 pieces", true]);
+  assert.deepEqual(spoken("चार-पाँच दिन", "hi"), ["4-5 दिन", false]);
+  assert.deepEqual(spoken("ten fifty", "en"), ["1,050", false]);
+  assert.deepEqual(spoken("call 9876543210", "en"), ["call 9876543210", false]);
+  assert.deepEqual(spoken("call 09876 543210", "en"), ["call 09876, 543210", false]);
+  assert.deepEqual(spoken("in 2025", "en"), ["in 2025", false]);
+  assert.deepEqual(spoken("2025 rupees", "en"), ["₹2,025", false]);
+  assert.deepEqual(spoken("सत्ताइसवां हज़ार", "hi")[1], true); // "<unknown word> thousand"
+});
+
+test("Telugu and Hindi amounts written as one word, and quarters", () => {
+  const cases: Array<[string, number]> = [
+    ["పదిహేనొందలు", 1500], ["ఐదొందలకి", 500], ["పదివేలు", 10000], ["రెండువందల", 200], ["నూట యాభై", 150], ["నూటయాభై", 150],
+    ["లక్షన్నర", 150000], ["पांचसौ", 500], ["सवा सौ", 125], ["सवा लाख", 125000], ["पौने दो सौ", 175], ["चौदा हज़ार", 14000],
+    ["15k", 15000], ["1.1 lakh", 110000],
+  ];
+  for (const [s, value] of cases) assert.deepEqual(values(s), [value], s);
+  assert.deepEqual(values("that is a good point"), []);
+});
+
+test("common amounts in the other languages are flagged", () => {
+  const amounts: Array<[Lang, string]> = [
+    ["mr", "पंधराशे"], ["mr", "पाचशे"], ["mr", "पन्नास रुपये"], ["bn", "পাঁচশো"], ["bn", "পনেরোশো"], ["gu", "પાંચસો"], ["gu", "પંદરસો"],
+    ["ml", "അഞ്ഞൂറ്"], ["ml", "അമ്പത്"], ["ta", "தொண்ணூறு"], ["ta", "ஐநூறு"], ["kn", "ಐವತ್ತು"], ["kn", "ಐನೂರು"], ["pa", "ਪੰਜ ਸੌ"], ["od", "ପାଞ୍ଚଶହ"],
+  ];
+  for (const [lang, s] of amounts) assert.equal(hasUnlockedNumberWord(lockNumbers(s, lang).masked, lang), true, s);
+  const others: Array<[Lang, string]> = [["bn", "এটা ভালো নয়"], ["kn", "ಲಕ್ಷಣವಾಗಿದೆ"], ["ta", "ஒரு நிமிடம்"], ["mr", "एक मिनिट"], ["gu", "આ નવું છે"]];
+  for (const [lang, s] of others) assert.equal(hasUnlockedNumberWord(s, lang), false, s);
+});
+
+test("a translation may be spoken only with the numbers that were said", () => {
+  const cases: Array<[said: string, src: Lang, translation: string, dst: Lang, ok: boolean]> = [
+    ["500 rupees", "en", "कीमत पाँच हज़ार", "hi", false],
+    ["700 rupees", "en", "ठीक है", "hi", false],
+    ["100 rupees", "en", "900 नहीं, ⟦N1⟧", "hi", false],
+    ["show this one", "en", "यह एक दिखा दो", "hi", true],
+    ["please show", "en", "दिखा दो जी", "hi", true],
+    ["one minute", "en", "ஒரு நிமிடம்", "ta", true],
+    ["the saree", "en", "ஒரு புடவை", "ta", true],
+    ["the price is ₹500", "en", "விலை ஐந்நூறு ரூபாய்", "ta", false],
+    ["okay", "en", "ஐம்பது ரூபாய்", "ta", false],
+    ["okay", "en", "അമ്പത് രൂപ", "ml", false],
+    ["okay", "en", "পাঁচশো টাকা", "bn", false],
+    ["okay", "en", "এটা ভালো নয়", "bn", true],
+    ["okay", "en", "૫૦૦", "gu", false],
+    ["पाचशे रुपये", "mr", "500 rupees", "en", true],
+    ["पाचशे रुपये", "mr", "five hundred rupees", "en", true],
+    ["पाचशे रुपये", "mr", "5,000 rupees", "en", false],
+    ["पाचशे रुपये", "mr", "ok rupees", "en", false],
+    ["पंधरा हजार", "mr", "fifteen thousand", "en", true],
+    ["पंधरा हजार पाचशे", "mr", "15,500", "en", true],
+    ["दोन तीन हजार", "mr", "2,000 to 3,000", "en", true],
+    ["दोन तीन हजार", "mr", "two to three thousand", "en", true],
+    ["फक्त हजार रुपये", "mr", "only 1,000 rupees", "en", true],
+    ["15 ஆயிரம்", "ta", "⟦N1⟧ thousand", "en", true],
+    ["15 ஆயிரம்", "ta", "₹⟦N1⟧", "en", false],
+    ["பதினைந்தாயிரம்", "ta", "15,000", "te", true],
+    ["பதினைந்தாயிரம்", "ta", "fifteen thousand", "en", true],
+    ["five six hundred rupees", "en", "पाँच सौ से छह सौ रुपये", "hi", true],
+    ["five six hundred rupees", "en", "500-600", "hi", true],
+    ["five six hundred rupees", "en", "ஐந்நூறு அறுநூறு", "ta", true],
+    ["five six hundred rupees", "en", "5,600 रुपये", "hi", false],
+    ["500 now 500 later", "en", "⟦N1⟧ अभी ⟦N1⟧ बाद", "hi", true],
+    ["500 only", "en", "⟦N1⟧ सिर्फ ⟦N1⟧", "hi", false],
+    ["मूक दोन साड्या", "mr", "two sarees", "en", true],
+    ["రెండు చీరలు", "te", "two sarees", "en", false],
+    ["ಈ ಸೀರೆ ಲಕ್ಷಣವಾಗಿದೆ", "kn", "This saree is beautiful", "en", true],
+    ["దీనిలో సగం", "te", "half of it", "en", true],
+    ["three pieces", "en", "⟦N1⟧ ਪੀਸ", "pa", true],
+  ];
+  for (const [said, src, translation, dst, ok] of cases) {
+    const { masked, numbers } = lockNumbers(said, src);
+    assert.equal(checkNumbers(translation, numbers, masked, src, dst), ok, `${said} -> ${translation}`);
+  }
+});
