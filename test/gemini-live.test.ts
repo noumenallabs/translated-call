@@ -86,9 +86,11 @@ describe("Gemini Live Translate stream", () => {
     const events: LiveEvent[] = [];
     const live = createGeminiLiveTranslator({ apiKey: "k", url: "ws://127.0.0.1:1" });
     const stream = live.open({ source: "hi", target: "en", speaker: "shopper", speakerGender: "female", onEvent: (e) => events.push(e) });
-    await sleep(50);
-    stream.sendAudio(loud);
-    await until(() => events.length > 0);
+    // Both the default model and its stand-in have to fail first.
+    for (let i = 0; i < 50 && !events.length; i++) {
+      stream.sendAudio(loud);
+      await sleep(20);
+    }
     assert.equal(events[0]!.type, "failed");
     stream.close();
   });
@@ -556,6 +558,34 @@ describe("a model that answers at the pace it speaks", () => {
       ["एक", "दो", "तीन"],
     );
     stream.close();
+    g.close();
+  });
+});
+
+describe("when the default model is refused for quota", () => {
+  it("carries on with gemini-3.8-live, and starts there next time", async () => {
+    const g = await fakeGemini();
+    g.server.on("connection", (ws) =>
+      ws.on("message", (d) => {
+        const setup = JSON.parse(d.toString()).setup;
+        if (setup?.model === "models/gemini-live-1") ws.close(1011, "You exceeded your current quota");
+      }),
+    );
+    const events: LiveEvent[] = [];
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url });
+    const options = {
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e: LiveEvent) => events.push(e),
+    } as const;
+    const asked = () => g.sockets.map((s) => s.received[0]?.setup.model);
+    const stream = live.open(options);
+    await until(() => asked().includes("models/gemini-3.8-live"));
+    const before = g.sockets.length;
+    const next = live.open(options);
+    await until(() => asked().length > before && Boolean(asked().at(-1)));
+    assert.equal(asked().at(-1), "models/gemini-3.8-live");
+    assert.equal(events.length, 0);
+    stream.close();
+    next.close();
     g.close();
   });
 });

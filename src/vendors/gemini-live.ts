@@ -17,6 +17,13 @@ import { createUtteranceQueue, type Utterance } from "./utterances.ts";
 export const GEMINI_LIVE_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-1";
+/**
+ * Google caps gemini-live-1 much harder on the free tier: a few dozen short sessions used it up. A
+ * direction it refuses carries on with this model.
+ */
+const FALLBACKS: Readonly<Record<string, string>> = { "gemini-live-1": "gemini-3.8-live" };
+/** How long a refused model is left alone before it is tried again. */
+const REFUSED_FOR_MS = 10 * 60_000;
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
@@ -153,14 +160,42 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
   const turnGapMs = opts.turnGapMs ?? 1500;
   const setupTimeoutMs = opts.setupTimeoutMs ?? 5000;
 
+  const fallback = FALLBACKS[model];
+  let refusedUntil = 0;
+
   return {
     supports: (src, dst) => SUPPORTED.has(src) && SUPPORTED.has(dst),
-
-    open: (options) => (SPOKEN_PACE_MODELS.test(model) ? openInTurns(options) : connection(options)),
+    open: openWithFallback,
   };
 
+  function openModel(name: string, options: LiveOpenOptions): LiveStream {
+    return SPOKEN_PACE_MODELS.test(name) ? openInTurns(name, options) : connection(name, options);
+  }
+
+  function openWithFallback(options: LiveOpenOptions): LiveStream {
+    if (!fallback) return openModel(model, options);
+    if (Date.now() < refusedUntil) return openModel(fallback, options);
+    let closed = false;
+    let stream = openModel(model, {
+      ...options,
+      onEvent: (e) => {
+        if (e.type !== "failed" || closed) return options.onEvent(e);
+        console.warn(`gemini-live: ${model} is not answering, using ${fallback}`);
+        refusedUntil = Date.now() + REFUSED_FOR_MS;
+        stream = openModel(fallback, options);
+      },
+    });
+    return {
+      sendAudio: (pcm16) => stream.sendAudio(pcm16),
+      close() {
+        closed = true;
+        stream.close();
+      },
+    };
+  }
+
   /** Shares the utterances between connections, and hands on their lines in the order spoken. */
-  function openInTurns({ onEvent, ...options }: LiveOpenOptions): LiveStream {
+  function openInTurns(model: string, { onEvent, ...options }: LiveOpenOptions): LiveStream {
     type Line = { events: LiveEvent[]; done: boolean };
     const lines: Line[] = [];
     const queue = createUtteranceQueue(() => connections.forEach((c) => c.pump()));
@@ -183,6 +218,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       let taken: Utterance | undefined;
       let line: Line | undefined;
       return connection(
+        model,
         {
           ...options,
           onEvent: (e) => {
@@ -226,7 +262,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
   }
 
   /** One WebSocket session at a time. */
-  function connection(options: LiveOpenOptions, shared?: Utterances): LiveStream & { pump(): void } {
+  function connection(
+    model: string,
+    options: LiveOpenOptions,
+    shared?: Utterances,
+  ): LiveStream & { pump(): void } {
       const { onEvent } = options;
       let ws: WebSocket | null = null;
       let ready = false;
@@ -427,6 +467,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         sock.on("close", (code, reason) => {
           console.warn(`gemini-live: closed ${code} ${reason.toString().slice(0, 200)}`);
           drop(sock);
+          // Trying again would only be refused again.
+          if (/exceeded your current quota/i.test(reason.toString())) fail("Gemini quota is used up.");
         });
       }
 
