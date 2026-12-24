@@ -323,9 +323,10 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (utterances) {
           // The interpreter model can answer noise with a sentence of its own: what it did not also
           // transcribe as heard is nobody's words.
-          if (reallyHeard(sourceText) && HAS_WORDS.test(translatedText)) playUnread();
-          else {
-            unread = [];
+          const heard = reallyHeard(sourceText);
+          if (heard && HAS_WORDS.test(translatedText)) playUnread();
+          unread = [];
+          if (!heard) {
             translatedText = "";
             sourceText = "";
           }
