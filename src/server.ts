@@ -139,7 +139,7 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
     const absent = (): never => {
       throw new Error("no_pipeline_without_sarvam");
     };
-    const nameless = new Set(CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, true), {})));
+    const nameless = new Set(CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: false }), {})));
     return {
       pipeline: false,
       stt: { openStream: absent },
@@ -227,6 +227,7 @@ export function createGatewayServer(
       pipeline: vendors.pipeline,
       sharesWithGoogle: config.sharesWithGoogle,
       metricsDir: config.metricsDir || undefined,
+      promiseNothingKept: config.promiseNothingKept,
       emit: (event) => safeSendWs(ws, event),
     });
     activeCallSessions.add(session);
@@ -337,6 +338,11 @@ async function main(): Promise<void> {
     }),
   );
   console.log("Call translation is running. Leave this window open while you make calls.");
+  if (!gateway.config.promiseNothingKept) {
+    console.log(
+      "The greeting leaves out \"your words are not saved\". Set NOTHING_KEPT_CONFIRMED=1 in .env once every service you use keeps nothing (see .env.example).",
+    );
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

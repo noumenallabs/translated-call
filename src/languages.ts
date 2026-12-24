@@ -156,7 +156,11 @@ export const CUSTOMER_LINES: Record<CustomerLang, CustomerLines> = {
   },
 };
 
-/** The greeting's promise, and what is said instead when the words go to Google. */
+/**
+ * The greeting's promise that nothing is kept, and what is said instead when the words go to Google. The promise is
+ * spoken only when the server is told that no service keeps what is said (NOTHING_KEPT_CONFIRMED, see .env.example);
+ * otherwise the sentence is left out.
+ */
 const NOT_SAVED: Record<CustomerLang, [string, string]> = {
   hi: [
     "आपकी बातें सिर्फ़ अनुवाद के लिए इस्तेमाल होंगी, कहीं सेव नहीं की जाएँगी।",
@@ -196,12 +200,15 @@ const NOT_SAVED: Record<CustomerLang, [string, string]> = {
   ],
 };
 
-export function greetingFor(lang: CustomerLang, sharesWithGoogle: boolean): string {
+export type GreetingPrivacy = { sharesWithGoogle: boolean; promiseNothingKept: boolean };
+
+export function greetingFor(lang: CustomerLang, privacy: GreetingPrivacy): string {
   const greeting = CUSTOMER_LINES[lang].greeting;
-  if (!sharesWithGoogle) return greeting;
   const [promise, truth] = NOT_SAVED[lang];
   if (!greeting.includes(promise)) throw new Error(`greeting for ${lang} changed: update NOT_SAVED`);
-  return greeting.replace(promise, truth);
+  if (privacy.sharesWithGoogle) return greeting.replace(promise, truth);
+  if (privacy.promiseNothingKept) return greeting;
+  return greeting.replace(promise, "").replace(/\s{2,}/g, " ").trim();
 }
 
 /** Short replay requests. Each customer language includes the phrase its greeting teaches. */

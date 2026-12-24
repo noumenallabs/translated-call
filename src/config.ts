@@ -54,6 +54,8 @@ export const EnvSchema = z.object({
   GEMINI_TTS_MODEL: z.string().optional(),
   SARVAM_CHAT_MODEL: z.string().optional(),
   TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(2000),
+  /** Set only after checking that no service in use keeps what is said (see .env.example). */
+  NOTHING_KEPT_CONFIRMED: z.string().optional(),
 });
 
 export type AppConfig = {
@@ -69,6 +71,8 @@ export type AppConfig = {
   /** A Gemini API key is in use, and on its free tier Google may keep what is said. */
   sharesWithGoogle: boolean;
   translatorTimeoutMs: number;
+  /** Whether the greeting may tell the customer that their words are not saved. */
+  promiseNothingKept: boolean;
   version: string;
 };
 
@@ -130,6 +134,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     geminiLive,
     sharesWithGoogle: Boolean(geminiKey) && !mockMode,
     translatorTimeoutMs: parsedEnv.TRANSLATOR_TIMEOUT_MS,
+    // Mock mode sends nothing anywhere. A Gemini API key can be on the free tier, where Google may keep what is said.
+    promiseNothingKept:
+      mockMode || (parseBoolEnv(parsedEnv.NOTHING_KEPT_CONFIRMED) && !geminiKey),
     version: readPackageVersion(),
   };
 }

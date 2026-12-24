@@ -223,14 +223,14 @@ describe("Gemini on its own", () => {
 
   it("never promises that words are not saved", async () => {
     for (const lang of CUSTOMER_LANGS) {
-      assert.notEqual(greetingFor(lang, true), greetingFor(lang, false), lang);
+      assert.notEqual(greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: false }), greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: true }), lang);
     }
     const g = await fakeGemini();
     const { session, events } = setup(g.url);
     await session.handleMessage({ type: "call.start" });
     await session.handleMessage({ type: "call.greet" });
     const spoken = events.find((e) => e.type === "tts.audio");
-    assert.equal(spoken?.type === "tts.audio" && spoken.text, renderTemplate(greetingFor("hi", true), {}));
+    assert.equal(spoken?.type === "tts.audio" && spoken.text, renderTemplate(greetingFor("hi", { sharesWithGoogle: true, promiseNothingKept: false }), {}));
     await session.dispose();
     g.close();
   });
@@ -351,7 +351,7 @@ describe("what a real run turned up", () => {
 describe("a notice that was cut off", () => {
   it("is not passed on as finished, and is not saved", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cut-"));
-    const notice = renderTemplate(greetingFor("hi", true), {});
+    const notice = renderTemplate(greetingFor("hi", { sharesWithGoogle: true, promiseNothingKept: false }), {});
     for (const [seconds, finishReason] of [[6, "STOP"], [20, "MAX_TOKENS"]] as const) {
       const inlineData = { mimeType: "audio/L16;rate=24000", data: Buffer.alloc(seconds * 48_000).toString("base64") };
       const tts = createGeminiTtsProvider({

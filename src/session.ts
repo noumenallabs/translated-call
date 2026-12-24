@@ -189,6 +189,8 @@ export type SessionOptions = {
   turnTakingCapMs?: number;
   /** Optional clock override for deterministic unit tests. */
   now?: () => number;
+  /** Whether the greeting may promise that nothing is saved. Defaults to mock mode, which sends nothing anywhere. */
+  promiseNothingKept?: boolean;
 };
 
 type CachedAudio = {
@@ -303,6 +305,7 @@ export class CallSession {
   private readonly turnTakingCapMs: number;
   private readonly now: () => number;
   private readonly loopGuard = createLoopGuard();
+  private readonly promiseNothingKept: boolean;
 
   private callId = "";
   private parentCallId: string | undefined = undefined;
@@ -378,6 +381,7 @@ export class CallSession {
     this.metricsDir = opts.metricsDir;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
     this.now = opts.now ?? (() => Date.now());
+    this.promiseNothingKept = opts.promiseNothingKept ?? opts.mockMode;
 
     this.shopperLang = opts.store.pair.shopper.language;
     this.stylistLang = opts.store.pair.stylist.language;
@@ -755,9 +759,10 @@ export class CallSession {
         if (this.refuseUnavailableLanguage()) return;
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
-        const greetingText = renderTemplate(greetingFor(this.shopperLang, this.sharesWithGoogle), {
-          name: this.shopperName,
-        });
+        const greetingText = renderTemplate(
+          greetingFor(this.shopperLang, { sharesWithGoogle: this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
+          { name: this.shopperName },
+        );
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
         this.status = "greeting";
         this.emitState();

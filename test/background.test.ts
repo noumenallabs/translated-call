@@ -37,6 +37,9 @@ class Relay {
   got: Msg[] = [];
   /** Plays voices at once and says so, like page.js. */
   playsVoices = true;
+  /** Calls start with translation off; most tests want it on, so the owner switches it on once, as in the popup. */
+  autoOn = true;
+  switchedOn = false;
   closed = false;
   name = "call";
   toWorker: Array<(m: Msg) => void> = [];
@@ -56,6 +59,10 @@ class Relay {
   }
   call(state: string, id: string | null = "call-1") {
     this.send({ type: "call", state, id, muted: false });
+    if (state === "connected" && this.autoOn && !this.switchedOn) {
+      this.switchedOn = true;
+      this.send({ type: "set", on: true });
+    }
   }
   say(from: "owner" | "customer") {
     this.send({ type: "audio", from, pcm: Buffer.alloc(640).toString("base64") });
@@ -69,6 +76,11 @@ class Relay {
   }
   of(type: string): Msg[] {
     return this.got.filter((m) => m.type === type);
+  }
+  /** What the page was told after the owner first switched translation on. Before that the call is a normal call. */
+  sinceOn(type: string): Msg[] {
+    const start = this.got.findIndex((m) => m.type === "translate" && m.on);
+    return start < 0 ? [] : this.got.slice(start).filter((m) => m.type === type);
   }
   /** Greetings are the only voices here whose id starts like this. */
   greetings(): Msg[] {
@@ -210,12 +222,16 @@ it("keeps its language codes, and the names in popup.js, equal to src/languages.
   }
 });
 
-it("greets by itself, and sends nothing from the customer before the greeting has played", async () => {
+it("greets by itself once switched on, and sends nothing from the customer before the greeting has played", async () => {
   const server = await startServer();
   const worker = startWorker(server.port);
   const tab = worker.open();
   await until(() => tab.last("hello"), "hello");
   tab.call("ringing");
+  await sleep(50);
+  assert.equal(tab.of("translate").some((m) => m.on), false, "a call starts with translation off");
+  tab.switchedOn = true;
+  tab.send({ type: "set", on: true });
   await until(() => tab.last("translate")?.on, "translate on while ringing");
   assert.equal(tab.last("state")!.status, "connecting");
   assert.deepEqual(worker.types(), [], "nothing is sent while it rings");
@@ -340,7 +356,7 @@ it("gives the owner's voice back when the server isn't running, and translates o
   await until(() => tab.last("state")!.problem === "Translator isn't running", "problem");
   assert.equal(tab.last("translate")!.on, false);
   assert.deepEqual([tab.last("state")!.on, tab.last("state")!.status], [true, "off"]);
-  assert.equal(tab.of("translate").length, 2, "no flapping");
+  assert.equal(tab.sinceOn("translate").length, 2, "no flapping");
 
   await server.start();
   await until(() => worker.count("call.greeting_done"), "greeting after the server came back");
@@ -380,7 +396,7 @@ it("recovers from a short drop without giving the voice back, greeting again or 
     { role: "stylist", lang: "en", text: "What is the price of this?" },
   ]);
   assert.equal(tab.greetings().length, 1);
-  assert.equal(tab.of("translate").some((m) => !m.on), false);
+  assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
 });
 
 it("gives the voice back when the server stays away mid-call", async () => {
@@ -402,6 +418,7 @@ it("picks the call up after Chrome restarts the worker, without greeting again",
 
   const next = startWorker(server.port, worker.storage);
   const again = next.open();
+  again.autoOn = false; // it was on before the restart
   again.call("connected");
   await until(() => next.count("call.greeting_done"), "picked up");
   assert.equal(next.count("call.greet"), 0);
@@ -412,6 +429,7 @@ it("picks the call up after Chrome restarts the worker, without greeting again",
   // Another call is greeted, and nothing about the last one is kept.
   again.call("none", null);
   await until(() => !next.storage.session.call, "forgotten");
+  again.autoOn = true;
   again.call("connected", "call-2");
   await until(() => next.count("call.greet"), "greeting for the next call");
 });
@@ -424,6 +442,7 @@ it("remembers across a worker restart that the owner switched off", async () => 
   worker.kill();
   const next = startWorker(server.port, worker.storage);
   const again = next.open();
+  again.autoOn = false;
   again.call("connected");
   await sleep(100);
   assert.deepEqual([again.last("translate")!.on, again.last("state")!.on, next.sent.length], [false, false, 0]);
@@ -432,6 +451,7 @@ it("remembers across a worker restart that the owner switched off", async () => 
   next.kill();
   const third = startWorker(server.port, worker.storage);
   const later = third.open();
+  later.autoOn = false;
   later.send({ type: "set", on: true });
   later.call("connected");
   await until(() => third.count("call.greeting_done"), "on again");
@@ -446,7 +466,7 @@ it("reconnects on purpose before the 55th minute, between two lines", async () =
   await until(() => worker.count("call.start") === 2, "new session");
   assert.equal(worker.sockets.size, 2);
   assert.equal(tab.greetings().length, 1);
-  assert.equal(tab.of("translate").some((m) => !m.on), false);
+  assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
 });
 
 it("tries a failed greeting twice, then gives the owner's voice back", async () => {
@@ -489,6 +509,8 @@ it("waits with the greeting while the owner is muted", async () => {
   const tab = worker.open();
   tab.playsVoices = false;
   tab.send({ type: "call", state: "connected", id: "call-1", muted: true });
+  tab.switchedOn = true;
+  tab.send({ type: "set", on: true });
   const { id } = await until(() => tab.greetings()[0], "greeting");
   await sleep(2600); // longer than both tries together
   assert.equal(tab.greetings().length, 1);
@@ -564,6 +586,27 @@ it("shows the call in a pop-out window and takes the switch from there", async (
   await until(() => tab.last("state")!.popout === false, "pop-out closed");
 });
 
+it("starts every call with translation off: no greeting, nothing sent, until the owner switches it on", async () => {
+  const server = await startServer();
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  tab.autoOn = false;
+  tab.call("connected");
+  for (let i = 0; i < 5; i++) {
+    tab.say("customer");
+    tab.say("owner");
+  }
+  await sleep(150);
+  assert.deepEqual(worker.types(), [], "nothing reaches the server");
+  assert.equal(tab.greetings().length, 0);
+  assert.equal(tab.of("translate").some((m) => m.on), false);
+  assert.equal(tab.last("state")!.on, false);
+
+  tab.send({ type: "set", on: true });
+  await until(() => worker.count("call.greeting_done"), "greeting once switched on");
+  assert.equal(tab.greetings().length, 1);
+});
+
 it("handles one call at a time across two WhatsApp tabs", async () => {
   const server = await startServer();
   const { worker, tab } = await startCall(server);
@@ -578,7 +621,10 @@ it("handles one call at a time across two WhatsApp tabs", async () => {
   assert.equal(worker.chunks("shopper"), 0);
   assert.equal(tab.last("translate")!.on, true);
 
-  tab.close(); // the tab is gone: its session ends and the other call takes over
+  tab.close(); // the tab is gone: its session ends and the other call takes over, still off
+  await sleep(50);
+  assert.equal(second.last("translate")!.on, false, "the other call starts with translation off");
+  second.send({ type: "set", on: true });
   await until(() => second.last("translate")!.on, "second call");
   assert.ok(worker.count("call.end"));
   await until(() => second.greetings().length, "its own greeting");
@@ -740,7 +786,7 @@ it("gives a second drop the same patience as the first", async () => {
     await until(() => worker.count("call.start") === i + 1, "reconnected");
     await sleep(450); // 4.5 s for the worker
   }
-  assert.equal(tab.of("translate").some((m) => !m.on), false);
+  assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
 });
 
 it("doesn't switch off because lines were held back for their numbers", async () => {

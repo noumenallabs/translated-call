@@ -103,3 +103,25 @@ test("config rejects a customer language on the owner's side", () => {
   const bad = { ...store, pair: { ...store.pair, stylist: { language: "ta", gender: "female" } } };
   assert.equal(StoreConfigSchema.safeParse(bad).success, false);
 });
+
+test("the greeting promises nothing is saved only when that is confirmed", async () => {
+  const { greetingFor, CUSTOMER_LANGS, CUSTOMER_LINES } = await import("../src/languages.ts");
+  for (const lang of CUSTOMER_LANGS) {
+    assert.equal(greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: true }), CUSTOMER_LINES[lang].greeting);
+    const without = greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: false });
+    const google = greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: true });
+    assert.notEqual(google, CUSTOMER_LINES[lang].greeting, `${lang}: Google wins over the promise`);
+    assert.ok(without.length < CUSTOMER_LINES[lang].greeting.length, `${lang}: promise left out`);
+    assert.ok(!/\s{2,}/.test(without), `${lang}: no double spaces`);
+    assert.ok(/'[^']+'/.test(without), `${lang}: still teaches the say-again phrase`);
+  }
+});
+
+test("the promise needs NOTHING_KEPT_CONFIRMED, and never holds with a Gemini API key", async () => {
+  const { loadConfig } = await import("../src/config.ts");
+  const base = { SARVAM_API_KEY: "test", METRICS_DIR: "" };
+  assert.equal(loadConfig(base).promiseNothingKept, false);
+  assert.equal(loadConfig({ ...base, NOTHING_KEPT_CONFIRMED: "1" }).promiseNothingKept, true);
+  assert.equal(loadConfig({ ...base, NOTHING_KEPT_CONFIRMED: "1", GEMINI_API_KEY: "x" }).promiseNothingKept, false);
+  assert.equal(loadConfig({ MOCK_MODE: "1", METRICS_DIR: "" }).promiseNothingKept, true);
+});

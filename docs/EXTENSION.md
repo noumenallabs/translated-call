@@ -33,7 +33,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 
 ## Rules that must hold
 
-1. Translation on: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
+1. Every call starts with translation off; the owner switches it on for a customer. On: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
 3. Nothing from the customer is sent until the spoken notice (greeting) in their language has finished playing.
    It plays once per call and customer language, by itself, as soon as the call is connected and translation is on.
