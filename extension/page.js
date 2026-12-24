@@ -405,10 +405,26 @@
 
   let loudest = 0;
   let levelDue = 0;
+  // The owner's microphone giving next to nothing for a while: a muted or wrong device, often a Bluetooth headset.
+  const QUIET = 0.01; // about -40 dBFS: speech close to any working microphone is louder
+  const QUIET_FOR = 10_000; // ms of translation on without one louder moment
+  let ownerLoudAt = 0;
+  let micQuiet = false;
+  function checkMicQuiet(loudness) {
+    const now = performance.now();
+    if (!ownerLoudAt || loudness >= QUIET) ownerLoudAt = now;
+    const quiet = now - ownerLoudAt > QUIET_FOR;
+    if (quiet !== micQuiet) {
+      micQuiet = quiet;
+      post({ type: 'mic-quiet', quiet });
+    }
+  }
 
   function heard(from, { pcm, loudness, translation }) {
     if (call.state !== 'connected') return;
     stats.heard[from]++;
+    if (from === 'owner' && on && !call.muted) checkMicQuiet(loudness);
+    else if (from === 'owner') ownerLoudAt = 0;
     stats.heardPeak[from] = Math.max(stats.heardPeak[from], Math.round(loudness * 1000) / 1000);
     const isMuted = from === 'owner' && call.muted;
     loudest = Math.max(loudest, isMuted ? 0 : loudness, translation);
@@ -573,7 +589,11 @@
 
   function setCall(next) {
     call = next;
-    if (call.state === 'none') waitingTick = null;
+    if (call.state === 'none') {
+      waitingTick = null;
+      ownerLoudAt = 0;
+      micQuiet = false;
+    }
     post({ type: 'call', ...call });
     if (call.state === 'none') translate(false);
     else apply();
@@ -634,7 +654,10 @@
         mixer: mixer && { state: mixer.ctx.state, rate: mixer.ctx.sampleRate, t: Math.round(mixer.ctx.currentTime),
           translatedGain: Math.round(mixer.translated.gain.value * 100) / 100 },
         micList: [...mics].map((m) => ({ own: Math.round(m.own.gain.value * 100) / 100, plain: m.plain, peak: m.maxPeak ?? 0,
-          track: { state: m.track.readyState, enabled: m.track.enabled }, real: { state: m.real.readyState, muted: m.real.muted, enabled: m.real.enabled } })),
+          track: { state: m.track.readyState, enabled: m.track.enabled }, real: { state: m.real.readyState, muted: m.real.muted, enabled: m.real.enabled, label: m.real.label,
+            settings: (({ deviceId, groupId, sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }) =>
+              ({ deviceId: deviceId?.slice(0, 8), groupId: groupId?.slice(0, 8), sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }))(m.real.getSettings()) } })),
+        micQuiet,
         toCustomer: toCustomer.debug(), toOwner: toOwner.debug(),
       } });
       for (const m of mics) m.maxPeak = 0;

@@ -84,6 +84,12 @@ function fromRelay(port, m) {
     case 'level':
       if (isCall) for (const p of relays.keys()) post(p, { type: 'level', value: m.value });
       break;
+    case 'mic-quiet':
+      if (isCall && call.micQuiet !== m.quiet) {
+        call.micQuiet = m.quiet;
+        show();
+      }
+      break;
     case 'voice-end':
       if (isCall) voiceEnded(m);
       break;
@@ -215,6 +221,7 @@ function problem() {
     || (call.raw && "Can't use this microphone")
     || call.offline
     || (call.unheard && "Can't hear the customer")
+    || (call.micQuiet && "Can't hear your microphone")
     || call.note
     || null;
 }
