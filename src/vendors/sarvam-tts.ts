@@ -14,7 +14,6 @@ const INT16_MIN = -32768;
 const PEAK_CEILING = 0.95; // ~-0.45 dBFS headroom to avoid clipping
 const MAX_GAIN_LINEAR = Math.pow(10, 24 / 20); // +24 dB cap so near-silence isn't blasted
 const MIN_GAIN_LINEAR = 0.05;
-const MIN_NORM_SAMPLES = 240; // 10ms at 24kHz before computing a fresh chunk gain
 
 export type CreateSarvamTtsOptions = {
   apiKey: string;
@@ -28,6 +27,31 @@ export type CreateSarvamTtsOptions = {
   pingText?: string;
   fetchImpl?: typeof fetch;
 };
+
+/** Quieter than this is a pause: its loudness says nothing about the voice's. */
+const VOICED_PEAK = 1000;
+
+/**
+ * Levels a voice that arrives in pieces. Each piece levelled on its own would pump, and pauses would be turned
+ * into hiss, so one gain holds for the line and only ever goes down.
+ */
+function createLeveller(targetLufs: number): (samples: Int16Array) => Int16Array {
+  let gain = Infinity;
+  return (samples) => {
+    let sumSq = 0;
+    let peak = 0;
+    for (const s of samples) {
+      sumSq += (s / 32768) ** 2;
+      peak = Math.max(peak, Math.abs(s));
+    }
+    if (peak >= VOICED_PEAK) {
+      const wanted = 10 ** (targetLufs / 20) / Math.sqrt(sumSq / samples.length);
+      gain = Math.min(gain, Math.max(MIN_GAIN_LINEAR, Math.min(MAX_GAIN_LINEAR, wanted)), (INT16_MAX * PEAK_CEILING) / peak);
+    }
+    const applied = gain === Infinity ? 1 : gain;
+    return samples.map((s) => Math.max(INT16_MIN, Math.min(INT16_MAX, Math.round(s * applied))));
+  };
+}
 
 /**
  * Simple RMS + peak loudness normalizer for 16-bit PCM targeting `targetLufs` (default -16 LUFS)
@@ -128,6 +152,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
           output_audio_codec: "linear16",
           speech_sample_rate: sampleRate,
           pace: clampPace(pace),
+          enable_preprocessing: true, // says "₹2,500" and dates as words
         }),
         signal,
       });
@@ -149,6 +174,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
       const reader = res.body.getReader();
       let carry: Buffer | null = null;
       let pending: Buffer | null = null;
+      const level = createLeveller(targetLufs);
 
       try {
         while (true) {
@@ -169,12 +195,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
           if (evenLen === 0) continue;
 
           const aligned = merged.subarray(0, evenLen);
-          const samples = bufferToInt16(aligned);
-          const normalized =
-            samples.length >= MIN_NORM_SAMPLES
-              ? normalizePcmLoudness(samples, targetLufs)
-              : samples;
-          const outBuf = int16ToBuffer(normalized);
+          const outBuf = int16ToBuffer(level(bufferToInt16(aligned)));
 
           if (pending) {
             yield { pcm16: pending, sampleRate, isFinal: false };

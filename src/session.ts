@@ -56,6 +56,9 @@ export type TurnFlag =
   | "loop_dropped"
   | "voice_failed";
 
+/** The popup's name for the speech to text, translation and speech pipeline, as a choice beside the live models. */
+export const SARVAM_MODEL = "sarvam";
+
 export type ServerEvent =
   | { type: "pong"; ts?: number; serverTs: number }
   | {
@@ -66,6 +69,8 @@ export type ServerEvent =
       pair: StoreConfig["pair"];
       /** Customer languages that can't be used with the keys given. */
       unavailable?: CustomerLang[];
+      /** Models that can't be chosen with the keys given. */
+      noKey?: string[];
     }
   | {
       type: "state";
@@ -147,7 +152,7 @@ export type ClientMessage =
       shopperGender?: Gender;
       stylistGender?: Gender;
       pair?: { shopper?: CustomerLang; stylist?: OwnerLang };
-      /** The live model the owner chose; the translator's own when absent. */
+      /** The model the owner chose, a live one or SARVAM_MODEL; the translator's own when absent. */
       model?: string;
       context?: Turn[];
     }
@@ -507,7 +512,7 @@ export class CallSession {
   }
 
   private openLiveStream(direction: Direction): boolean {
-    if (!this.live || this.liveFailed.has(direction)) return false;
+    if (!this.live || this.liveModel === SARVAM_MODEL || this.liveFailed.has(direction)) return false;
     const src: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     const dst: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
     if (!this.live.supports(src, dst)) return false;
@@ -527,9 +532,20 @@ export class CallSession {
     return true;
   }
 
-  /** Without the pipeline, a language the live engine lacks can't be translated at all. */
+  /** Without the pipeline, Sarvam can't be chosen, and a language the live engine lacks can't be translated at all. */
   private refuseUnavailableLanguage(): boolean {
-    if (this.pipeline || this.live?.supports(this.stylistLang, this.shopperLang)) return false;
+    if (this.pipeline) return false;
+    if (this.liveModel === SARVAM_MODEL) {
+      this.emit({
+        type: "notice",
+        level: "error",
+        code: "no_key",
+        message: "Sarvam has no API key.",
+        direction: "shopper",
+      });
+      return true;
+    }
+    if (this.live?.supports(this.stylistLang, this.shopperLang)) return false;
     this.emit({
       type: "notice",
       level: "error",
@@ -1091,6 +1107,7 @@ export class CallSession {
     this.shopperName = "";
     this.lastCustomerAudio = null;
     this.lastCustomerText = null;
+    this.liveHeard = [];
     this.loopGuard.reset();
   }
 
@@ -1357,7 +1374,7 @@ export class CallSession {
       direction === "shopper" ? this.stylistGender : this.shopperGender;
 
     // 1. Loop guard check on both directions (SPEC 6.4).
-    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs)) {
+    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText)) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
@@ -1604,6 +1621,9 @@ export class CallSession {
       fallbackUsed: result.fallbackUsed,
       ts: this.now(),
     });
+
+    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at: this.now() });
+    this.liveHeard.push({ who: direction === "stylist" ? "shopper" : "stylist", kind: "played", words: wordsOf(result.translatedText), at: this.now() });
 
     // 5. Output audio direction: each line plays to the other side, in that side's language.
     const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";

@@ -74,7 +74,7 @@ and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, model
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `model` (the Gemini model chosen in the popup, sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL` and Sarvam ignores it), `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do) |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `model` (the model chosen in the popup, sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run) |
 | `level` | `value` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.
@@ -89,6 +89,12 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
 A line it holds back because a number doesn't match comes as the notice
 `translation_failed` with `reason: 'number'`; the owner is asked to say it again, and it doesn't count as a broken service.
+
+The popup's "Translation model" is sent with `call.start` as `model`: a Gemini Live model, or `sarvam` for speech to text,
+translation and speech all by Sarvam. `session.ready` lists in `noKey` the models the given keys can't run; the popup shows
+them as "Not set up". The background sends `sarvam` instead of a Gemini choice when Gemini has no key or the customer speaks
+Odia, and the popup ticks it; the stored choice stays. It never moves a choice of Sarvam to Gemini.
+If Gemini fails during a call and there is a Sarvam key, that side carries on with Sarvam and the popup says so.
 
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only
 when it comes from the same computer, not through a proxy, and its `Origin` is

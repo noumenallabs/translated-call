@@ -2,7 +2,7 @@
 
 const CUSTOMER_LANGS = [['hi', 'Hindi'], ['ta', 'Tamil'], ['kn', 'Kannada'], ['ml', 'Malayalam'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['od', 'Odia']];
 const OWNER_LANGS = [['en', 'English'], ['te', 'Telugu']];
-const MODELS = [['gemini-live-1', 'Gemini Live 1'], ['gemini-3.8-live', 'Gemini 3.8 Live'], ['gemini-4-live-translate', 'Gemini 4 Live Translate']];
+const MODELS = [['gemini-live-1', 'Gemini Live 1'], ['gemini-3.8-live', 'Gemini 3.8 Live'], ['gemini-4-live-translate', 'Gemini 4 Live Translate'], ['sarvam', 'Sarvam']];
 
 (() => {
   const SWAP = 'M273-160 80-353l193-193 42 42-121 121h316v60H194l121 121-42 42Zm414-254-42-42 121-121H450v-60h316L645-758l42-42 193 193-193 193Z';
@@ -149,8 +149,9 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     function openMenu() {
       const own = nameOf(OWNER_LANGS, state.ownerLang);
       const item = (key, code, label, current) => {
-        const no = key === 'customerLang' && state.unavailable?.includes(code);
-        return `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}"${no ? ' aria-disabled="true"' : ''} data-key="${key}" data-code="${code}">${label}${no ? '<span class="no">Not available</span>' : ''}${current ? `<span class="tick">${icon(CHECK, 20)}</span>` : ''}</button>`;
+        const why = key === 'customerLang' && state.unavailable?.includes(code) ? 'Not available'
+          : key === 'model' && state.noKey?.includes(code) ? 'Not set up' : '';
+        return `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}"${why ? ' aria-disabled="true"' : ''} data-key="${key}" data-code="${code}">${label}${why ? `<span class="no">${why}</span>` : ''}${current ? `<span class="tick">${icon(CHECK, 20)}</span>` : ''}</button>`;
       };
       menu = doc.createElement('div');
       menu.className = 'menu';

@@ -16,6 +16,8 @@ const DEFAULT_KEEPALIVE_MS = 25000;
 const DEFAULT_SILENCE_RMS_THRESHOLD = 300;
 const DEFAULT_SILENCE_MS = 600;
 const FATAL_CLOSE_CODES = new Set([4000]);
+// Sent after 60 s without audio, e.g. while the owner is muted. Connecting again waits for audio.
+const IDLE = 1008;
 // Sarvam closes with 1003 for a bad key, but also when too much is asked at once. Only the "error"
 // message before it tells them apart, so a 1003 is tried again unless that message names the key.
 const REFUSED = 1003;
@@ -127,6 +129,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let refusals = 0;
       let openedAt: number | null = null;
       let lastErrorCode = "";
+      let idle = false;
 
       // Long turns (SPEC 7.2): after 6s of speech a 250ms pause ends the turn, after 12s it ends anyway.
       // Sarvam's "flush" works only with endpointing=manual, so this is done through its own pause detection.
@@ -247,6 +250,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           // Expose only error code / fatal marker, never transcript text.
           const code = typeof msg.code === "string" ? msg.code : "stt_error";
           lastErrorCode = code;
+          if (code === "inactivity_timeout") return;
           emit({ type: "error", direction, error: code });
         }
       };
@@ -302,6 +306,11 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           if (closed) return;
           const code = typeof ev?.code === "number" ? ev.code : 0;
           if (openedAt !== null && now() - openedAt >= WORKED_AFTER_MS) refusals = 0;
+          if (code === IDLE) {
+            idle = true;
+            resetTurnState();
+            return;
+          }
           const retryRefused = code === REFUSED && lastErrorCode !== BAD_KEY && refusals < refusedDelaysMs.length;
           if (retryRefused) return scheduleReconnect(refusedDelaysMs[refusals++]);
           if (code === REFUSED || FATAL_CLOSE_CODES.has(code)) {
@@ -325,6 +334,9 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
 
           if (ws && ws.readyState === 1) {
             sendAudioFrame(ws, buf);
+          } else if (idle) {
+            idle = false;
+            connect(); // sends what is buffered once open
           }
 
           // Track continuous speech duration locally (SPEC 7.2).
