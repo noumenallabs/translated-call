@@ -5,6 +5,8 @@
 //   GEMINI_API_KEY=... node --experimental-strip-types test/e2e/real-call.mjs [out-dir]
 //
 // Introductions use a made-up name (Asha), so no real name goes to Google's text-to-speech or the judge.
+// PAUSE=<line>:<seconds> (default 7:75): a quiet stretch after that line, as when both listen or look at a saree,
+// so that connections closing, being kept or reopening during a call are part of the run.
 // Options (env): GEMINI_LIVE_MODEL (the popup's model choice; default: the popup's default), CLIPS (folder of <name>.pcm 16 kHz + <name>.txt),
 // JUDGE_MODEL (text model that transcribes and compares), LINES (comma list of line numbers to run), CUSTOMER_LANG (hi).
 // Speech for lines with no clip is made once with Gemini text-to-speech and kept in CLIPS.
@@ -239,6 +241,8 @@ await take('owner');
 
 // One line at a time: play it, then record the other side until its answer has stopped for 2.5 s (at most 25 s).
 const QUIET = 0.02; // well above the hiss, below speech
+const [pauseLine, pauseSeconds] = (process.env.PAUSE ?? '7:75').split(':').map(Number);
+const pause = { after: pauseLine, seconds: pauseSeconds || 0 };
 for (const line of lines) {
   const to = line.from === 'owner' ? 'customer' : 'owner';
   const said = line.from === 'owner' ? 'micSay' : 'customerSay';
@@ -270,6 +274,14 @@ for (const line of lines) {
   line.loudSeconds = heard.length && Math.round((heard.filter((s) => Math.abs(s) > QUIET).length / 16000) * 10) / 10;
   console.log(`${line.n} ${line.from} "${line.text}" -> ${firstLoud ? `voice ${line.firstVoiceMs} ms after the speaker stopped` : 'NOTHING heard'}`);
   await wait(1500);
+  if (line.n === pause.after) {
+    console.log(`quiet for ${pause.seconds} s`);
+    events.push({ at: Date.now(), type: 'harness.pause', seconds: pause.seconds });
+    await wait(pause.seconds * 1000);
+    line.pauseAfter = pause.seconds;
+    const heardInPause = [...await take('customer'), ...await take('owner')];
+    line.loudInPause = Math.round((heardInPause.filter((x) => Math.abs(x) > QUIET).length / 16000) * 10) / 10; // seconds; should be 0
+  }
 }
 const popupAtEnd = await label();
 const debug = await page.evaluate(() => wa.said.filter((m) => m.type === 'debug').slice(-1)[0]?.stats ?? null);
