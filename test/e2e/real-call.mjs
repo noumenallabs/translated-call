@@ -4,7 +4,8 @@
 //
 //   GEMINI_API_KEY=... node --experimental-strip-types test/e2e/real-call.mjs [out-dir]
 //
-// Options (env): GEMINI_LIVE_MODEL (default: the server's default), CLIPS (folder of <name>.pcm 16 kHz + <name>.txt),
+// Introductions use a made-up name (Asha), so no real name goes to Google's text-to-speech or the judge.
+// Options (env): GEMINI_LIVE_MODEL (the popup's model choice; default: the popup's default), CLIPS (folder of <name>.pcm 16 kHz + <name>.txt),
 // JUDGE_MODEL (text model that transcribes and compares), LINES (comma list of line numbers to run), CUSTOMER_LANG (hi).
 // Speech for lines with no clip is made once with Gemini text-to-speech and kept in CLIPS.
 // Free-tier Gemini may keep and use this audio: use made-up shop talk only.
@@ -33,7 +34,7 @@ mkdirSync(CLIPS, { recursive: true });
 // `from` is who speaks: owner (English, into the laptop microphone) or customer (Hindi, from the phone).
 const OPENERS = '/mnt/project-files/gemini-test/openers';
 const LINES = [
-  { from: 'owner', name: 'intro-en', text: 'Hi, this is Hemanth.' },
+  { from: 'owner', name: 'intro-asha-en', text: "Hi, this is Asha. I'm calling from the saree shop." },
   { from: 'customer', name: 'awaaz-Kore', text: 'हेलो, आवाज़ आ रही है?', dir: OPENERS },
   { from: 'owner', name: 'hear-Puck', text: 'Can you hear me?', dir: OPENERS },
   { from: 'customer', name: 'boliye-Kore', text: 'हाँ बोलिए।', dir: OPENERS },
@@ -46,7 +47,7 @@ const LINES = [
   { from: 'owner', name: 'en-line4', text: "It's two thousand eight hundred, but for you I can do two thousand five hundred." },
   { from: 'customer', name: 'hi-line5', text: 'ढाई हज़ार बहुत ज़्यादा है, दो हज़ार में दे दीजिए।' },
   { from: 'owner', name: 'hello-Puck', text: 'Hello.', dir: OPENERS },
-  { from: 'owner', name: 'intro2-en', text: "Good morning ma'am, I'm Hemanth from the shop." },
+  { from: 'owner', name: 'intro2-asha-en', text: "Good morning ma'am, I'm Asha from the shop." },
 ];
 const only = process.env.LINES?.split(',').map(Number);
 const lines = LINES.map((l, i) => ({ ...l, n: i + 1 })).filter((l) => !only || only.includes(l.n));
@@ -58,7 +59,7 @@ async function generate(models, body) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const res = await fetch(`${API}/${model}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY }, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(120000),
+        signal: AbortSignal.timeout(60000),
       }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }));
       const json = await res.json().catch(() => ({}));
       if (res.ok) return { model, parts: json.candidates?.[0]?.content?.parts ?? [] };
@@ -183,7 +184,14 @@ for (const line of lines) line.samples = await clip(line);
 dir = mkdtempSync(join(tmpdir(), 'tc-real-'));
 cpSync(fileURLToPath(new URL('../../extension/', import.meta.url)), dir, { recursive: true });
 const worker = readFileSync(join(dir, 'background.js'), 'utf8');
-writeFileSync(join(dir, 'background.js'), worker.replace('127.0.0.1:8080', `127.0.0.1:${port}`));
+let patched = worker.replace('127.0.0.1:8080', `127.0.0.1:${port}`);
+if (process.env.GEMINI_LIVE_MODEL) {
+  // As if the owner had picked it in the popup's model list, which wins over the server's own setting.
+  const before = patched;
+  patched = patched.replace("model: MODELS[0] }", `model: ${JSON.stringify(process.env.GEMINI_LIVE_MODEL)} }`);
+  if (patched === before) throw new Error('could not set the popup model');
+}
+writeFileSync(join(dir, 'background.js'), patched);
 context = await chromium.launchPersistentContext('', {
   channel: 'chromium',
   viewport: { width: 1120, height: 760 },
@@ -272,7 +280,16 @@ for (const socket of server.wss.clients) socket.terminate();
 await server.close();
 rmSync(dir, { recursive: true, force: true });
 
-// Transcribe what each side heard, and compare it with what was said.
+const save = (extra = {}) => writeFileSync(join(OUT, 'report.json'), JSON.stringify({
+  when: new Date().toISOString(), model: process.env.GEMINI_LIVE_MODEL ?? '(popup default)', customerLang: lang, popupAtEnd, pageErrors,
+  lines: lines.map(({ samples, ...l }) => l),
+  turns: events.filter((e) => e.type === 'turn.final').map(({ direction, sourceText, translatedText, flags, at }) => ({ direction, sourceText, translatedText, flags, at })),
+  serverEvents: events.filter((e) => !['turn.final', 'harness.line', 'state'].includes(e.type)).slice(0, 200),
+  lastDebug: debug, ...extra,
+}, null, 1));
+save({ judged: false }); // the calls are done: keep them even if judging is cut short
+
+// Transcribe what each side heard, and compare it with what was said, a few lines at a time.
 const judgeModels = (process.env.JUDGE_MODEL ?? 'gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite').split(',');
 const schema = {
   type: 'OBJECT',
@@ -288,7 +305,7 @@ const schema = {
   required: ['heard', 'language', 'sameMeaning', 'numbersSame', 'answered', 'extra', 'note'],
 };
 const target = { owner: 'English', customer: { hi: 'Hindi', ta: 'Tamil', te: 'Telugu', kn: 'Kannada' }[lang] ?? lang };
-for (const line of DRY ? [] : lines) {
+async function judge(line) {
   const to = line.from === 'owner' ? 'customer' : 'owner';
   try {
     const { model, parts } = await generate(judgeModels, {
@@ -306,6 +323,8 @@ Transcribe the recording and compare.` },
     line.judge = { error: e.message };
   }
 }
+const queue = DRY ? [] : [...lines];
+await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await judge(queue.shift()); }));
 
 const turns = events.filter((e) => e.type === 'turn.final').map(({ direction, sourceText, translatedText, flags, at }) => ({ direction, sourceText, translatedText, flags, at }));
 const pass = (l) => l.judge && !l.judge.error && l.judge.sameMeaning && l.judge.numbersSame && !l.judge.answered && !l.judge.extra?.trim();
