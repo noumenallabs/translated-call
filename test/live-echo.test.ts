@@ -102,3 +102,17 @@ test("live: a speaker's own translated line, coming back into their mic, is not 
   assert.deepEqual(c.finals().at(-1)!.flags, ["loop_dropped"]);
   assert.equal(c.voices("shopper").length, before + 1, "only the closing of the dropped echo");
 });
+
+test("live: a customer who starts by repeating what they just heard and goes on with something new is heard", async () => {
+  const c = await start();
+  c.say("stylist", "This saree is pure silk from Kanchipuram", "यह साड़ी कांचीपुरम की शुद्ध रेशम है");
+  await wait(20);
+  // The first five words match what was just played to them; the rest is new.
+  const opening = "यह साड़ी कांचीपुरम की शुद्ध रेशम है";
+  const whole = `${opening}, तो इसका दाम क्या है और क्या इसमें हरा रंग भी मिलेगा`;
+  c.say("shopper", whole, "This saree is pure Kanchipuram silk, so what is its price and does it come in green too",
+    ["यह साड़ी कांचीपुरम की शुद्ध", opening, `${opening}, तो इसका दाम क्या है`]);
+  await wait(20);
+  assert.ok(c.voices("stylist").length >= 3, "their line reaches the owner");
+  assert.deepEqual(c.finals().at(-1)!.flags, []);
+});

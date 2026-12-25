@@ -180,10 +180,15 @@ async function startServer(voices: (mock: MockVendors) => Partial<VendorBundle> 
     translator: createTranslator({ primary: mock.primaryTranslator, fallback: mock.fallbackTranslator, timeoutMs: 2000, storeWords: [] }),
     ...voices(mock),
   };
+  // Counts speech streams the server opens, so a test can wait for the server, not only for what was sent to it.
+  let opened = 0;
+  const stt = vendors.stt;
+  vendors.stt = { ...stt, openStream: (o) => (opened++, stt.openStream(o)) };
   let handle: GatewayServerHandle | null = null;
   let port = 0;
   const server = {
     port: () => port,
+    opened: () => opened,
     hears: (who: "shopper" | "stylist", text: string) => mock.inject(who, text),
     async start() {
       handle = createGatewayServer({ config: loadConfig({ PORT: String(port), MOCK_MODE: "1", METRICS_DIR: "" }), vendors });
@@ -202,11 +207,13 @@ async function startServer(voices: (mock: MockVendors) => Partial<VendorBundle> 
   return server;
 }
 
-async function startCall(server: { port: () => number }, storage?: Storage) {
+async function startCall(server: { port: () => number; opened: () => number }, storage?: Storage) {
+  const before = server.opened();
   const worker = startWorker(server.port, storage);
   const tab = worker.open();
   tab.call("connected");
   await until(() => worker.count("call.greeting_done"), "both sides open");
+  await until(() => server.opened() >= before + 2, "both sides open on the server");
   return { worker, tab };
 }
 

@@ -216,7 +216,6 @@ type LiveLine = {
   /** Owner-bound voice waits until enough of what was heard is known to tell it from an echo. */
   checked: boolean;
   played: number;
-  echo: boolean;
 };
 
 /** Words of a transcript, for comparing lines across the two sides. A number, in digits or words, is one word. */
@@ -625,7 +624,6 @@ export class CallSession {
           chunks: [],
           checked: false,
           played: 0,
-          echo: false,
           ...this.queueLiveVoice(`${this.callId}-t${seq}`, listener, dstLang, this.voiceGen, gen),
         };
         this.liveLines[direction] = line;
@@ -638,12 +636,13 @@ export class CallSession {
       // The customer must never hear a wrong price, and the transcript can trail the voice,
       // so their line is kept back until it is complete and checked. The owner's starts once
       // enough words are heard to know it isn't an echo.
-      if (listener === "stylist" && !line.echo) {
-        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS) {
+      // A start that sounds like an echo is held, not dropped: the speaker may go on to say something new,
+      // and the line is judged again as it grows and once more when it ends.
+      if (listener === "stylist") {
+        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText)) {
           line.checked = true;
-          line.echo = this.isLiveEcho(direction, ev.sourceText);
         }
-        if (line.checked && !line.echo) {
+        if (line.checked) {
           while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
         }
       }
@@ -655,7 +654,7 @@ export class CallSession {
     if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
     const stopped = line.voiceGen !== this.voiceGen;
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
-    if (line.echo || this.isLiveEcho(direction, sourceText)) {
+    if (this.isLiveEcho(direction, sourceText)) {
       // Close whatever of it was queued, and say nothing more.
       if (!stopped) line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
       line.done();

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -61,11 +61,20 @@ function countAudio(stats: AudioStats, msg: { direction: "stylist" | "shopper"; 
 }
 
 /** Appends one line of the extension's diagnostics to debug.jsonl in the metrics folder (or the working folder). */
+// The page's diagnostics are counts and levels, a few hundred bytes every 2 s. Anything larger is not
+// written, and the file stops growing at a size no call reaches, so a page can't fill the disk.
+const DEBUG_LINE_BYTES = 8_000;
+const DEBUG_FILE_BYTES = 20_000_000;
+
 function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
   try {
     const dir = metricsDir || ".";
+    const file = join(dir, "debug.jsonl");
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...stats }) + "\n";
+    if (Buffer.byteLength(line) > DEBUG_LINE_BYTES) return;
     mkdirSync(dir, { recursive: true });
-    appendFileSync(join(dir, "debug.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ...stats }) + "\n");
+    if (existsSync(file) && statSync(file).size > DEBUG_FILE_BYTES) return;
+    appendFileSync(file, line);
   } catch {
     // diagnostics only
   }
@@ -391,11 +400,6 @@ async function main(): Promise<void> {
     }),
   );
   console.log("Call translation is running. Leave this window open while you make calls.");
-  if (!gateway.config.promiseNothingKept) {
-    console.log(
-      "The greeting leaves out \"your words are not saved\". Set NOTHING_KEPT_CONFIRMED=1 in .env once every service you use keeps nothing (see .env.example).",
-    );
-  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
