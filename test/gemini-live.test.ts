@@ -707,6 +707,36 @@ describe("connections spent on a call", () => {
   });
 });
 
+describe("when the spare connection is refused in the middle of a line", () => {
+  it("takes the open line back before the stand-in starts", async () => {
+    const g = await fakeGemini();
+    g.server.on("connection", (ws) => {
+      if (g.sockets.length === 2) ws.on("message", () => ws.close(1011, "You exceeded your current quota"));
+    });
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    const say = () => {
+      for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+      for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    };
+    say();
+    const { ws, received } = g.sockets[0]!;
+    await until(() => Boolean(received.at(-1)?.realtimeInput?.activityEnd));
+    g.say(ws, { inputTranscription: { text: "one" } });
+    g.say(ws, { outputTranscription: { text: "एक" } });
+    g.say(ws, g.audio(loud));
+    await until(() => events.length === 1);
+    say(); // has to wait, so the spare connects and is refused
+    await until(() => events.length === 2);
+    assert.deepEqual(events.map((e) => e.type), ["audio", "retract"]);
+    stream.close();
+    g.close();
+  });
+});
+
 describe("a time said in words", () => {
   it("passes the same one and blocks another", () => {
     assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);
