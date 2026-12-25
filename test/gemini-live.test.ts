@@ -549,6 +549,25 @@ describe("answers from the interpreter model", () => {
     g.close();
   });
 
+  it("asks again when the model replies instead of translating, and never voices the reply", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    for (const attempt of [2, 2]) {
+      g.say(ws, { inputTranscription: { text: "Hi, this is Asha" } });
+      g.say(ws, { outputTranscription: { text: "जी " } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { outputTranscription: { text: "बताइए।" } });
+      g.say(ws, { generationComplete: true });
+      g.say(ws, { turnComplete: true });
+      await until(() => ends() === attempt);
+    }
+    await sleep(60);
+    assert.equal(events.filter((e) => e.type === "audio").length, 0);
+    stream.close();
+    g.close();
+  });
+
   it("goes on after generationComplete, and ignores that turn's late turnComplete", async () => {
     const { g, ws, ends, speak, stream } = await open();
     speak();

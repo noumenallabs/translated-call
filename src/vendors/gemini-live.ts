@@ -29,6 +29,17 @@ const HAS_WORDS = /[\p{L}\p{N}]/u;
 /** None of our languages uses these; on noise the model transcribes Spanish and then answers it. */
 const FOREIGN_MARKS = /[¿¡ñáíóú]/i;
 const reallyHeard = (text: string) => HAS_WORDS.test(text) && !FOREIGN_MARKS.test(text);
+/** What an assistant says to be talked to: the model answering the speaker instead of translating. */
+const STOCK_REPLIES = [
+  "जी बताइए", "जी बताइये", "हाँ जी बताइए", "बताइए", "जी बोलिए", "हाँ बोलिए", "बोलिए", "जी कहिए", "कहिए",
+  "yes tell me", "tell me", "yes go ahead", "go ahead", "how can i help", "how can i help you",
+  "how can i help you today", "how may i help you",
+].map((t) => plain(t));
+/** The speaker may have said such a thing themselves. */
+const ASKS_TO_BE_TOLD = /tell|go ahead|say|speak|help|बता|बोल|कह|मदद/i;
+function plain(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
+}
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
@@ -86,6 +97,8 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     ...(o.storeWords?.length ? [`Keep these shop words as they are: ${o.storeWords.join(", ")}.`] : []),
     "When a number or price is said, keep it exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
+    "A greeting or an introduction is the speaker's own, meant for the other person: say it again in " +
+      `${LANG_NAME[o.target]}, never reply to it or invite them to go on.`,
     "Words such as \"Sorry, I didn't catch that\" or \"Can you say that again?\" are the speaker's own: translate them too.",
     "Never remark on what you heard or on whether you can translate it: translate a half sentence as far as it goes.",
     "If there is nothing to translate, stay silent.",
@@ -378,6 +391,13 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         answerTimer.unref?.();
       }
 
+      /** The words so far could be, or are, a stock reply to what was heard. */
+      function mayBeReply(whole = false): boolean {
+        const said = plain(translatedText);
+        if (!utterances || !said || ASKS_TO_BE_TOLD.test(sourceText)) return false;
+        return STOCK_REPLIES.some((r) => (whole ? r === said : r.startsWith(said)));
+      }
+
       function play(pcm16: Buffer, sampleRate: number): void {
         onEvent({ type: "audio", pcm16, sampleRate, sourceText, translatedText });
       }
@@ -550,7 +570,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             sourceText += content.inputTranscription.text;
             // Still talking: a pause in the translation is not the end of the line.
             if (gapTimer) extendTurn();
-            if (HAS_WORDS.test(translatedText) && reallyHeard(sourceText)) playUnread();
+            if (HAS_WORDS.test(translatedText) && reallyHeard(sourceText) && !mayBeReply()) playUnread();
           }
         }
         if (content.outputTranscription?.text) {
@@ -560,7 +580,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             if (content.turnComplete) answered();
             return;
           }
-          if (HAS_WORDS.test(translatedText) && reallyHeard(sourceText)) playUnread();
+          if (HAS_WORDS.test(translatedText) && reallyHeard(sourceText) && !mayBeReply()) playUnread();
           extendTurn();
         }
         for (const part of content.modelTurn?.parts ?? []) {
@@ -580,10 +600,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             answerMs += (pcm16.length / 2 / rate) * 1000;
             awaitAnswer();
           }
-          if (utterances && !(HAS_WORDS.test(translatedText) && reallyHeard(sourceText))) unread.push({ pcm16, sampleRate: rate });
+          if (utterances && !(HAS_WORDS.test(translatedText) && reallyHeard(sourceText) && !mayBeReply())) unread.push({ pcm16, sampleRate: rate });
           else play(pcm16, rate);
         }
-        if ((content.generationComplete || content.turnComplete) && utterances && translatedText && !HAS_WORDS.test(translatedText)) {
+        const whole = content.generationComplete || content.turnComplete;
+        if (whole && utterances && translatedText && (!HAS_WORDS.test(translatedText) || mayBeReply(true))) {
           reject();
           if (content.turnComplete) answered();
           return;
