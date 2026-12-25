@@ -209,10 +209,17 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
     if (!fallback) return openModel(chosen, options);
     if (Date.now() < (refusedUntil.get(chosen) ?? 0)) return openModel(fallback, options);
     let closed = false;
+    /** Voice of a line has been passed on and its end has not. */
+    let midLine = false;
     let stream = openModel(chosen, {
       ...options,
       onEvent: (e) => {
-        if (e.type !== "failed" || closed) return options.onEvent(e);
+        if (e.type !== "failed" || closed) {
+          midLine = e.type === "audio";
+          return options.onEvent(e);
+        }
+        // Its end will never come, and the stand-in's next line must not join it.
+        if (midLine) options.onEvent({ type: "retract" });
         console.warn(`gemini-live: ${chosen} is not answering, using ${fallback}`);
         refusedUntil.set(chosen, Date.now() + REFUSED_FOR_MS);
         stream = openModel(fallback, options);
