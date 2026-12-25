@@ -730,47 +730,19 @@ describe("CallSession", () => {
     await session.dispose();
   });
 
-  it("opens the customer's side only after a greeting in their language", async () => {
+  it("opens the customer's side as soon as the extension says so, with no greeting", async () => {
     const { session, events } = makeSession({ tts: quiet });
     const send = (m: Parameters<CallSession["handleMessage"]>[0]) => session.handleMessage(m);
     const open = () => session.getState().shopperOpen;
-    const start = (shopper: "hi" | "ta", parentCallId?: string) =>
-      send({ type: "call.start", pair: { shopper, stylist: "en" }, parentCallId });
-
-    await start("hi");
-    await send({ type: "call.greeting_done" });
-    assert.equal(open(), false, "never greeted");
-    assert.deepEqual(codes(events), ["greeting_missing"]);
-    const greeted = session.getState().callId!;
-    await send({ type: "call.greet" });
-
-    // The ack may come after a reconnect: the greeting was still playing when the line dropped.
-    await start("hi", greeted);
-    await send({ type: "call.greeting_done" });
-    assert.equal(open(), true, "continued in the same language");
-
-    await start("ta", session.getState().callId);
-    await send({ type: "call.greeting_done" });
-    assert.equal(open(), false, "a new language needs its own greeting");
-    await send({ type: "call.greet" });
+    await send({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
+    assert.equal(open(), false);
     await send({ type: "call.greeting_done" });
     assert.equal(open(), true);
-
-    await start("hi", session.getState().callId);
-    await send({ type: "call.greeting_done" });
-    assert.equal(open(), true, "back to a language they were greeted in");
-
-    await start("hi");
-    await send({ type: "call.greeting_done" });
-    assert.equal(open(), false, "another call");
-
-    await start("hi", "call-before-server-restart");
-    await send({ type: "call.greeting_done" });
-    assert.equal(open(), false, "a call this server doesn't know needs its own greeting");
-    assert.equal(codes(events).at(-1), "greeting_missing");
-    await send({ type: "call.greet" });
+    await send({ type: "call.start", pair: { shopper: "ta", stylist: "en" }, parentCallId: session.getState().callId! });
+    assert.equal(open(), false, "each session opens again");
     await send({ type: "call.greeting_done" });
     assert.equal(open(), true);
+    assert.deepEqual(codes(events), []);
     await session.dispose();
   });
 
@@ -864,9 +836,7 @@ describe("CallSession", () => {
       const { session, events } = makeSession({ tts });
       await session.handleMessage({ type: "call.start" });
       await session.handleMessage({ type: "call.greet" });
-      await session.handleMessage({ type: "call.greeting_done" });
-      assert.equal(session.getState().shopperOpen, false);
-      assert.deepEqual(codes(events), ["greeting_tts_failed", "greeting_missing"]);
+      assert.deepEqual(codes(events), ["greeting_tts_failed"]);
       await session.dispose();
     }
   });

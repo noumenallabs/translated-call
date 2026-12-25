@@ -12,7 +12,7 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, type LockedNumber, normKey } from "./numbers.ts";
+import { checkNumbers, type LockedNumber, lockNumbers, normKey } from "./numbers.ts";
 import {
   CUSTOMER_LINES,
   greetingFor,
@@ -147,6 +147,8 @@ export type ClientMessage =
       shopperGender?: Gender;
       stylistGender?: Gender;
       pair?: { shopper?: CustomerLang; stylist?: OwnerLang };
+      /** The live model the owner chose; the translator's own when absent. */
+      model?: string;
       context?: Turn[];
     }
   | { type: "call.greet"; shopperName?: string }
@@ -211,7 +213,31 @@ type LiveLine = {
   play: (chunk: { pcm16: Buffer; sampleRate: number; isFinal: boolean }) => void;
   /** Gives the listener's voice queue back. */
   done: () => void;
+  /** Owner-bound voice waits until enough of what was heard is known to tell it from an echo. */
+  checked: boolean;
+  played: number;
+  echo: boolean;
 };
+
+/** Words of a transcript, for comparing lines across the two sides. A number, in digits or words, is one word. */
+function wordsOf(text: string): string[] {
+  const { masked, numbers } = lockNumbers(text);
+  const values = new Map(numbers.map((n) => [n.id, `#${n.value}`]));
+  return masked
+    .replace(/⟦(N\d+)⟧/g, (_, id: string) => ` ${values.get(id) ?? "#"} `)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}#\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+/**
+ * An echo must be a long, near-exact repeat: losing a real line, such as a customer repeating a price to agree to it,
+ * is worse than letting an occasional echo through. Owner-bound voice waits for this many heard words.
+ */
+const ECHO_CHECK_WORDS = 5;
+const ECHO_SHARE = 0.8;
+/** How long what was said or played can come back as an echo. */
+const ECHO_WINDOW_MS = 15_000;
 
 type SpeakOptions = {
   turnId: string;
@@ -300,6 +326,20 @@ export class CallSession {
   private liveLines: Partial<Record<Direction, LiveLine>> = {};
   /** Directions whose live stream failed during this call. */
   private liveFailed = new Set<Direction>();
+  /**
+   * What each side said and was played, recently. A line whose words match what its own speaker was just played
+   * (a speaker heard by a microphone) or what the other side just said (two phones in one room) is an echo.
+   */
+  private liveHeard: Array<{ who: Direction; kind: "said" | "played"; words: string[]; at: number }> = [];
+  /** Diagnostics: what the live engine did per direction since the last report. Counts only. */
+  private liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
+    emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
+  public takeLiveStats(): object {
+    const out = { ...this.liveStats, streams: Object.keys(this.liveStreams), paused: this.paused, shopperOpen: this.shopperOpen };
+    this.liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
+      emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
+    return out;
+  }
   private readonly emit: (event: ServerEvent) => void;
   private readonly metricsDir?: string;
   private readonly turnTakingCapMs: number;
@@ -317,6 +357,7 @@ export class CallSession {
   private paused = false;
   private shopperOpen = false;
   private greetingDone = false;
+  private liveModel: string | undefined;
   private notices = new Set<Lang>();
   private duckOriginal = false;
   private status: SessionStatus = "idle";
@@ -471,6 +512,7 @@ export class CallSession {
     const dst: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
     if (!this.live.supports(src, dst)) return false;
     if (this.liveStreams[direction]) return true;
+    this.liveStats.opened[direction]++;
 
     const gen = this.callGen;
     this.liveStreams[direction] = this.live.open({
@@ -479,6 +521,7 @@ export class CallSession {
       speaker: direction,
       speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
       storeWords: this.store.storeWords,
+      model: this.liveModel,
       onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
     });
     return true;
@@ -497,8 +540,32 @@ export class CallSession {
     return true;
   }
 
+  private isLiveEcho(direction: Direction, text: string): boolean {
+    const words = wordsOf(text);
+    if (words.length < ECHO_CHECK_WORDS) return false;
+    const now = this.now();
+    this.liveHeard = this.liveHeard.filter((e) => now - e.at <= ECHO_WINDOW_MS);
+    return this.liveHeard.some((e) => {
+      // Anything played, to this speaker or as their own translation to the listener, and what the
+      // other side said. Only the speaker's own earlier words may be repeated.
+      if (e.kind === "said" && e.who === direction) return false;
+      const known = new Set(e.words);
+      const matching = words.filter((w) => known.has(w)).length;
+      return matching >= ECHO_CHECK_WORDS && matching / words.length >= ECHO_SHARE;
+    });
+  }
+
   private handleLiveEvent(direction: Direction, ev: LiveEvent, gen: number): void {
-    if (this.disposed || !this.callActive || this.callGen !== gen) return;
+    if (this.disposed || !this.callActive || this.callGen !== gen) {
+      this.liveStats.ignored[direction]++;
+      return;
+    }
+    if (ev.type === "failed") this.liveStats.failed[direction]++;
+    else if (ev.type === "audio") this.liveStats.audio[direction]++;
+    else if (ev.type === "turn_end") {
+      this.liveStats.turnEnd[direction]++;
+      if (!this.liveLines[direction]) this.liveStats.emptyEnd[direction]++;
+    }
 
     if (ev.type === "failed") {
       this.liveStreams[direction]?.close();
@@ -533,6 +600,20 @@ export class CallSession {
     const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
     let line = this.liveLines[direction];
 
+    if (ev.type === "retract") {
+      if (!line) return;
+      delete this.liveLines[direction];
+      // Close whatever of it was already playing.
+      if (line.played && line.voiceGen === this.voiceGen) {
+        const sampleRate = line.chunks[0]!.sampleRate;
+        line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
+      }
+      line.done();
+      this.status = "listening";
+      this.emitState();
+      return;
+    }
+
     if (ev.type === "audio") {
       if (!line) {
         const seq = ++this.seq;
@@ -542,6 +623,9 @@ export class CallSession {
           startedMs: this.now(),
           voiceGen: this.voiceGen,
           chunks: [],
+          checked: false,
+          played: 0,
+          echo: false,
           ...this.queueLiveVoice(`${this.callId}-t${seq}`, listener, dstLang, this.voiceGen, gen),
         };
         this.liveLines[direction] = line;
@@ -552,8 +636,17 @@ export class CallSession {
       if (line.voiceGen !== this.voiceGen) return;
       line.chunks.push({ pcm16: ev.pcm16, sampleRate: ev.sampleRate, isFinal: false });
       // The customer must never hear a wrong price, and the transcript can trail the voice,
-      // so their line is kept back until it is complete and checked.
-      if (listener === "stylist") line.play(line.chunks[line.chunks.length - 1]!);
+      // so their line is kept back until it is complete and checked. The owner's starts once
+      // enough words are heard to know it isn't an echo.
+      if (listener === "stylist" && !line.echo) {
+        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS) {
+          line.checked = true;
+          line.echo = this.isLiveEcho(direction, ev.sourceText);
+        }
+        if (line.checked && !line.echo) {
+          while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
+        }
+      }
       return;
     }
 
@@ -562,6 +655,43 @@ export class CallSession {
     if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
     const stopped = line.voiceGen !== this.voiceGen;
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
+    if (line.echo || this.isLiveEcho(direction, sourceText)) {
+      // Close whatever of it was queued, and say nothing more.
+      if (!stopped) line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
+      line.done();
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq: line.seq,
+        direction,
+        timings: { totalMs: this.now() - line.startedMs },
+        flagged: true,
+        loopDropped: true,
+        fallbackUsed: false,
+      });
+      this.emit({
+        type: "turn.final",
+        turnId: line.turnId,
+        seq: line.seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText,
+        displayText: translatedText,
+        numbers: [],
+        flags: ["loop_dropped"],
+        durationMs: this.now() - line.startedMs,
+        fallbackUsed: false,
+        ts: this.now(),
+      });
+      this.status = "listening";
+      this.emitState();
+      return;
+    }
+    const at = this.now();
+    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at });
+    this.liveHeard.push({ who: listener, kind: "played", words: wordsOf(translatedText), at });
     // The engine cannot lock numbers, so compare what was heard with what was said.
     const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
     // A line for the customer that has no transcript can't be checked.
@@ -569,6 +699,8 @@ export class CallSession {
     const flags: TurnFlag[] = blocked ? ["check_number", "failed"] : wrong ? ["check_number"] : [];
     if (!stopped) {
       if (listener === "shopper" && !blocked) line.chunks.forEach(line.play);
+      // A short owner-bound line ends before enough words were heard to check it.
+      if (listener === "stylist") while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
       // Close the voice the client has queued under this turnId.
       const silence = Buffer.alloc(Math.round(sampleRate / 100) * 2);
       const closing = { pcm16: silence, sampleRate, isFinal: true };
@@ -697,6 +829,7 @@ export class CallSession {
         this.closeSttStreams();
         this.dropLines();
         this.loopGuard.reset();
+        this.liveHeard = [];
 
         this.callId = `call-${randomUUID().slice(0, 8)}`;
         this.parentCallId =
@@ -726,6 +859,7 @@ export class CallSession {
         this.shopperGender = msg.shopperGender ?? this.store.pair.shopper.gender;
         this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
         this.shopperName = (msg.shopperName ?? "").trim();
+        this.liveModel = msg.model;
 
         // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
         this.context = Array.isArray(msg.context)
@@ -806,17 +940,7 @@ export class CallSession {
 
       case "call.greeting_done": {
         if (!this.callActive) return;
-        // Nothing the customer says may be used before they heard the notice in their language.
-        if (!this.notices.has(this.shopperLang)) {
-          this.emit({
-            type: "notice",
-            level: "error",
-            code: "greeting_missing",
-            message: "The customer has not heard the greeting in this language yet.",
-            direction: "shopper",
-          });
-          return;
-        }
+        // No spoken greeting any more: the customer side opens when the extension says so.
         this.greetingDone = true;
         this.shopperOpen = true;
         this.loopGuard.reset(); // the greeting has been heard; the next voice starts at once

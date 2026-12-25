@@ -36,8 +36,8 @@ test('toggle, language choice and closing by mouse', async () => {
   assert.deepEqual(await sets(page), [{ on: false }]);
   const button = page.getByRole('button', { name: 'Languages: Tamil and English' });
   await button.click();
-  assert.equal(await page.getByRole('menuitemradio').count(), 11);
-  assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 2);
+  assert.equal(await page.getByRole('menuitemradio').count(), 14);
+  assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 3);
   await page.getByRole('menuitemradio', { name: 'Kannada English' }).click();
   assert.deepEqual((await sets(page)).at(-1), { customerLang: 'kn' });
   assert.equal(await page.getByRole('menu').count(), 0);
@@ -65,7 +65,7 @@ test('keyboard', async () => {
   await page.keyboard.press('ArrowDown');
   assert.match(await focused(page), /^Kannada/);
   await page.keyboard.press('End');
-  assert.match(await focused(page), /^Telugu/);
+  assert.match(await focused(page), /^Gemini 4 Live Translate/);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('p');
   assert.match(await focused(page), /^Punjabi/);

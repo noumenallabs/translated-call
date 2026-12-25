@@ -86,9 +86,11 @@ describe("Gemini Live Translate stream", () => {
     const events: LiveEvent[] = [];
     const live = createGeminiLiveTranslator({ apiKey: "k", url: "ws://127.0.0.1:1" });
     const stream = live.open({ source: "hi", target: "en", speaker: "shopper", speakerGender: "female", onEvent: (e) => events.push(e) });
-    await sleep(50);
-    stream.sendAudio(loud);
-    await until(() => events.length > 0);
+    // Both the default model and its stand-in have to fail first.
+    for (let i = 0; i < 50 && !events.length; i++) {
+      stream.sendAudio(loud);
+      await sleep(20);
+    }
     assert.equal(events[0]!.type, "failed");
     stream.close();
   });
@@ -504,6 +506,85 @@ describe("answers from the interpreter model", () => {
     g.close();
   });
 
+  it("drops an answer that is only punctuation", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { outputTranscription: { text: "---" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { turnComplete: true });
+    await until(() => ends() === 2); // asked once more
+    assert.equal(events.length, 0);
+    stream.close();
+    g.close();
+  });
+
+  it("says nothing when the model speaks but heard no words", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { outputTranscription: { text: "आपकी जन्म तारीख क्या है?" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { turnComplete: true });
+    await sleep(60);
+    assert.equal(events.length, 0);
+    assert.equal(ends(), 1, "noise is not asked about again");
+    // Nor a voice without words, nor an answer to something transcribed as Spanish.
+    for (const [heard, said] of [["what", ""], ["¿Qué te pasó?", "क्या हुआ?"]]) {
+      const n = ends() + 1;
+      speak();
+      await until(() => ends() === n);
+      g.say(ws, { inputTranscription: { text: heard } });
+      if (said) g.say(ws, { outputTranscription: { text: said } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { generationComplete: true });
+      g.say(ws, { turnComplete: true });
+      await sleep(60);
+    }
+    assert.equal(events.filter((e) => e.type === "audio").length, 0);
+    assert.equal(events.some((e) => e.type === "turn_end" && e.translatedText !== ""), false);
+    stream.close();
+    g.close();
+  });
+
+  it("asks again when the model replies instead of translating, and never voices the reply", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    for (const attempt of [2, 2]) {
+      g.say(ws, { inputTranscription: { text: "Hi, this is Asha" } });
+      g.say(ws, { outputTranscription: { text: "जी " } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { outputTranscription: { text: "बताइए।" } });
+      g.say(ws, { generationComplete: true });
+      g.say(ws, { turnComplete: true });
+      await until(() => ends() === attempt);
+    }
+    await sleep(60);
+    assert.equal(events.filter((e) => e.type === "audio").length, 0);
+    stream.close();
+    g.close();
+  });
+
+  it("takes back a line that turns into commentary, and asks once more", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { inputTranscription: { text: "Hello." } });
+    g.say(ws, { outputTranscription: { text: "नमस्ते। " } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { outputTranscription: { text: 'the user said: "Hello." -> "नमस्ते।"' } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { turnComplete: true });
+    await until(() => ends() === 2);
+    assert.deepEqual(events.map((e) => e.type), ["audio", "retract"]);
+    stream.close();
+    g.close();
+  });
+
   it("goes on after generationComplete, and ignores that turn's late turnComplete", async () => {
     const { g, ws, ends, speak, stream } = await open();
     speak();
@@ -523,6 +604,109 @@ describe("answers from the interpreter model", () => {
   });
 });
 
+describe("a model that answers at the pace it speaks", () => {
+  it("gives the next line to a spare connection, and keeps the order spoken", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live" }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    await sleep(30);
+    assert.equal(g.sockets.length, 1, "the spare waits until a line has to wait");
+    const ends = (i: number) => g.sockets[i]!.received.filter((m) => m.realtimeInput?.activityEnd).length;
+    for (let line = 0; line < 3; line++) {
+      for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+      for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    }
+    await until(() => ends(0) === 1 && ends(1) === 1);
+    const [first, second] = g.sockets.map((s) => s.ws);
+    const answer = (ws: WebSocket, text: string) => {
+      g.say(ws, { inputTranscription: { text: "line" } });
+      g.say(ws, { outputTranscription: { text } });
+      g.say(ws, g.audio(loud));
+      g.say(ws, { generationComplete: true });
+      g.say(ws, { turnComplete: true });
+    };
+    answer(second!, "दो");
+    await until(() => ends(1) === 2); // free again, so it takes the third line
+    assert.equal(events.length, 0, "the second line waits for the first");
+    answer(first!, "एक");
+    await until(() => events.filter((e) => e.type === "turn_end").length === 2);
+    answer(second!, "तीन");
+    await until(() => events.filter((e) => e.type === "turn_end").length === 3);
+    assert.deepEqual(
+      events.map((e) => e.type === "turn_end" && e.translatedText).filter(Boolean),
+      ["एक", "दो", "तीन"],
+    );
+    stream.close();
+    g.close();
+  });
+});
+
+describe("when the default model is refused for quota", () => {
+  it("carries on with gemini-3.8-live, and starts there next time", async () => {
+    const g = await fakeGemini();
+    g.server.on("connection", (ws) =>
+      ws.on("message", (d) => {
+        const setup = JSON.parse(d.toString()).setup;
+        if (setup?.model === "models/gemini-live-1") ws.close(1011, "You exceeded your current quota");
+      }),
+    );
+    const events: LiveEvent[] = [];
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url });
+    const options = {
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e: LiveEvent) => events.push(e),
+    } as const;
+    const asked = () => g.sockets.map((s) => s.received[0]?.setup.model);
+    const stream = live.open(options);
+    await until(() => asked().includes("models/gemini-3.8-live"));
+    const before = g.sockets.length;
+    const next = live.open(options);
+    await until(() => asked().length > before && Boolean(asked().at(-1)));
+    assert.equal(asked().at(-1), "models/gemini-3.8-live");
+    assert.equal(events.length, 0);
+    stream.close();
+    next.close();
+    g.close();
+  });
+});
+
+describe("the model chosen in the popup", () => {
+  it("is used in place of the translator's own", async () => {
+    const g = await fakeGemini();
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: () => {},
+      model: "gemini-4-live-translate",
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    assert.equal(g.sockets[0]!.received[0].setup.model, "models/gemini-4-live-translate");
+    stream.close();
+    g.close();
+  });
+});
+
+describe("connections spent on a call", () => {
+  it("is not reopened by a quiet microphone after Google closes it", async () => {
+    const g = await fakeGemini();
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: () => {},
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    g.sockets[0]!.ws.close(1000);
+    await sleep(50);
+    for (let i = 0; i < 30; i++) stream.sendAudio(pause);
+    await sleep(50);
+    assert.equal(g.sockets.length, 1);
+    for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+    for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    await until(() => Boolean(g.sockets[1]?.received.at(-1)?.realtimeInput?.activityEnd));
+    assert.equal(g.sockets.length, 2);
+    stream.close();
+    g.close();
+  });
+});
+
 describe("a time said in words", () => {
   it("passes the same one and blocks another", () => {
     assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);
@@ -530,8 +714,8 @@ describe("a time said in words", () => {
   });
 });
 
-it("uses Gemini 4 Live Translate by default", async () => {
+it("uses Gemini Live 1 by default", async () => {
   const { DEFAULT_GEMINI_LIVE_MODEL } = await import("../src/vendors/gemini-live.ts");
-  assert.equal(DEFAULT_GEMINI_LIVE_MODEL, "gemini-4-live-translate");
+  assert.equal(DEFAULT_GEMINI_LIVE_MODEL, "gemini-live-1");
   assert.equal(loadConfig({ GEMINI_API_KEY: "g", METRICS_DIR: "" }).geminiLive?.model, undefined, "no override: the default applies");
 });

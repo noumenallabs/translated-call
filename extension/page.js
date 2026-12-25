@@ -6,7 +6,7 @@
   const FRAME = 0.04; // seconds of audio in one message
   const FADE = 0.008; // between the owner's voice and the translated one: no click, and no syllable gets through
   const DUCKED = 0.3; // the customer's own voice under its translation
-  const ECHO = 0.3; // seconds the owner's microphone stays shut after a translation, and the longest gap inside one
+  const ECHO = 0.3; // seconds the customer's own voice stays lowered after a translation, and the longest gap inside one
   const HISS = 0.0012; // see hiss()
 
   if (window[KEY] || window.top !== window) return;
@@ -36,6 +36,19 @@
 
   const newest = (set) => [...set].pop();
 
+  // Diagnostics: counts and levels sent with the call every 2 seconds, so a silent side can be traced. No audio, no words.
+  const stats = { gum: 0, gumForCall: 0, mixed: 0, mixFailed: 0, mixError: '', voiceMsgs: { customer: 0, owner: 0 },
+    voiceDropped: 0, heard: { owner: 0, customer: 0 }, sent: { owner: 0, customer: 0 },
+    gated: { off: 0, muted: 0 }, heardPeak: { owner: 0, customer: 0 }, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
+  const peakOf = (analyser) => {
+    if (!analyser) return null;
+    const data = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(data);
+    let peak = 0;
+    for (const v of data) peak = Math.max(peak, Math.abs(v));
+    return Math.round(peak * 1000) / 1000;
+  };
+
   function post(message) {
     window.postMessage({ __tc: 'page', ...message }, location.origin);
   }
@@ -48,8 +61,12 @@
     const native = devices.getUserMedia;
     devices.getUserMedia = function getUserMedia(constraints) {
       const opening = native.apply(this, arguments);
+      stats.gum++;
       if (!isForCall(constraints)) return opening;
-      return opening.then((real) => mix(real, !constraints.audio.sampleRate).catch(() => {
+      stats.gumForCall++;
+      return opening.then((real) => mix(real, !constraints.audio.sampleRate).catch((e) => {
+        stats.mixFailed++;
+        stats.mixError = String(e?.message ?? e).slice(0, 80);
         raw = real.getAudioTracks()[0];
         update();
         return real;
@@ -77,10 +94,15 @@
     out.channelCount = 1;
     source.connect(own).connect(out);
     translated.connect(out);
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 2048;
+    own.connect(meter);
+    translated.connect(meter);
+    stats.mixed++;
 
     const track = out.stream.getAudioTracks()[0];
     const stop = track.stop.bind(track);
-    const mic = { real, own, plain };
+    const mic = { real, own, plain, meter, track };
     const stopListening = listen(source, voice, (sound) => mic === newest(mics) && heard('owner', sound));
     function close() {
       if (!mics.delete(mic)) return;
@@ -89,6 +111,7 @@
       stopListening();
       source.disconnect();
       translated.disconnect(out);
+      translated.disconnect(meter);
       apply();
     }
     mics.add(mic);
@@ -293,7 +316,9 @@
       voice.source = ctx.createBufferSource();
       voice.source.buffer = buffer;
       voice.source.connect(node);
+      stats.planned[to] += voice.samples.length;
       voice.source.onended = () => {
+        stats.ended[to]++;
         queue = queue.filter((other) => other !== voice);
         if (voice.last) post({ type: 'voice-end', to, id: voice.id });
       };
@@ -321,6 +346,7 @@
           resampler = { id, from: sampleRate, rate, run: makeResampler(sampleRate, rate) };
         }
         const voice = { id, last, rate, samples: resampler.run(fromBase64(pcm)) };
+        stats.samplesIn[to] += voice.samples.length;
         queue.push(voice);
         if (place) plan(voice);
       },
@@ -340,7 +366,8 @@
         place = next;
         if (place) queue.forEach(plan);
       },
-      isBusy: () => Boolean(place) && place.ctx.currentTime < end + ECHO,
+      debug: () => ({ place: Boolean(place), queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
+        ahead: place ? Math.round((end - place.ctx.currentTime) * 100) / 100 : null }),
     };
   }
 
@@ -378,9 +405,29 @@
 
   let loudest = 0;
   let levelDue = 0;
+  // The owner's microphone giving next to nothing for a while: a muted or wrong device, often a Bluetooth headset.
+  const QUIET = 0.01; // about -40 dBFS: speech close to any working microphone is louder
+  const QUIET_FOR = 10_000; // ms of translation on without one louder moment
+  let ownerLoudAt = 0;
+  let ownerHeard = false; // a louder moment this call: the microphone works, and quiet is only listening
+  let micQuiet = false;
+  function checkMicQuiet(loudness) {
+    const now = performance.now();
+    if (loudness >= QUIET) ownerHeard = true;
+    if (!ownerLoudAt || loudness >= QUIET) ownerLoudAt = now;
+    const quiet = !ownerHeard && now - ownerLoudAt > QUIET_FOR;
+    if (quiet !== micQuiet) {
+      micQuiet = quiet;
+      post({ type: 'mic-quiet', quiet });
+    }
+  }
 
   function heard(from, { pcm, loudness, translation }) {
     if (call.state !== 'connected') return;
+    stats.heard[from]++;
+    if (from === 'owner' && on && !call.muted) checkMicQuiet(loudness);
+    else if (from === 'owner') ownerLoudAt = 0;
+    stats.heardPeak[from] = Math.max(stats.heardPeak[from], Math.round(loudness * 1000) / 1000);
     const isMuted = from === 'owner' && call.muted;
     loudest = Math.max(loudest, isMuted ? 0 : loudness, translation);
     if (performance.now() >= levelDue) {
@@ -389,8 +436,13 @@
       loudest = 0;
       levelDue = performance.now() + 60;
     }
-    // The owner's microphone also picks up a translation that comes out of the laptop's speaker.
-    if (!on || isMuted || (from === 'owner' && toOwner.isBusy())) return;
+    // Both sides are always heard, even while a translation plays: the translator drops an echo of one
+    // (the laptop's speaker heard by the owner's microphone) itself.
+    if (!on || isMuted) {
+      stats.gated[!on ? 'off' : 'muted']++;
+      return;
+    }
+    stats.sent[from]++;
     post({ type: 'audio', from, pcm: btoa(String.fromCharCode(...new Uint8Array(pcm))) });
   }
 
@@ -539,7 +591,12 @@
 
   function setCall(next) {
     call = next;
-    if (call.state === 'none') waitingTick = null;
+    if (call.state === 'none') {
+      waitingTick = null;
+      ownerLoudAt = 0;
+      ownerHeard = false;
+      micQuiet = false;
+    }
     post({ type: 'call', ...call });
     if (call.state === 'none') translate(false);
     else apply();
@@ -566,7 +623,9 @@
           translate(data.on === true);
           break;
         case 'voice':
+          if (data.to === 'customer' || data.to === 'owner') stats.voiceMsgs[data.to]++;
           if (on) (data.to === 'customer' ? toCustomer : toOwner).add(data);
+          else stats.voiceDropped++;
           break;
         case 'stop':
           toCustomer.stop();
@@ -583,6 +642,33 @@
 
   hookMicrophone(window);
   window.documentPictureInPicture?.addEventListener('enter', (e) => hookMicrophone(e.window));
+
+  // The loudest the customer's side of each microphone got since the last report (sampled every 100 ms).
+  setInterval(() => {
+    if (call.state === 'none') return;
+    for (const m of mics) m.maxPeak = Math.max(m.maxPeak ?? 0, peakOf(m.meter) ?? 0);
+  }, 100);
+
+  setInterval(() => {
+    if (call.state === 'none') return;
+    try {
+      post({ type: 'debug', stats: {
+        ...stats, on, call, mics: mics.size, outputs: outputs.size, raw: isRaw(),
+        mixer: mixer && { state: mixer.ctx.state, rate: mixer.ctx.sampleRate, t: Math.round(mixer.ctx.currentTime),
+          translatedGain: Math.round(mixer.translated.gain.value * 100) / 100 },
+        micList: [...mics].map((m) => ({ own: Math.round(m.own.gain.value * 100) / 100, plain: m.plain, peak: m.maxPeak ?? 0,
+          track: { state: m.track.readyState, enabled: m.track.enabled }, real: { state: m.real.readyState, muted: m.real.muted, enabled: m.real.enabled, label: m.real.label,
+            settings: (({ deviceId, groupId, sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }) =>
+              ({ deviceId: deviceId?.slice(0, 8), groupId: groupId?.slice(0, 8), sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }))(m.real.getSettings()) } })),
+        micQuiet,
+        toCustomer: toCustomer.debug(), toOwner: toOwner.debug(),
+      } });
+      for (const m of mics) m.maxPeak = 0;
+      stats.heardPeak = { owner: 0, customer: 0 };
+    } catch {
+      // diagnostics only
+    }
+  }, 2000);
 
   setInterval(() => {
     // A closed call window ends its microphone without an event.
