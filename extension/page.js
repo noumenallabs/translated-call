@@ -409,11 +409,13 @@
   const QUIET = 0.01; // about -40 dBFS: speech close to any working microphone is louder
   const QUIET_FOR = 10_000; // ms of translation on without one louder moment
   let ownerLoudAt = 0;
+  let ownerHeard = false; // a louder moment this call: the microphone works, and quiet is only listening
   let micQuiet = false;
   function checkMicQuiet(loudness) {
     const now = performance.now();
+    if (loudness >= QUIET) ownerHeard = true;
     if (!ownerLoudAt || loudness >= QUIET) ownerLoudAt = now;
-    const quiet = now - ownerLoudAt > QUIET_FOR;
+    const quiet = !ownerHeard && now - ownerLoudAt > QUIET_FOR;
     if (quiet !== micQuiet) {
       micQuiet = quiet;
       post({ type: 'mic-quiet', quiet });
@@ -592,6 +594,7 @@
     if (call.state === 'none') {
       waitingTick = null;
       ownerLoudAt = 0;
+      ownerHeard = false;
       micQuiet = false;
     }
     post({ type: 'call', ...call });
