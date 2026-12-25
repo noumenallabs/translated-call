@@ -546,7 +546,9 @@ export class CallSession {
     const now = this.now();
     this.liveHeard = this.liveHeard.filter((e) => now - e.at <= ECHO_WINDOW_MS);
     return this.liveHeard.some((e) => {
-      if ((e.kind === "played") !== (e.who === direction)) return false;
+      // Anything played, to this speaker or as their own translation to the listener, and what the
+      // other side said. Only the speaker's own earlier words may be repeated.
+      if (e.kind === "said" && e.who === direction) return false;
       const known = new Set(e.words);
       const matching = words.filter((w) => known.has(w)).length;
       return matching >= ECHO_CHECK_WORDS && matching / words.length >= ECHO_SHARE;

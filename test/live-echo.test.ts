@@ -90,3 +90,15 @@ test("live: a customer repeating a price to agree to it is not an echo", async (
   assert.equal(last.length, 4, "all of the line: three pieces and its end");
   assert.ok(c.finals().every((f) => !f.flags.includes("loop_dropped")));
 });
+
+test("live: a speaker's own translated line, coming back into their mic, is not said again", async () => {
+  const c = await start();
+  c.say("stylist", "This saree is pure silk from Kanchipuram", "यह साड़ी कांचीपुरम की शुद्ध रेशम है");
+  await wait(20);
+  const before = c.voices("shopper").length;
+  // The customer's phone, in the same room, speaks the Hindi and the owner's mic picks it up.
+  c.say("stylist", "यह साड़ी कांचीपुरम की शुद्ध रेशम है", "यह साड़ी कांचीपुरम की शुद्ध रेशम है");
+  await wait(20);
+  assert.deepEqual(c.finals().at(-1)!.flags, ["loop_dropped"]);
+  assert.equal(c.voices("shopper").length, before + 1, "only the closing of the dropped echo");
+});
