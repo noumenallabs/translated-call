@@ -40,6 +40,8 @@ const ASKS_TO_BE_TOLD = /tell|go ahead|say|speak|help|बता|बोल|कह
 function plain(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
 }
+/** The model talking about its translation: arrows, brackets, or "the user said". No spoken line has these. */
+const COMMENTARY = /->|→|[()[\]]|\bthe user\b/i;
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
@@ -55,6 +57,8 @@ export type LiveEvent =
   /** The transcripts are the line so far, so the caller can spot an amount before playing it. */
   | { type: "audio"; pcm16: Buffer; sampleRate: number; sourceText: string; translatedText: string }
   | { type: "turn_end"; sourceText: string; translatedText: string }
+  /** The line being sent was not a translation after all: drop what of it hasn't been played. */
+  | { type: "retract" }
   /** The stream is unusable; the caller should translate this direction another way. */
   | { type: "failed"; error: string };
 
@@ -97,12 +101,13 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     ...(o.storeWords?.length ? [`Keep these shop words as they are: ${o.storeWords.join(", ")}.`] : []),
     "When a number or price is said, keep it exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
+    "Speak only the translated words: no explanations, notes, brackets or repeating of what you heard.",
     "A greeting or an introduction is the speaker's own, meant for the other person: say it again in " +
       `${LANG_NAME[o.target]}, never reply to it or invite them to go on.`,
     "Words such as \"Sorry, I didn't catch that\" or \"Can you say that again?\" are the speaker's own: translate them too.",
     "Never remark on what you heard or on whether you can translate it: translate a half sentence as far as it goes.",
     "If there is nothing to translate, stay silent.",
-    `Stay silent too for noise, faint or distant voices, and speech wholly in ${LANG_NAME[o.target]}, which is an echo of the other side.`,
+    "Stay silent too for noise and for faint or distant voices.",
     "Never make up words, names or numbers that were not clearly said.",
     `Never speak any language but ${LANG_NAME[o.target]}.`,
   ].join(" ");
@@ -333,6 +338,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       let junk = false;
       /** Voice that arrived before any of its words, which might turn out to be a marker's. */
       let unread: Array<{ pcm16: Buffer; sampleRate: number }> = [];
+      /** Some of the current line's voice has been handed on. */
+      let voiced = false;
       let gapTimer: NodeJS.Timeout | null = null;
       let setupTimer: NodeJS.Timeout | null = null;
 
@@ -340,6 +347,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (gapTimer) clearTimeout(gapTimer);
         gapTimer = null;
         complete = false;
+        voiced = false;
         if (utterances) {
           // The interpreter model can answer noise with a sentence of its own: what it did not also
           // transcribe as heard is nobody's words.
@@ -399,6 +407,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       }
 
       function play(pcm16: Buffer, sampleRate: number): void {
+        voiced = true;
         onEvent({ type: "audio", pcm16, sampleRate, sourceText, translatedText });
       }
 
@@ -410,6 +419,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       function reject(): void {
         junk = true;
         unread = [];
+        if (voiced) onEvent({ type: "retract" });
+        voiced = false;
         sourceText = "";
         translatedText = "";
         if (gapTimer) clearTimeout(gapTimer);
@@ -575,7 +586,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
         if (content.outputTranscription?.text) {
           translatedText += content.outputTranscription.text;
-          if (utterances && translatedText.trimStart().startsWith("<")) {
+          if (utterances && (translatedText.trimStart().startsWith("<") || COMMENTARY.test(translatedText))) {
             reject();
             if (content.turnComplete) answered();
             return;

@@ -568,6 +568,23 @@ describe("answers from the interpreter model", () => {
     g.close();
   });
 
+  it("takes back a line that turns into commentary, and asks once more", async () => {
+    const { g, ws, events, ends, speak, stream } = await open();
+    speak();
+    await until(() => ends() === 1);
+    g.say(ws, { inputTranscription: { text: "Hello." } });
+    g.say(ws, { outputTranscription: { text: "नमस्ते। " } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { outputTranscription: { text: 'the user said: "Hello." -> "नमस्ते।"' } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { generationComplete: true });
+    g.say(ws, { turnComplete: true });
+    await until(() => ends() === 2);
+    assert.deepEqual(events.map((e) => e.type), ["audio", "retract"]);
+    stream.close();
+    g.close();
+  });
+
   it("goes on after generationComplete, and ignores that turn's late turnComplete", async () => {
     const { g, ws, ends, speak, stream } = await open();
     speak();

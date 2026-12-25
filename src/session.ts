@@ -560,7 +560,7 @@ export class CallSession {
     }
     if (ev.type === "failed") this.liveStats.failed[direction]++;
     else if (ev.type === "audio") this.liveStats.audio[direction]++;
-    else {
+    else if (ev.type === "turn_end") {
       this.liveStats.turnEnd[direction]++;
       if (!this.liveLines[direction]) this.liveStats.emptyEnd[direction]++;
     }
@@ -597,6 +597,20 @@ export class CallSession {
     const srcLang: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
     let line = this.liveLines[direction];
+
+    if (ev.type === "retract") {
+      if (!line) return;
+      delete this.liveLines[direction];
+      // Close whatever of it was already playing.
+      if (line.played && line.voiceGen === this.voiceGen) {
+        const sampleRate = line.chunks[0]!.sampleRate;
+        line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
+      }
+      line.done();
+      this.status = "listening";
+      this.emitState();
+      return;
+    }
 
     if (ev.type === "audio") {
       if (!line) {
