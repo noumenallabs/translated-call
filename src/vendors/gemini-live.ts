@@ -247,7 +247,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       for (const c of connections) c.close();
     }
 
-    const connections = Array.from({ length: CONNECTIONS }, () => {
+    const connections = Array.from({ length: CONNECTIONS }, (_, index) => {
       let taken: Utterance | undefined;
       let line: Line | undefined;
       return connection(
@@ -281,14 +281,16 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           },
           clear: () => void (taken = undefined),
         },
+        // The spare connects only once a line has to wait.
+        index === 0,
       );
     });
 
     return {
       sendAudio(pcm16) {
-        // Connect first, so that a connection is there for what the queue reports.
-        for (const c of connections) c.sendAudio(pcm16);
+        // Cut first: a connection that is closed opens only if there is something for it.
         queue.push(pcm16);
+        for (const c of connections) c.sendAudio(pcm16);
       },
       close,
     };
@@ -299,6 +301,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
     model: string,
     options: LiveOpenOptions,
     shared?: Utterances,
+    connectNow = true,
   ): LiveStream & { pump(): void } {
       const { onEvent } = options;
       let ws: WebSocket | null = null;
@@ -461,11 +464,13 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
       function deliver(pcm16: Buffer): void {
         if (closed) return;
-        if (!ws) connect();
         if (utterances) {
           utterances.push(pcm16);
+          // Google counts connections against a daily allowance, so none is opened to sit quiet.
+          if (!ws && !answering && utterances.first()) connect();
           return;
         }
+        if (!ws) connect();
         if (ready && ws?.readyState === WebSocket.OPEN) {
           send(ws, pcm16);
           return;
@@ -494,11 +499,17 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         sock.removeAllListeners();
         sock.on("error", () => {});
         sock.terminate();
+        // Lost before any of its answer was passed on: ask the next connection.
+        const unanswered = answering && !voiced && !asked?.retried ? asked : null;
         endTurn();
         // An utterance cut off by this is sent again from its start to the next connection.
         stopWaiting();
         sentChunks = 0;
         stale = false;
+        if (unanswered) {
+          unanswered.retried = true;
+          utterances!.unshift(unanswered);
+        }
         utterances?.done();
         if (!expected && !translated && (!wasReady || Date.now() - readyAt < DIED_YOUNG_MS)) {
           failedConnects += 1;
@@ -660,7 +671,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
       }
 
-      connect();
+      if (connectNow) connect();
 
       return {
         sendAudio: deliver,

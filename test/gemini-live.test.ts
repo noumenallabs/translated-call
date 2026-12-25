@@ -611,7 +611,9 @@ describe("a model that answers at the pace it speaks", () => {
     const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live" }).open({
       source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
     });
-    await until(() => g.sockets.length === 2 && g.sockets.every((s) => s.received.length === 1));
+    await until(() => g.sockets[0]?.received.length === 1);
+    await sleep(30);
+    assert.equal(g.sockets.length, 1, "the spare waits until a line has to wait");
     const ends = (i: number) => g.sockets[i]!.received.filter((m) => m.realtimeInput?.activityEnd).length;
     for (let line = 0; line < 3; line++) {
       for (let i = 0; i < 5; i++) stream.sendAudio(loud);
@@ -679,6 +681,27 @@ describe("the model chosen in the popup", () => {
     });
     await until(() => g.sockets[0]?.received.length === 1);
     assert.equal(g.sockets[0]!.received[0].setup.model, "models/gemini-4-live-translate");
+    stream.close();
+    g.close();
+  });
+});
+
+describe("connections spent on a call", () => {
+  it("is not reopened by a quiet microphone after Google closes it", async () => {
+    const g = await fakeGemini();
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: () => {},
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    g.sockets[0]!.ws.close(1000);
+    await sleep(50);
+    for (let i = 0; i < 30; i++) stream.sendAudio(pause);
+    await sleep(50);
+    assert.equal(g.sockets.length, 1);
+    for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+    for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    await until(() => Boolean(g.sockets[1]?.received.at(-1)?.realtimeInput?.activityEnd));
+    assert.equal(g.sockets.length, 2);
     stream.close();
     g.close();
   });
