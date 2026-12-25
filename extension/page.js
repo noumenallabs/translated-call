@@ -657,9 +657,11 @@
         mixer: mixer && { state: mixer.ctx.state, rate: mixer.ctx.sampleRate, t: Math.round(mixer.ctx.currentTime),
           translatedGain: Math.round(mixer.translated.gain.value * 100) / 100 },
         micList: [...mics].map((m) => ({ own: Math.round(m.own.gain.value * 100) / 100, plain: m.plain, peak: m.maxPeak ?? 0,
-          track: { state: m.track.readyState, enabled: m.track.enabled }, real: { state: m.real.readyState, muted: m.real.muted, enabled: m.real.enabled, label: m.real.label,
-            settings: (({ deviceId, groupId, sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }) =>
-              ({ deviceId: deviceId?.slice(0, 8), groupId: groupId?.slice(0, 8), sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }))(m.real.getSettings()) } })),
+          track: { state: m.track.readyState, enabled: m.track.enabled }, real: { state: m.real.readyState, muted: m.real.muted, enabled: m.real.enabled,
+            // The kind of microphone, not its name: a headset's call mic is the usual reason for a silent one.
+            headset: /bluetooth|hands-free|headset|buds|airpods/i.test(m.real.label),
+            settings: (({ sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }) =>
+              ({ sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl }))(m.real.getSettings()) } })),
         micQuiet,
         toCustomer: toCustomer.debug(), toOwner: toOwner.debug(),
       } });
