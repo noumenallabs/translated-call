@@ -2,6 +2,7 @@
 
 const CUSTOMER_LANGS = [['hi', 'Hindi'], ['ta', 'Tamil'], ['kn', 'Kannada'], ['ml', 'Malayalam'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['od', 'Odia']];
 const OWNER_LANGS = [['en', 'English'], ['te', 'Telugu']];
+const MODELS = [['gemini-live-1', 'Gemini Live 1'], ['gemini-3.8-live', 'Gemini 3.8 Live'], ['gemini-4-live-translate', 'Gemini 4 Live Translate']];
 
 (() => {
   const SWAP = 'M273-160 80-353l193-193 42 42-121 121h316v60H194l121 121-42 42Zm414-254-42-42 121-121H450v-60h316L645-758l42-42 193 193-193 193Z';
@@ -75,7 +76,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     const toggle = $('.sw');
     const bars = [...shadow.querySelectorAll('.wave b')];
 
-    let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en' };
+    let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', model: MODELS[0][0] };
     let spot = null; // where the pill's bottom centre goes, or null while it must not show
     let menu = null;
     let focusBefore = null;
@@ -154,11 +155,13 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       menu = doc.createElement('div');
       menu.className = 'menu';
       menu.setAttribute('role', 'menu');
-      menu.setAttribute('aria-label', 'Languages');
+      menu.setAttribute('aria-label', 'Languages and model');
       menu.innerHTML = `<div role="group" aria-label="They speak">${CUSTOMER_LANGS.map(([code, name]) =>
         item('customerLang', code, `${name}<span class="swap">${icon(SWAP, 16)}</span>${own}`, code === state.customerLang)).join('')}</div>
 <hr><div role="group" aria-label="You speak"><div class="head" aria-hidden="true">You speak</div>${OWNER_LANGS.map(([code, name]) =>
-        item('ownerLang', code, name, code === state.ownerLang)).join('')}</div>`;
+        item('ownerLang', code, name, code === state.ownerLang)).join('')}</div>
+<hr><div role="group" aria-label="Translation model"><div class="head" aria-hidden="true">Translation model</div>${MODELS.map(([code, name]) =>
+        item('model', code, name, code === state.model)).join('')}</div>`;
       focusBefore = shadow.activeElement ?? doc.activeElement;
       root.prepend(menu);
       lang.setAttribute('aria-expanded', 'true');

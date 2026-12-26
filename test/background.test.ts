@@ -180,10 +180,15 @@ async function startServer(voices: (mock: MockVendors) => Partial<VendorBundle> 
     translator: createTranslator({ primary: mock.primaryTranslator, fallback: mock.fallbackTranslator, timeoutMs: 2000, storeWords: [] }),
     ...voices(mock),
   };
+  // Counts speech streams the server opens, so a test can wait for the server, not only for what was sent to it.
+  let opened = 0;
+  const stt = vendors.stt;
+  vendors.stt = { ...stt, openStream: (o) => (opened++, stt.openStream(o)) };
   let handle: GatewayServerHandle | null = null;
   let port = 0;
   const server = {
     port: () => port,
+    opened: () => opened,
     hears: (who: "shopper" | "stylist", text: string) => mock.inject(who, text),
     async start() {
       handle = createGatewayServer({ config: loadConfig({ PORT: String(port), MOCK_MODE: "1", METRICS_DIR: "" }), vendors });
@@ -202,13 +207,37 @@ async function startServer(voices: (mock: MockVendors) => Partial<VendorBundle> 
   return server;
 }
 
-async function startCall(server: { port: () => number }, storage?: Storage) {
+async function startCall(server: { port: () => number; opened: () => number }, storage?: Storage) {
+  const before = server.opened();
   const worker = startWorker(server.port, storage);
   const tab = worker.open();
   tab.call("connected");
-  await until(() => worker.count("call.greeting_done"), "the greeting to finish");
+  await until(() => worker.count("call.greeting_done"), "both sides open");
+  await until(() => server.opened() >= before + 2, "both sides open on the server");
   return { worker, tab };
 }
+
+it("opens both sides at once when switched on: no spoken greeting", async () => {
+  const server = await startServer();
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  await until(() => tab.last("hello"), "hello");
+  tab.call("ringing");
+  await sleep(50);
+  assert.equal(tab.of("translate").some((m) => m.on), false, "a call starts with translation off");
+  tab.switchedOn = true;
+  tab.send({ type: "set", on: true });
+  await until(() => tab.last("translate")?.on, "translate on while ringing");
+  assert.deepEqual(worker.types(), [], "nothing is sent while it rings");
+  tab.call("connected");
+  await until(() => worker.count("call.greeting_done"), "open");
+  assert.deepEqual(worker.types(), ["call.start", "call.greeting_done"]);
+  tab.say("customer");
+  tab.say("owner");
+  await until(() => worker.chunks("shopper") && worker.chunks("stylist"), "both sides sent");
+  assert.equal(tab.of("voice").length, 0, "nothing played to the customer before anyone spoke");
+  assert.deepEqual([tab.last("state")!.status, tab.last("state")!.on, tab.last("state")!.problem], ["live", true, null]);
+});
 
 it("keeps its language codes, and the names in popup.js, equal to src/languages.ts", async () => {
   const { LANG_NAME } = await import("../src/languages.ts");
@@ -220,42 +249,6 @@ it("keeps its language codes, and the names in popup.js, equal to src/languages.
     assert.deepEqual(plain(list(SOURCE, name)), codes);
     assert.deepEqual(plain(list(popup, name)), codes.map((c) => [c, LANG_NAME[c]]));
   }
-});
-
-it("greets by itself once switched on, and sends nothing from the customer before the greeting has played", async () => {
-  const server = await startServer();
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  await until(() => tab.last("hello"), "hello");
-  tab.call("ringing");
-  await sleep(50);
-  assert.equal(tab.of("translate").some((m) => m.on), false, "a call starts with translation off");
-  tab.switchedOn = true;
-  tab.send({ type: "set", on: true });
-  await until(() => tab.last("translate")?.on, "translate on while ringing");
-  assert.equal(tab.last("state")!.status, "connecting");
-  assert.deepEqual(worker.types(), [], "nothing is sent while it rings");
-
-  tab.playsVoices = false;
-  tab.call("connected");
-  const greeting = (await until(() => tab.greetings()[0], "greeting"));
-  assert.equal(greeting.to, "customer");
-  tab.say("customer");
-  tab.say("owner");
-  await sleep(50);
-  assert.equal(worker.chunks("shopper"), 0);
-  assert.equal(worker.count("call.greeting_done"), 0);
-
-  tab.send({ type: "voice-end", to: "customer", id: greeting.id });
-  tab.say("customer");
-  await until(() => worker.chunks("shopper"), "customer audio");
-  assert.ok(worker.types().indexOf("call.greeting_done") < worker.sent.filter((m) => m.type !== "ping")
-    .findIndex((m) => m.direction === "shopper"));
-  assert.deepEqual(worker.sent.find((m) => m.type === "call.start")!.pair, { shopper: "hi", stylist: "en" });
-  assert.deepEqual(
-    [tab.last("state")!.status, tab.last("state")!.on, tab.last("state")!.problem],
-    ["live", true, null],
-  );
 });
 
 it("plays each side's words to the other side only", async () => {
@@ -286,22 +279,8 @@ it("sends nothing once switched off, and doesn't greet again when switched on", 
   tab.send({ type: "set", on: true });
   await until(() => worker.count("call.start") === 2, "second session");
   assert.deepEqual(worker.types().slice(-2), ["call.start", "call.greeting_done"]);
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(tab.greetings().length, 0);
   assert.equal(tab.last("translate")!.on, true);
-});
-
-it("plays the greeting from the start when it was cut off by the switch", async () => {
-  const server = await startServer();
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.playsVoices = false;
-  tab.call("connected");
-  await until(() => tab.greetings()[0], "greeting");
-  tab.send({ type: "set", on: false });
-  tab.send({ type: "set", on: true });
-  tab.playsVoices = true;
-  await until(() => worker.count("call.greeting_done"), "second greeting");
-  assert.equal(tab.greetings().length, 2);
 });
 
 it("greets in a new customer language, once each, and not for a new owner language", async () => {
@@ -312,38 +291,37 @@ it("greets in a new customer language, once each, and not for a new owner langua
   tab.send({ type: "set", ownerLang: "te" });
   await until(() => sessions().length === 2, "new session");
   await until(() => worker.count("call.greeting_done") === 2, "open again");
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(tab.greetings().length, 0);
 
   tab.send({ type: "set", customerLang: "ta" });
   await until(() => worker.count("call.greeting_done") === 3, "Tamil greeting");
-  assert.equal(tab.greetings().length, 2);
+  assert.equal(tab.greetings().length, 0);
 
   tab.send({ type: "set", customerLang: "hi" });
   await until(() => worker.count("call.greeting_done") === 4, "back to Hindi");
-  assert.equal(tab.greetings().length, 2);
+  assert.equal(tab.greetings().length, 0);
   assert.deepEqual(sessions(), ["hi-en", "hi-te", "ta-te", "hi-te"]);
-  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te" });
+  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", model: "gemini-live-1" });
 
   tab.send({ type: "set", customerLang: "klingon" });
   await sleep(50);
   assert.equal(sessions().length, 4);
 });
 
-it("doesn't cut the greeting short when only the owner's language changes during it", async () => {
+it("starts a new session for another model, without greeting again", async () => {
   const server = await startServer();
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.playsVoices = false;
-  tab.call("connected");
-  const { id } = await until(() => tab.greetings()[0], "greeting");
-  const stops = tab.of("stop").length;
-  tab.send({ type: "set", ownerLang: "te" });
+  const { worker, tab } = await startCall(server);
+  const models = () => worker.sent.filter((m) => m.type === "call.start").map((m) => m.model);
+
+  tab.send({ type: "set", model: "gemini-3.8-live" });
+  await until(() => worker.count("call.greeting_done") === 2, "open again");
+  assert.deepEqual(models(), ["gemini-live-1", "gemini-3.8-live"]);
+  assert.equal(tab.greetings().length, 0);
+  assert.equal(worker.storage.local.model, "gemini-3.8-live");
+
+  tab.send({ type: "set", model: "made-up" });
   await sleep(50);
-  assert.equal(tab.of("stop").length, stops);
-  tab.send({ type: "voice-end", to: "customer", id });
-  await until(() => worker.count("call.greeting_done"), "open");
-  assert.equal(worker.sent.findLast((m) => m.type === "call.start")!.pair.stylist, "te");
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(models().length, 2);
 });
 
 it("gives the owner's voice back when the server isn't running, and translates once it is", async () => {
@@ -359,8 +337,8 @@ it("gives the owner's voice back when the server isn't running, and translates o
   assert.equal(tab.sinceOn("translate").length, 2, "no flapping");
 
   await server.start();
-  await until(() => worker.count("call.greeting_done"), "greeting after the server came back");
-  assert.equal(tab.last("translate")!.on, true);
+  await until(() => worker.count("call.greeting_done"), "a session once the server came back");
+  await until(() => tab.last("translate")!.on, "translation back after a few steady seconds");
   assert.equal(tab.last("state")!.problem, null);
 });
 
@@ -395,7 +373,7 @@ it("recovers from a short drop without giving the voice back, greeting again or 
   assert.deepEqual(worker.sent.findLast((m) => m.type === "call.start")!.context, [
     { role: "stylist", lang: "en", text: "What is the price of this?" },
   ]);
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(tab.greetings().length, 0);
   assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
 });
 
@@ -412,7 +390,7 @@ it("picks the call up after Chrome restarts the worker, without greeting again",
   const { worker, tab } = await startCall(server);
   worker.kill();
   assert.deepEqual(worker.storage.session, {
-    call: { id: "call-1", on: true, greeted: ["hi"], serverId: worker.storage.session.call.serverId },
+    call: { id: "call-1", on: true, serverId: worker.storage.session.call.serverId },
   });
   assert.ok(worker.storage.session.call.serverId);
 
@@ -424,14 +402,15 @@ it("picks the call up after Chrome restarts the worker, without greeting again",
   assert.equal(next.count("call.greet"), 0);
   assert.deepEqual(again.of("translate"), [{ type: "translate", on: true }], "the own voice never slips out");
   assert.equal(again.of("state").every((m) => m.call), true);
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(tab.greetings().length, 0);
 
-  // Another call is greeted, and nothing about the last one is kept.
+  // Another call gets its own session, and nothing about the last one is kept.
   again.call("none", null);
   await until(() => !next.storage.session.call, "forgotten");
   again.autoOn = true;
   again.call("connected", "call-2");
-  await until(() => next.count("call.greet"), "greeting for the next call");
+  await until(() => next.count("call.start") === 2, "a session for the next call");
+  assert.equal(next.count("call.greet"), 0);
 });
 
 it("remembers across a worker restart that the owner switched off", async () => {
@@ -465,58 +444,8 @@ it("reconnects on purpose before the 55th minute, between two lines", async () =
   worker.after(50 * MINUTE);
   await until(() => worker.count("call.start") === 2, "new session");
   assert.equal(worker.sockets.size, 2);
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(tab.greetings().length, 0);
   assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
-});
-
-it("tries a failed greeting twice, then gives the owner's voice back", async () => {
-  let calls = 0;
-  const server = await startServer(() => ({
-    tts: {
-      async *synthesize() {
-        calls += 1;
-        yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: false };
-        throw new Error("down");
-      },
-    },
-  }));
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.call("connected");
-  await until(() => tab.last("state")?.problem === "Greeting didn't play", "problem");
-  tab.say("customer");
-  await sleep(300);
-  assert.equal(calls, 2);
-  assert.equal(tab.last("translate")!.on, false);
-  assert.equal(worker.chunks("shopper"), 0);
-  assert.equal(worker.count("call.greeting_done"), 0);
-});
-
-it("doesn't wait for ever for a greeting that the page never finishes", async () => {
-  const server = await startServer();
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.playsVoices = false;
-  tab.call("connected");
-  await until(() => tab.last("state")?.problem === "Greeting didn't play", "problem");
-  assert.equal(tab.last("translate")!.on, false);
-  assert.equal(worker.count("call.greet"), 2);
-});
-
-it("waits with the greeting while the owner is muted", async () => {
-  const server = await startServer();
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.playsVoices = false;
-  tab.send({ type: "call", state: "connected", id: "call-1", muted: true });
-  tab.switchedOn = true;
-  tab.send({ type: "set", on: true });
-  const { id } = await until(() => tab.greetings()[0], "greeting");
-  await sleep(2600); // longer than both tries together
-  assert.equal(tab.greetings().length, 1);
-  tab.call("connected");
-  tab.send({ type: "voice-end", to: "customer", id });
-  await until(() => worker.count("call.greeting_done"), "open");
 });
 
 it("says so when the customer isn't heard at all, and stops saying so when they are", async () => {
@@ -548,13 +477,10 @@ it("gives the voice back when the speech service is down", async () => {
 });
 
 it("gives the voice back after three lines in a row that didn't reach the customer", async () => {
-  let greeted = false;
-  const server = await startServer((mock) => ({
+  const server = await startServer(() => ({
     tts: {
-      synthesize(opts) {
-        if (greeted) throw new Error("down");
-        greeted = true;
-        return mock.tts.synthesize(opts);
+      synthesize() {
+        throw new Error("down");
       },
     },
   }));
@@ -604,7 +530,7 @@ it("starts every call with translation off: no greeting, nothing sent, until the
 
   tab.send({ type: "set", on: true });
   await until(() => worker.count("call.greeting_done"), "greeting once switched on");
-  assert.equal(tab.greetings().length, 1);
+  assert.equal(tab.greetings().length, 0);
 });
 
 it("handles one call at a time across two WhatsApp tabs", async () => {
@@ -627,16 +553,7 @@ it("handles one call at a time across two WhatsApp tabs", async () => {
   second.send({ type: "set", on: true });
   await until(() => second.last("translate")!.on, "second call");
   assert.ok(worker.count("call.end"));
-  await until(() => second.greetings().length, "its own greeting");
-});
-
-it("greets again when a reloaded tab reports a call, even under an id seen before", async () => {
-  const server = await startServer();
-  const { worker, tab } = await startCall(server);
-  tab.close();
-  await until(() => !worker.storage.session.call, "forgotten");
-  worker.open().call("connected");
-  await until(() => worker.count("call.greet") === 2, "a new greeting");
+  await until(() => worker.count("call.greeting_done") === 2, "its own session");
 });
 
 it("does nothing outside calls", async () => {
@@ -671,63 +588,7 @@ it("gives the voice back when the server keeps crashing", async () => {
   await until(() => tab.last("translate")!.on, "back by itself");
 });
 
-it("gives the voice back within seconds when the greeting is late, and switches over once it is there", async () => {
-  const server = await startServer((mock) => ({
-    tts: {
-      async *synthesize(opts) {
-        await sleep(900); // 9 s for the worker
-        yield* mock.tts.synthesize(opts);
-      },
-    },
-  }));
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  const start = Date.now();
-  tab.call("connected");
-  await until(() => tab.last("state")?.problem === "Greeting is delayed", "problem");
-  assert.ok(Date.now() - start < 600);
-  assert.equal(tab.last("translate")!.on, false);
-  await until(() => worker.count("call.greeting_done"), "greeting");
-  const types = tab.got.map((m) => (m.type === "translate" ? `translate ${m.on}` : m.type));
-  assert.ok(types.lastIndexOf("translate true") < types.indexOf("voice"), "switched over before it plays");
-  assert.equal(tab.last("state")!.problem, null);
-});
-
-it("doesn't take an empty greeting for the notice", async () => {
-  const server = await startServer(() => ({
-    tts: {
-      async *synthesize() {
-        yield { pcm16: Buffer.alloc(480), sampleRate: 24000, isFinal: true };
-      },
-    },
-  }));
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.call("connected");
-  await until(() => tab.last("state")?.problem === "Greeting didn't play", "problem");
-  assert.equal(worker.count("call.greeting_done"), 0);
-  assert.equal(tab.last("state")!.on, false);
-  tab.send({ type: "set", on: true });
-  await until(() => worker.count("call.greet") >= 3, "one click tries again");
-});
-
-it("forgets a greeting in another language when switched back during it", async () => {
-  const server = await startServer();
-  const { worker, tab } = await startCall(server);
-  tab.playsVoices = false;
-  tab.send({ type: "set", customerLang: "ta" });
-  await until(() => tab.greetings().length === 2, "Tamil greeting");
-  tab.send({ type: "set", customerLang: "hi" });
-  await until(() => worker.count("call.greeting_done") === 2, "back to Hindi");
-  await sleep(2600);
-  tab.say("customer");
-  assert.equal(tab.greetings().length, 2);
-  await until(() => tab.last("state")!.problem === null, "no problem");
-  assert.equal(tab.last("state")!.problem, null);
-  assert.equal(tab.last("translate")!.on, true);
-});
-
-it("translates the customer after a worker restart, and greets again if the server was restarted without knowing", async () => {
+it("translates the customer after a worker restart, also when the server was restarted without knowing", async () => {
   const server = await startServer();
   const { worker, tab } = await startCall(server);
   worker.kill();
@@ -738,15 +599,15 @@ it("translates the customer after a worker restart, and greets again if the serv
   await sleep(50);
   server.hears("shopper", "नमस्ते जी, आवाज़ आ रही है?");
   await until(() => again.of("voice").some((m) => m.to === "owner" && m.last), "the customer's line");
-  assert.equal(tab.greetings().length + again.greetings().length, 1);
+  assert.equal(tab.greetings().length + again.greetings().length, 0);
 
   next.kill();
   delete next.storage.session.call.serverId;
   const third = startWorker(server.port, next.storage);
   const later = third.open();
   later.call("connected");
-  await until(() => later.greetings().length === 1, "greeted again");
-  await until(() => third.count("call.greeting_done") === 2, "open");
+  await until(() => third.count("call.greeting_done"), "open");
+  assert.equal(later.greetings().length, 0);
 });
 
 it("says so when WhatsApp has a microphone we can't switch", async () => {
@@ -757,24 +618,6 @@ it("says so when WhatsApp has a microphone we can't switch", async () => {
   assert.deepEqual([tab.last("state")!.status, tab.last("state")!.problem], ["off", "Can't use this microphone"]);
   tab.call("connected");
   await until(() => tab.last("translate")!.on, "translating again");
-});
-
-it("keeps waiting for a slow greeting instead of starting it over", async () => {
-  const server = await startServer((mock) => ({
-    tts: {
-      async *synthesize(opts) {
-        await sleep(460); // 4.6 s for the worker
-        yield* mock.tts.synthesize(opts);
-      },
-    },
-  }));
-  const worker = startWorker(server.port);
-  const tab = worker.open();
-  tab.call("connected");
-  const start = Date.now();
-  await until(() => worker.count("call.greeting_done"), "greeting");
-  assert.ok(Date.now() - start < 800);
-  assert.equal(worker.count("call.greet"), 1);
 });
 
 it("gives a second drop the same patience as the first", async () => {

@@ -1,4 +1,4 @@
-// Decides what happens on a call: when to connect to the translator on this computer, when to greet,
+// Decides what happens on a call: when to connect to the translator on this computer,
 // and which voice the customer hears. Keeps no words and no audio, except the last 3 lines of the
 // call in memory for reconnecting. The messages are described in docs/EXTENSION.md.
 
@@ -6,6 +6,7 @@ const SERVER = 'ws://127.0.0.1:8080/ws';
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
+const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate'];
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -15,8 +16,6 @@ const RETRY_DELAYS = [500, 1000, 2000];
 // Without a translator that works for this long, the owner's own voice comes back. It works once a voice has come
 // from it, or once the connection has held this long: a server that keeps crashing also accepts connections.
 const PATIENCE = 4 * SECOND;
-const GREETING_STALL = 10 * SECOND;
-const GREETING_SHORTEST = 1 * SECOND; // less than this can't have been the whole notice
 const CUSTOMER_UNHEARD = 15 * SECOND;
 const NOTE_SHOWN = 6 * SECOND;
 const RECONNECT_WHEN_QUIET = 50 * MINUTE;
@@ -24,21 +23,21 @@ const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en' };
+const langs = { customerLang: 'hi', ownerLang: 'en', model: MODELS[0] }; // everything chosen in the popup
 let unavailable = []; // customer languages the translator says it can't do
-let saved = null; // { id, on, greeted, serverId }: enough to pick the call up again if this worker is restarted
+let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
 
-// One call at a time: { port, id, connected, on, greeted, greeting, context, failed, offline, ... }.
+// One call at a time: { port, id, connected, on, context, failed, offline, ... }.
 // `on` is what the owner wants. `offline` says why it isn't happening for now, and `raw` that WhatsApp got a microphone we
 // can't switch. `failed` is why it was switched off for them. `downSince`: when the translator last stopped working.
 let call = null;
 // One WebSocket: { ws, ready, pair, open, ... }. `open` means the customer's voice may be sent.
 let link = null;
 let attempts = 0;
-let retryTimer, patienceTimer, noteTimer, greetingTimer;
+let retryTimer, patienceTimer, noteTimer;
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'model']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
@@ -83,8 +82,20 @@ function fromRelay(port, m) {
     case 'level':
       if (isCall) for (const p of relays.keys()) post(p, { type: 'level', value: m.value });
       break;
-    case 'voice-end':
-      if (isCall) voiceEnded(m);
+    case 'mic-quiet':
+      if (isCall && call.micQuiet !== m.quiet) {
+        call.micQuiet = m.quiet;
+        show();
+      }
+      break;
+    case 'debug':
+      if (isCall && link?.ws) {
+        send({ type: 'client.debug', stats: { ...m.stats, bg: {
+          on: call.on, offline: call.offline, failed: call.failed, muted: call.muted, pair: link.pair, ready: link.ready,
+          open: link.open, voices: link.voices.size, kind: relay.kind,
+          audio: audioStats, ending: link.ending, buffered: link.ws.bufferedAmount,
+        } } });
+      }
       break;
     case 'set':
       if (setLangs(m)) {
@@ -104,11 +115,12 @@ function fromRelay(port, m) {
   }
 }
 
-function setLangs({ customerLang, ownerLang }) {
-  const before = langs.customerLang + langs.ownerLang;
+function setLangs({ customerLang, ownerLang, model }) {
+  const before = Object.values(langs).join();
+  if (MODELS.includes(model)) langs.model = model;
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
-  return before !== langs.customerLang + langs.ownerLang;
+  return before !== Object.values(langs).join();
 }
 
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
@@ -127,15 +139,14 @@ function followCall() {
     const { id, state, muted, raw } = relay.call;
     if (!call) {
       // A new call starts with translation off: the owner switches it on for a customer. Personal calls are never
-      // greeted or sent anywhere unless the owner asks.
-      const known = id && saved?.id === id ? saved : { on: false, greeted: [], serverId: undefined };
-      call = { port, id, connected: false, on: known.on, greeted: [...known.greeted], greeting: null, context: [],
+      // sent anywhere unless the owner asks.
+      const known = id && saved?.id === id ? saved : { on: false, serverId: undefined };
+      call = { port, id, connected: false, on: known.on, context: [],
         serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, note: '', misses: 0, customerAt: 0 };
     }
     call.port = port;
     call.id = id ?? call.id;
     call.connected = state === 'connected';
-    if (call.muted && !muted && call.greeting?.last) waitForGreeting(GREETING_STALL + call.greeting.ms);
     call.muted = muted;
     if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
     call.raw = Boolean(raw);
@@ -146,7 +157,7 @@ function followCall() {
 
 function save() {
   if (!call.id) return;
-  saved = { id: call.id, on: call.on, greeted: call.greeted, serverId: call.serverId };
+  saved = { id: call.id, on: call.on, serverId: call.serverId };
   chrome.storage.session.set({ call: saved });
 }
 
@@ -202,6 +213,7 @@ function problem() {
     || (call.raw && "Can't use this microphone")
     || call.offline
     || (call.unheard && "Can't hear the customer")
+    || (call.micQuiet && "Can't hear your microphone")
     || call.note
     || null;
 }
@@ -281,7 +293,6 @@ function dropLink() {
   l.timers.forEach(clearTimeout);
   l.ws.close();
   closeVoices(l);
-  if (call.greeting && !call.greeting.last) cancelGreeting();
 }
 
 function lost(l) {
@@ -308,7 +319,6 @@ function losePatience() {
 }
 
 function noTranslator() {
-  cancelGreeting();
   giveOwnVoiceBack("Translator isn't running");
 }
 
@@ -323,8 +333,7 @@ function giveOwnVoiceBack(why) {
 function works() {
   attempts = 0;
   call.downSince = 0;
-  if (!call.offline || call.greeting) return; // the greeting switches it back on when it is there
-  resume();
+  if (call.offline) resume();
 }
 
 /** The sound is there because the owner may be talking, and their own voice stops here. */
@@ -347,7 +356,6 @@ function hangUp() {
     dropLink();
     toPage({ type: 'stop' });
   }
-  cancelGreeting();
   call.offline = '';
   call.downSince = 0;
   call.unheard = false;
@@ -356,7 +364,7 @@ function hangUp() {
 }
 
 function reconnectIfQuiet() {
-  if (link?.due && link.voices.size === 0 && !call.greeting && (!link.pair || link.quiet)) reconnect();
+  if (link?.due && link.voices.size === 0 && (!link.pair || link.quiet)) reconnect();
 }
 
 function reconnect() {
@@ -373,11 +381,9 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
-  const { customerLang, ownerLang } = langs;
+  const { customerLang, ownerLang, model } = langs;
   if (pair?.customerLang === customerLang) {
-    if (pair.ownerLang === ownerLang) return;
-    // Only the owner's language changed. Let the greeting finish; voiceEnded comes back here.
-    if (call.greeting) return;
+    if (pair.ownerLang === ownerLang && pair.model === model) return;
   }
   if (pair) {
     send({ type: 'call.end' });
@@ -386,71 +392,18 @@ function startSession() {
     else toPage({ type: 'stop' });
     link.voices.clear();
   }
-  if (call.greeting && call.greeting.lang !== customerLang) cancelGreeting();
-  link.pair = { customerLang, ownerLang };
+  link.pair = { customerLang, ownerLang, model };
   link.open = false;
   link.quiet = false;
   call.customerAt = Date.now();
   send({
     type: 'call.start',
     pair: { shopper: customerLang, stylist: ownerLang },
+    model,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
-  if (call.greeted.includes(customerLang)) hearCustomer();
-  else if (call.greeting?.lang !== customerLang) greet(1);
-}
-
-function greet(attempt) {
-  if (attempt > 1) send({ type: 'call.stop_voice' });
-  toPage({ type: 'stop' });
-  link.voices.clear();
-  const since = call.greeting?.since ?? Date.now();
-  call.greeting = { lang: langs.customerLang, attempt, since, id: null, last: false, ms: 0, held: [] };
-  waitForGreeting(call.offline ? GREETING_STALL : Math.max(0, since + PATIENCE - Date.now()));
-  send({ type: 'call.greet' });
-}
-
-function waitForGreeting(ms) {
-  clearTimeout(greetingTimer);
-  greetingTimer = setTimeout(greetingLate, ms);
-}
-
-/** Slow at first: the owner's own voice comes back, and the same greeting is still welcome. Then it has failed. */
-function greetingLate() {
-  if (!call?.greeting) return;
-  if (call.offline || call.greeting.ms) return greetingFailed();
-  giveOwnVoiceBack('Greeting is delayed');
-  waitForGreeting(GREETING_STALL - PATIENCE);
-}
-
-function greetingFailed() {
-  if (!call?.greeting) return;
-  // The page holds the greeting back while the owner is muted in WhatsApp.
-  if (call.muted && call.greeting.last) return waitForGreeting(GREETING_STALL + call.greeting.ms);
-  if (call.greeting.attempt === 1 && link?.pair?.customerLang === langs.customerLang) greet(2);
-  else fail("Greeting didn't play");
-}
-
-function cancelGreeting() {
-  clearTimeout(greetingTimer);
-  if (!call.greeting) return;
-  call.greeting = null;
-  toPage({ type: 'stop' });
-}
-
-function voiceEnded({ to, id }) {
-  const g = call.greeting;
-  if (to !== 'customer' || !g?.last || g.id !== id) return;
-  clearTimeout(greetingTimer);
-  call.greeting = null;
-  call.greeted.push(g.lang);
-  save();
-  if (link?.pair?.customerLang === g.lang && link.pair.ownerLang === langs.ownerLang) hearCustomer();
-  else update();
-}
-
-function hearCustomer() {
+  // No spoken greeting (Hemanth, 24 Dec): both sides are translated from the start.
   link.open = true;
   send({ type: 'call.greeting_done' });
 }
@@ -463,9 +416,13 @@ function sendAudio({ from, pcm }) {
       show();
     }
   }
-  // The customer only after the greeting. The owner once the greeting is ahead of them in the queue.
-  const allowed = from === 'customer' ? link?.open : link?.pair && (!call.greeting || call.greeting.last);
-  if (!allowed || link.ws.bufferedAmount > MAX_UNSENT) return;
+  const allowed = from === 'customer' ? link?.open : link?.pair;
+  const side = from === 'customer' ? 'customer' : 'owner';
+  if (!allowed || link.ws.bufferedAmount > MAX_UNSENT) {
+    audioStats.held[side]++;
+    return;
+  }
+  audioStats.sent[side]++;
   send({
     type: 'audio.chunk',
     direction: from === 'customer' ? 'shopper' : 'stylist',
@@ -474,6 +431,8 @@ function sendAudio({ from, pcm }) {
     pcmBase64: pcm,
   });
 }
+
+const audioStats = { sent: { owner: 0, customer: 0 }, held: { owner: 0, customer: 0 } };
 
 function checkCustomerHeard() {
   if (!link.pair || call.unheard || Date.now() - call.customerAt < CUSTOMER_UNHEARD) return;
@@ -535,26 +494,8 @@ function fromServer(m) {
 function playVoice(m) {
   const to = m.direction === 'shopper' ? 'customer' : 'owner'; // who should hear it
   const voice = { type: 'voice', to, id: m.turnId, pcm: m.pcmBase64, sampleRate: m.sampleRate, last: m.isFinal };
-  if (m.isGreeting) {
-    const g = call.greeting;
-    if (!g) return;
-    g.id = m.turnId;
-    g.ms += (m.pcmBase64.length * 3) / 8 / (m.sampleRate / 1000);
-    if (m.isFinal && g.ms < GREETING_SHORTEST) return greetingFailed();
-    g.last = m.isFinal;
-    waitForGreeting(GREETING_STALL + (g.last ? g.ms : 0));
-    if (call.offline) {
-      // The owner's own voice stays until the whole greeting is here.
-      g.held.push(voice);
-      if (!g.last) return;
-      resume();
-      for (const part of g.held.slice(0, -1)) toPage(part);
-    }
-    if (g.last) call.downSince = 0;
-  } else {
-    if (to === 'customer') call.misses = 0;
-    call.downSince = 0;
-  }
+  if (to === 'customer') call.misses = 0;
+  call.downSince = 0;
   if (m.isFinal) link.voices.delete(m.turnId);
   else link.voices.set(m.turnId, to);
   toPage(voice);
@@ -562,20 +503,11 @@ function playVoice(m) {
 
 function noticed({ code, direction, message, reason }) {
   switch (code) {
-    case 'greeting_tts_failed':
-      greetingFailed();
-      break;
     case 'language_unavailable':
       fail('Language not available');
       break;
     case 'engine_failed':
       fail("Translation isn't working");
-      break;
-    case 'greeting_missing':
-      // The server was restarted and doesn't know that this customer was greeted.
-      link.open = false;
-      call.greeted = call.greeted.filter((lang) => lang !== langs.customerLang);
-      greet(1);
       break;
     case 'check_number':
       note('Check the number');

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { resolve } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
@@ -14,7 +15,7 @@ import {
   type ClientMessage,
   type ServerEvent,
 } from "./session.ts";
-import { createGeminiLiveTranslator, type LiveTranslator } from "./vendors/gemini-live.ts";
+import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } from "./vendors/gemini-live.ts";
 import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
@@ -28,6 +29,57 @@ import type {
 
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
 
+type AudioStats = Record<"stylist" | "shopper", { chunks: number; ms: number; peak: number; rmsSum: number; rates: number[]; maxGapMs: number; lastAt: number }>;
+const newAudioStats = (): AudioStats => ({
+  stylist: { chunks: 0, ms: 0, peak: 0, rmsSum: 0, rates: [], maxGapMs: 0, lastAt: 0 },
+  shopper: { chunks: 0, ms: 0, peak: 0, rmsSum: 0, rates: [], maxGapMs: 0, lastAt: 0 },
+});
+
+/** Counts and levels of the audio the extension sends, per side. No audio is kept. */
+function countAudio(stats: AudioStats, msg: { direction: "stylist" | "shopper"; sampleRate?: number; pcmBase64?: string }): void {
+  const s = stats[msg.direction];
+  if (!s || !msg.pcmBase64) return;
+  const pcm = Buffer.from(msg.pcmBase64, "base64");
+  const n = Math.floor(pcm.length / 2);
+  if (!n) return;
+  let peak = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = pcm.readInt16LE(i * 2) / 32768;
+    peak = Math.max(peak, Math.abs(v));
+    sum += v * v;
+  }
+  const rate = msg.sampleRate ?? 16000;
+  if (!s.rates.includes(rate)) s.rates.push(rate);
+  const now = Date.now();
+  if (s.lastAt) s.maxGapMs = Math.max(s.maxGapMs, now - s.lastAt);
+  s.lastAt = now;
+  s.chunks++;
+  s.ms += Math.round((n / rate) * 1000);
+  s.peak = Math.max(s.peak, Math.round(peak * 1000) / 1000);
+  s.rmsSum += Math.sqrt(sum / n);
+}
+
+/** Appends one line of the extension's diagnostics to debug.jsonl in the metrics folder (or the working folder). */
+// The page's diagnostics are counts and levels, a few hundred bytes every 2 s. Anything larger is not
+// written, and the file stops growing at a size no call reaches, so a page can't fill the disk.
+const DEBUG_LINE_BYTES = 8_000;
+const DEBUG_FILE_BYTES = 20_000_000;
+
+function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
+  try {
+    const dir = metricsDir || ".";
+    const file = join(dir, "debug.jsonl");
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...stats }) + "\n";
+    if (Buffer.byteLength(line) > DEBUG_LINE_BYTES) return;
+    mkdirSync(dir, { recursive: true });
+    if (existsSync(file) && statSync(file).size > DEBUG_FILE_BYTES) return;
+    appendFileSync(file, line);
+  } catch {
+    // diagnostics only
+  }
+}
+
 /** Our extension. `key` in extension/manifest.json fixes this id, and a web page can't fake its origin. */
 export const EXTENSION_ORIGIN = "chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi";
 
@@ -39,6 +91,7 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
     shopperName: z.string().max(80).optional(),
     shopperGender: z.enum(["female", "male"]).optional(),
     stylistGender: z.enum(["female", "male"]).optional(),
+    model: z.enum(GEMINI_LIVE_MODELS).optional(),
     pair: z
       .object({
         shopper: z.enum(CUSTOMER_LANGS).optional(),
@@ -65,6 +118,8 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("call.pause"), paused: z.boolean().optional() }),
   z.object({ type: z.literal("call.stop_voice") }),
   z.object({ type: z.literal("call.end") }),
+  // Diagnostics from the extension: counts and levels only, never audio or words. Written to debug.jsonl.
+  z.object({ type: z.literal("client.debug"), stats: z.record(z.string(), z.unknown()) }),
   z.object({ type: z.literal("call.duck_original"), enabled: z.boolean() }),
   z.object({
     type: z.literal("audio.chunk"),
@@ -216,6 +271,7 @@ export function createGatewayServer(
 
   wss.on("connection", (ws: WebSocket) => {
     activeSockets.add(ws);
+    let audioStats = newAudioStats();
 
     const session = new CallSession({
       store: config.store,
@@ -273,6 +329,12 @@ export function createGatewayServer(
         return;
       }
 
+      if (parsed.data.type === "client.debug") {
+        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats() } });
+        audioStats = newAudioStats();
+        return;
+      }
+      if (parsed.data.type === "audio.chunk") countAudio(audioStats, parsed.data);
       void session.handleMessage(parsed.data as ClientMessage);
     });
 
@@ -338,11 +400,6 @@ async function main(): Promise<void> {
     }),
   );
   console.log("Call translation is running. Leave this window open while you make calls.");
-  if (!gateway.config.promiseNothingKept) {
-    console.log(
-      "The greeting leaves out \"your words are not saved\". Set NOTHING_KEPT_CONFIRMED=1 in .env once every service you use keeps nothing (see .env.example).",
-    );
-  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

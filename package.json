@@ -16,7 +16,8 @@
     "test:extension": "node --test test/extension/*/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env src/server.ts",
-    "dev:mock": "MOCK_MODE=1 node src/server.ts"
+    "dev:mock": "MOCK_MODE=1 node src/server.ts",
+    "test:real": "node --experimental-strip-types test/e2e/real-call.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
