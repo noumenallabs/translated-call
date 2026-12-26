@@ -12,6 +12,9 @@ export class FakeStt {
   readonly url: URL;
   readonly protocols: string[];
   private listeners: Record<string, Listener[]> = {};
+  /** Set by the stand-in: what is heard when sound is followed by silence. */
+  heard?: (language: string) => string | undefined;
+  private sounding = false;
   constructor(url: string, protocols: string[]) {
     this.url = new URL(url);
     this.protocols = protocols;
@@ -27,7 +30,16 @@ export class FakeStt {
   }
   send(data: string): void {
     const msg = JSON.parse(data);
-    if (msg.event === "audio_input") this.audioBytes += Buffer.from(msg.audio, "base64").length;
+    if (msg.event !== "audio_input") return;
+    const audio = Buffer.from(msg.audio, "base64");
+    this.audioBytes += audio.length;
+    if (!this.heard) return;
+    const silent = audio.every((byte) => byte === 0);
+    if (silent && this.sounding) {
+      const text = this.heard(this.url.searchParams.get("language_code")!);
+      if (text) queueMicrotask(() => this.hear(text));
+    }
+    this.sounding = !silent;
   }
   close(code = 1000): void {
     if (this.readyState === 3) return;
@@ -58,7 +70,13 @@ export function fakeSarvam(translations: FakeTranslations) {
   const realFetch = globalThis.fetch;
   const realWebSocket = globalThis.WebSocket;
   /** Set to make chat completions fail, as when the model is down. */
-  const state = { chatDown: false };
+  /** refused: the HTTP status every request to a path gets, e.g. 402 when the credit is used up. */
+  const state = {
+    chatDown: false,
+    refused: {} as Record<string, number>,
+    /** Lets the speech streams hear by themselves: called with the stream's language after each stretch of sound. */
+    hears: undefined as ((language: string) => string | undefined) | undefined,
+  };
 
   const translate = (text: string) => {
     const [line, answer] = Object.entries(translations).find(([line]) => text.includes(line)) ?? [];
@@ -71,6 +89,8 @@ export function fakeSarvam(translations: FakeTranslations) {
     if (url.host !== "api.sarvam.ai") return realFetch(input, init);
     const body = JSON.parse(init.body);
     requests.push({ path: url.pathname, key: init.headers["api-subscription-key"], body });
+    const status = state.refused[url.pathname];
+    if (status) return Response.json({ error: { code: "refused", message: "refused" } }, { status });
     if (url.pathname === "/text-to-speech/stream") {
       // Half a second of a 440 Hz tone, in two pieces.
       const pcm = Buffer.alloc(24000);
@@ -101,6 +121,7 @@ export function fakeSarvam(translations: FakeTranslations) {
   globalThis.WebSocket = function (url: string, protocols: string[]) {
     if (new URL(url).host !== "api.sarvam.ai") return new realWebSocket(url, protocols);
     const socket = new FakeStt(url, protocols);
+    socket.heard = state.hears;
     sockets.push(socket);
     return socket;
   } as any;
