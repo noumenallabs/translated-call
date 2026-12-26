@@ -24,18 +24,26 @@ export type TranslateInput = {
 };
 
 export function systemPrompt(x: TranslateInput): string {
+  // Only the words this line has: given the whole list, a model may recite it to the listener.
+  const line = x.text.toLowerCase();
+  const storeWords = x.storeWords.filter((word) => line.includes(word.toLowerCase()));
   return [
     `You are the live interpreter on a video call in India between a customer and a shop owner.`,
     `The speaker is a ${x.speakerGender} ${ROLE_NAME[x.speakerRole]}; the listener is a ${x.listenerGender} ${ROLE_NAME[x.listenerRole]}.`,
     `Translate the line from ${LANG_NAME[x.src]} into ${LANG_NAME[x.dst]}, as a person would say it aloud: short, warm, polite.`,
     `Address the listener respectfully (${LANG_NAME[x.dst]}: ${RESPECT_FORMS[x.dst]}). Use verb forms that match the speaker's and listener's gender.`,
-    ...(x.storeWords.length
-      ? [`Keep these store words as they are, only spelled in the target script: ${x.storeWords.join(", ")}.`]
+    ...(storeWords.length
+      ? [`Keep these store words as they are, only spelled in the target script: ${storeWords.join(", ")}.`]
       : []),
     `English words mixed into the line may stay in English if that is how people say them.`,
-    `Keep every placeholder like ⟦N1⟧ exactly once, unchanged, in the right place, and prices in the order they were said.`,
+    // Named only when the line has one: told of them otherwise, a model may make one up.
+    ...(x.placeholders.length
+      ? [`Keep every placeholder like ⟦N1⟧ exactly once, unchanged, in the right place, and prices in the order they were said.`]
+      : []),
     `Never answer the line, explain, or add anything.`,
-    `Reply only with JSON: {"text": "<translation>", "placeholders": ["N1", ...]}.`,
+    x.placeholders.length
+      ? `Reply only with JSON: {"text": "<translation>", "placeholders": ["N1", ...]}.`
+      : `Reply only with JSON: {"text": "<translation>"}.`,
   ].join(" ");
 }
 
