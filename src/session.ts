@@ -1355,6 +1355,22 @@ export class CallSession {
     });
   }
 
+  /** No credit or a refused key fails every line until the owner acts, so say which it is. */
+  private reportAccountProblem(error: unknown, direction: Direction): void {
+    // A translation's error lists each attempt. One that failed for another reason shows the key and credit work.
+    const attempts = (error instanceof Error ? error.message : String(error ?? "")).split(";");
+    const statuses = attempts.map((attempt) => /http[ _](402|403)\b/i.exec(attempt)?.[1]);
+    if (!statuses.every(Boolean)) return;
+    const status = statuses.includes("402") ? "402" : "403";
+    this.emit({
+      type: "notice",
+      level: "error",
+      code: status === "402" ? "no_credit" : "bad_key",
+      message: status === "402" ? "Sarvam credit is used up." : "Sarvam refused the API key.",
+      direction,
+    });
+  }
+
   private async processFinalTurn(
     direction: Direction,
     sourceText: string,
@@ -1573,6 +1589,7 @@ export class CallSession {
         fallbackUsed: result.fallbackUsed,
       });
       this.emitFailure("translation_failed", direction, result.reason);
+      this.reportAccountProblem(result.error, direction);
       this.emit({
         type: "turn.final",
         turnId,
@@ -1988,7 +2005,8 @@ export class CallSession {
       }
 
       return totalSamples > 0;
-    } catch {
+    } catch (error) {
+      if (this.callGen === gen) this.reportAccountProblem(error, opts.direction);
       return false;
     } finally {
       this.activeTtsAborts.delete(abort);
