@@ -58,12 +58,19 @@ Open the list in the popup (the language name) and pick under **Translation mode
 call, and is remembered. Gemini Live 1 has a small free allowance; when Google refuses it, Gemini 3.8 Live is used
 instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes in tests.
 
+**Sarvam** is in the same list. It needs `SARVAM_API_KEY=` in `.env`; then stop the translator and start it again. Until then
+the list says **Not set up** beside it. Keep your Gemini key: with both, the list decides who translates each call. With Sarvam
+chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. It has not yet been tried with a real key. Sarvam charges by use:
+about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2026). New accounts get ₹100 free.
+
 ## If the popup shows a message
 
 | Message | What to do |
 |---|---|
 | Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
+| Add your Sarvam key, Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
+| Gemini failed. Using Sarvam | Nothing to do. The call goes on with Sarvam. |
 | Can't hear your microphone | Your microphone gives next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |

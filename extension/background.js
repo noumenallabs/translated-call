@@ -6,7 +6,7 @@ const SERVER = 'ws://127.0.0.1:8080/ws';
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
-const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate'];
+const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate', 'sarvam'];
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -25,6 +25,7 @@ const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
 const langs = { customerLang: 'hi', ownerLang: 'en', model: MODELS[0] }; // everything chosen in the popup
 let unavailable = []; // customer languages the translator says it can't do
+let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
 
 // One call at a time: { port, id, connected, on, context, failed, offline, ... }.
@@ -123,6 +124,15 @@ function setLangs({ customerLang, ownerLang, model }) {
   return before !== Object.values(langs).join();
 }
 
+/**
+ * Who translates now: the owner's choice, but Sarvam when Gemini has no key or doesn't do the language. Never the
+ * other way round, and the choice itself is kept.
+ */
+function model() {
+  const gemini = langs.model !== 'sarvam' && !noKey.includes('sarvam');
+  return gemini && (noKey.includes(langs.model) || langs.customerLang === 'od') ? 'sarvam' : langs.model;
+}
+
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
 function followCall() {
   const tabs = [...relays].filter(([, r]) => r.kind === 'tab' && r.call && r.call.state !== 'none');
@@ -197,7 +207,9 @@ function show() {
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
       problem: mine && (call.on || call.failed) ? problem() : null,
       ...langs,
+      model: model(),
       ...(unavailable.length && { unavailable }),
+      ...(noKey.length && { noKey }),
       popout,
     };
     const key = JSON.stringify(state);
@@ -381,9 +393,10 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
-  const { customerLang, ownerLang, model } = langs;
+  const { customerLang, ownerLang } = langs;
+  const chosen = model();
   if (pair?.customerLang === customerLang) {
-    if (pair.ownerLang === ownerLang && pair.model === model) return;
+    if (pair.ownerLang === ownerLang && pair.model === chosen) return;
   }
   if (pair) {
     send({ type: 'call.end' });
@@ -392,14 +405,14 @@ function startSession() {
     else toPage({ type: 'stop' });
     link.voices.clear();
   }
-  link.pair = { customerLang, ownerLang, model };
+  link.pair = { customerLang, ownerLang, model: chosen };
   link.open = false;
   link.quiet = false;
   call.customerAt = Date.now();
   send({
     type: 'call.start',
     pair: { shopper: customerLang, stylist: ownerLang },
-    model,
+    model: chosen,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
@@ -461,6 +474,7 @@ function fromServer(m) {
     case 'session.ready':
       link.ready = true;
       unavailable = m.unavailable ?? [];
+      noKey = m.noKey ?? [];
       link.timers.push(setTimeout(works, PATIENCE));
       update();
       break;
@@ -509,6 +523,12 @@ function noticed({ code, direction, message, reason }) {
     case 'engine_failed':
       fail("Translation isn't working");
       break;
+    case 'no_key':
+      fail('Add your Sarvam key');
+      break;
+    case 'live_unavailable':
+      note('Gemini failed. Using Sarvam');
+      break;
     case 'check_number':
       note('Check the number');
       break;
@@ -534,7 +554,8 @@ function noticed({ code, direction, message, reason }) {
     }
     case 'stt_error':
       // These closes are final: the server doesn't try again.
-      if (message.startsWith('ws_closed_')) fail("Speech service isn't working");
+      if (message === 'invalid_subscription_key') fail('Check your Sarvam key');
+      else if (message.startsWith('ws_closed_') && !call.failed) fail("Speech service isn't working");
       break;
   }
 }

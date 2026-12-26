@@ -47,7 +47,7 @@ export const EnvSchema = z.object({
   ALLOW_MOCK_FALLBACK: z.string().optional(),
   METRICS_DIR: z.string().default("./metrics"),
   SARVAM_API_KEY: z.string().optional(),
-  /** Unset or empty: Sarvam when its key is there, else Gemini. */
+  /** Unset or empty: every engine with a key can be chosen. "sarvam" keeps Gemini off; "gemini-live" requires its key. */
   TRANSLATION_ENGINE: z.enum(["sarvam", "gemini-live", ""]).optional(),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_LIVE_MODEL: z.string().optional(),
@@ -66,7 +66,7 @@ export type AppConfig = {
   allowMockFallback: boolean;
   metricsDir: string;
   sarvamApiKey?: string;
-  /** Set only when Gemini Live Translate is the engine. */
+  /** Set when Gemini can be chosen. */
   geminiLive?: { apiKey: string; model?: string; ttsModel?: string };
   /** A Gemini API key is in use, and on its free tier Google may keep what is said. */
   sharesWithGoogle: boolean;
@@ -110,8 +110,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     explicitMock || (!sarvamApiKey && !(engine === "gemini-live" && geminiKey) && allowMockFallback);
 
   let geminiLive: AppConfig["geminiLive"];
-  if (engine === "gemini-live" && !mockMode) {
-    if (!geminiKey) throw new Error("GEMINI_API_KEY is required when TRANSLATION_ENGINE=gemini-live.");
+  if (engine === "gemini-live" && !mockMode && !geminiKey) {
+    throw new Error("GEMINI_API_KEY is required when TRANSLATION_ENGINE=gemini-live.");
+  }
+  if (geminiKey && !mockMode && parsedEnv.TRANSLATION_ENGINE !== "sarvam") {
     geminiLive = {
       apiKey: geminiKey,
       model: parsedEnv.GEMINI_LIVE_MODEL?.trim() || undefined,

@@ -80,22 +80,21 @@ export const RESPECT_FORMS: Record<Lang, string> = {
 export type VoicePair = { female: string; male: string };
 
 /**
- * Bulbul v4 Flash speaker ids. It rejects v2/v3 names such as "anushka" with a 400.
- * It has no female Tamil voice and no Malayalam or Odia voices, so those borrow one from
- * another language; listen to them before relying on them.
+ * Bulbul v4 Flash speaker ids, each a voice of its own language. It rejects v2/v3 names such as "anushka"
+ * with a 400. Listen to them before relying on them.
  */
 export const DEFAULT_VOICES: Record<Lang, VoicePair> = {
   en: { female: "ishita_en_customer", male: "shubh_enhi_companion" },
   te: { female: "kavitha_te_conversation", male: "tarun_te_narration" },
   hi: { female: "aparna_hi_customer", male: "shubh_hi_customer" },
-  ta: { female: "kavitha_te_conversation", male: "vijay_ta_narration" },
+  ta: { female: "nila_ta_customer", male: "vijay_ta_narration" },
   kn: { female: "chaitra_kn_conversation", male: "chetan_kn_conversation" },
-  ml: { female: "kavitha_te_conversation", male: "vijay_ta_narration" },
+  ml: { female: "nimisha_ml_companion", male: "sreejith_ml_customer" },
   mr: { female: "ishita_mr_conversational", male: "nilesh_mr_conversation" },
   bn: { female: "roopa_bn_conversational", male: "arnab_bn_conversation" },
   gu: { female: "pooja_gu_conversational", male: "bhavik_gu_conversation" },
   pa: { female: "harpreet_pa_narration", male: "anand_pa_conversation" },
-  od: { female: "roopa_bn_conversational", male: "arnab_bn_conversation" },
+  od: { female: "ipsita_or_customer", male: "manas_or_customer" },
 };
 
 export type CustomerLines = {

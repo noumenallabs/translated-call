@@ -196,7 +196,8 @@ describe("CallSession with a live engine", () => {
     assert.throws(() => loadConfig(env), /GEMINI_API_KEY/);
     assert.equal(loadConfig({ ...env, GEMINI_API_KEY: "g" }).geminiLive?.apiKey, "g");
     assert.equal(loadConfig({ ...env, TRANSLATION_ENGINE: "sarvam" }).geminiLive, undefined);
-    assert.equal(loadConfig({ SARVAM_API_KEY: "s", GEMINI_API_KEY: "g" }).geminiLive, undefined);
+    // With both keys the popup chooses, per call.
+    assert.equal(loadConfig({ SARVAM_API_KEY: "s", GEMINI_API_KEY: "g" }).geminiLive?.apiKey, "g");
     const alone = loadConfig({ GEMINI_API_KEY: "g", TRANSLATION_ENGINE: "" });
     assert.deepEqual([alone.geminiLive?.apiKey, alone.mockMode, alone.sharesWithGoogle], ["g", false, true]);
   });

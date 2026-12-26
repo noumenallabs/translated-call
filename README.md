@@ -17,11 +17,11 @@ run `npm install` and `npm start`, load the `extension` folder in Chrome, and tr
   the number. Get legal advice before using it for a business.
 - **Every call starts with translation off.** The owner switches it on for a customer; other calls stay normal and nothing is sent.
 - **No greeting.** Nothing on the call tells the customer that a computer translates or where their words go. The owner has to say it.
-- **Voices.** Sarvam has no female Tamil voice and no Malayalam or Odia voices, so those borrow one from another language. Listen first, or
+- **Voices.** Each language has a voice of its own. Listen first, or
   set others under `voices` in the store config.
 - **Prices.** Numbers said by the owner, and by Hindi customers, are locked before translation. In the other languages only digits are; a
   price said in words is checked afterwards and marked "Check the number". A line whose number is missing, changed or added is not spoken.
-- **Privacy.** Audio goes to Sarvam, and text to Sarvam, Gemini or Claude, depending on which keys are set. Set Sarvam's data retention to
+- **Privacy.** Audio and text go to Sarvam or to Google, whichever the popup's "Translation model" says. Set Sarvam's data retention to
   0 days. This project keeps no names, words or audio, only call times and counts in `metrics/`.
 
 ## How it works
