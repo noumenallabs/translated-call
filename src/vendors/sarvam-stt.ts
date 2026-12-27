@@ -89,7 +89,7 @@ function buildSttUrl(baseUrl: string, languageCode: string, opts: CreateSarvamSt
   const url = new URL(baseUrl);
   url.searchParams.set("language_code", languageCode);
   url.searchParams.set("model", opts.model ?? "saaras:v4");
-  url.searchParams.set("mode", opts.mode ?? "codemix");
+  url.searchParams.set("mode", opts.mode ?? "verbatim");
   url.searchParams.set("stream_type", opts.streamType ?? "fast");
   url.searchParams.set("encoding", "linear16");
   url.searchParams.set("sample_rate", String(STT_SAMPLE_RATE));

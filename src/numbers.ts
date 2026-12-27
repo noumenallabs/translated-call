@@ -549,7 +549,7 @@ export function lockNumbers(text: string, lang?: Lang): LockResult {
     cursor = end;
   }
   masked += text.slice(cursor);
-  const doubts = findDoubts(groups, toks, text);
+  const doubts = [...findDoubts(groups, toks, text), ...misheardPrices(groups, toks, text)];
   return { masked, numbers, ...(doubts.length ? { doubts } : {}), ...(unsure || range ? { unsure: true } : {}), ...(range && !unsure ? { rangeOnly: true } : {}) };
 }
 
@@ -593,6 +593,40 @@ function findDoubts(groups: Group[], toks: Token[], text: string): Doubt[] {
     const after = toks[last.to];
     if (isUnitNoun(after) && !MONEY.test(after.text) && near(last, { from: last.to } as Group)) continue; // "size 38 two pieces"
     doubts.push({ start: toks[run[0].from].start, end: toks[last.to - 1].end, options: asOnePrice(values) });
+  }
+  return doubts;
+}
+
+// Words that say a price is being talked about, and words that make a small number something else.
+const PRICE_WORDS = "price rate cost final last रेट दाम कीमत क़ीमत भाव प्राइस फाइनल लास्ट आखिरी ధర రేట్ ప్రైస్ ఫైనల్ లాస్ట్ किंमत விலை ரேட் ಬೆಲೆ ರೇಟ್ വില റേറ്റ് দাম রেট ભાવ કિંમત ਕੀਮਤ ਰੇਟ ਭਾਅ ଦାମ ଦର".split(" ").map(normKey);
+const SIZE_NAMES = "size number साइज़ साइज नंबर సైజు సైజ్ నంబర్ அளவு சைஸ் ಸೈಜ್ സൈസ് সাইজ સાઇઝ ਸਾਈਜ਼ ସାଇଜ୍".split(" ").map(normKey);
+const startsAny = (t: Token, words: string[]) => !t.digit && words.some((w) => normKey(t.text).startsWith(w));
+
+/** Where in the line a price was probably written down wrongly, or cut in two by the speech service. */
+function misheardPrices(groups: Group[], toks: Token[], text: string): Doubt[] {
+  const doubts: Doubt[] = [];
+  const sized = (at: number) => toks.filter((t) => t.end <= at).slice(-3).some((t) => startsAny(t, SIZE_NAMES));
+  // "Four five" is written "4-5". With nothing counted after it, it is as likely 4,500.
+  for (const m of text.matchAll(/(?<![\p{Nd}.,₹])([2-9])\s?[-–]\s?([2-9])(?![\p{Nd},%]|\.\p{Nd})/gu)) {
+    const next = toks.find((t) => t.start >= m.index + m[0].length);
+    if (isUnitNoun(next) || sized(m.index)) continue;
+    doubts.push({ start: m.index, end: m.index + m[0].length, options: asOnePrice([Number(m[1]), Number(m[2])]) });
+  }
+  // "The last price is 45": nothing here costs 45 rupees, so "four five" or a part of the price was lost.
+  if (toks.some((t) => startsAny(t, PRICE_WORDS))) {
+    for (const g of groups) {
+      const start = toks[g.from].start, end = toks[g.to - 1].end, next = toks[g.to];
+      if (!toks[g.from].digit || g.to !== g.from + 1 || g.currency || g.value < 10 || g.value > 99 || !Number.isInteger(g.value)) continue;
+      if (isUnitNoun(next) || /^\s*%/.test(text.slice(end)) || sized(start)) continue;
+      doubts.push({ start, end, options: [] });
+    }
+  }
+  // "2000? ₹800": one price with a pause the speech service took for a question. It may also be two, so say neither.
+  for (let k = 0; k + 1 < groups.length; k++) {
+    const [a, b] = [groups[k], groups[k + 1]];
+    if (a.value % 1000 !== 0 || a.value === 0 || b.value < 100 || b.value > 999) continue;
+    if (!/^\s*[?？]\s*(?:₹|Rs\.?)?\s*$/.test(text.slice(toks[a.to - 1].end, toks[b.from].start))) continue;
+    doubts.push({ start: toks[a.from].start, end: toks[b.to - 1].end, options: [a.value + b.value] });
   }
   return doubts;
 }
