@@ -48,6 +48,8 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    longer while the speaker goes on (`src/line.ts`). A price that can be read two ways is never spoken (`price_unclear`),
    and a translation that loses a "not" goes to the second translator (`src/meaning.ts`). Gemini Live speaks as it hears,
    so none of these apply to it.
+9. Sarvam only: the customer is heard in the language picked in the popup. When that side gives back English that
+   the translation merely repeats, mostly the owner's own words through the other phone, nothing is spoken.
 
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
 

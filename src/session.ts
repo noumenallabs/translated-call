@@ -240,6 +240,13 @@ function wordsOf(text: string): string[] {
     .split(/\s+/)
     .filter(Boolean);
 }
+
+/** True when most words of the translation are words of the line itself. */
+function repeats(line: string, translation: string): boolean {
+  const said = new Set(wordsOf(line));
+  const words = wordsOf(translation);
+  return words.length > 0 && words.filter((w) => said.has(w)).length >= words.length * 0.7;
+}
 /**
  * An echo must be a long repeat: losing a real line, such as a counter-offer made in the owner's own words, is worse
  * than letting an occasional echo through. Owner-bound voice waits for this many heard words.
@@ -1719,6 +1726,40 @@ export class CallSession {
         fallbackUsed: result.fallbackUsed,
         ts: this.now(),
       });
+      this.status = "your_turn";
+      this.emitState();
+      return;
+    }
+
+    // The customer's side gave back the same words in Latin letters: that is English, not the language picked for
+    // the customer, and mostly the owner's own words coming through the other phone. Saying them again helps nobody.
+    if (direction === "shopper" && !/[\u0900-\u0D7F]/.test(sourceText) && repeats(sourceText, result.translatedText)) {
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: { translateMs, totalMs: this.now() - turnStartMs },
+        flagged: false,
+        fallbackUsed: result.fallbackUsed,
+      });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: result.numbers,
+        flags: ["loop_dropped"],
+        durationMs: this.now() - turnStartMs,
+        fallbackUsed: result.fallbackUsed,
+        ts: this.now(),
+      });
+      this.emit({ type: "notice", level: "warn", code: "loop_dropped", message: "Possible audio loop detected and dropped.", direction });
       this.status = "your_turn";
       this.emitState();
       return;

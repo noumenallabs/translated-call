@@ -969,3 +969,30 @@ describe("whole lines and unclear prices", () => {
     await session.dispose();
   });
 });
+
+describe("the owner's own English coming back on the customer's side", () => {
+  const giving = (text: string): TranslatorService => ({
+    async translate(req) {
+      return { sourceText: req.text, translatedText: text, displayText: text, numbers: [], flags: [], durationMs: 1, fallbackUsed: false };
+    },
+  });
+  const run = async (heard: string, translation: string) => {
+    const { session, events } = makeSession({ translator: giving(translation) });
+    await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
+    await session.handleMessage({ type: "call.greeting_done" });
+    await session.handleMessage({ type: "demo.inject", direction: "shopper", text: heard });
+    await session.dispose();
+    return events;
+  };
+
+  it("is not spoken again", async () => {
+    const events = await run("Can you hear me now?", "Can you hear me now?");
+    assert.ok(events.some((e) => e.type === "notice" && e.code === "loop_dropped"));
+    assert.equal(events.some((e) => e.type === "tts.audio"), false);
+  });
+
+  it("does not hold back the customer's language written in Latin letters", async () => {
+    const events = await run("Haan, boliye.", "Yes, go ahead.");
+    assert.ok(events.some((e) => e.type === "tts.audio"));
+  });
+});
