@@ -16,6 +16,7 @@ import {
 import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } from "./vendors/gemini-live.ts";
 import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
+import type { SttEvent } from "./vendors/types.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
 import { createTranslator } from "./vendors/translator.ts";
@@ -32,6 +33,22 @@ const newAudioStats = (): AudioStats => ({
   stylist: { chunks: 0, ms: 0, peak: 0, rmsSum: 0, rates: [], maxGapMs: 0, lastAt: 0 },
   shopper: { chunks: 0, ms: 0, peak: 0, rmsSum: 0, rates: [], maxGapMs: 0, lastAt: 0 },
 });
+
+/** What came of that audio, per side: what the speech service made of it and what was spoken. Counts only, no words. */
+type HeardStats = { speech: number; partials: number; finals: number; chars: number; langs: string[]; errors: number; saidChars: number; voiceMs: number };
+const newHeardSide = (): HeardStats => ({ speech: 0, partials: 0, finals: 0, chars: 0, langs: [], errors: 0, saidChars: 0, voiceMs: 0 });
+const newHeardStats = () => ({ stylist: newHeardSide(), shopper: newHeardSide() });
+
+function countHeard(s: HeardStats, ev: SttEvent): void {
+  if (ev.type === "speech_start") s.speech++;
+  else if (ev.type === "partial") s.partials++;
+  else if (ev.type === "error" || ev.type === "reconnecting") s.errors++;
+  else if (ev.type === "final") {
+    s.finals++;
+    s.chars += ev.text?.length ?? 0;
+    if (ev.language && !s.langs.includes(ev.language)) s.langs.push(ev.language);
+  }
+}
 
 /** Counts and levels of the audio the extension sends, per side. No audio is kept. */
 function countAudio(stats: AudioStats, msg: { direction: "stylist" | "shopper"; sampleRate?: number; pcmBase64?: string }): void {
@@ -266,11 +283,16 @@ export function createGatewayServer(
   wss.on("connection", (ws: WebSocket) => {
     activeSockets.add(ws);
     let audioStats = newAudioStats();
+    let heardStats = newHeardStats();
+    const stt: VendorBundle["stt"] = {
+      ...vendors.stt,
+      openStream: (o) => vendors.stt.openStream({ ...o, onEvent: (ev) => { countHeard(heardStats[o.direction], ev); o.onEvent(ev); } }),
+    };
 
     const session = new CallSession({
       store: config.store,
       mockMode: config.mockMode,
-      stt: vendors.stt,
+      stt,
       tts: vendors.tts,
       translator: vendors.translator,
       live: vendors.live,
@@ -278,7 +300,12 @@ export function createGatewayServer(
       sharesWithGoogle: config.sharesWithGoogle,
       metricsDir: config.metricsDir || undefined,
       promiseNothingKept: config.promiseNothingKept,
-      emit: (event) => safeSendWs(ws, event),
+      emit: (event) => {
+        if (event.type === "turn.final") heardStats[event.direction].saidChars += event.translatedText.length;
+        // A voice goes to the listener; it is counted with the side whose line it is.
+        else if (event.type === "tts.audio") heardStats[event.direction === "shopper" ? "stylist" : "shopper"].voiceMs += Math.round((Buffer.byteLength(event.pcmBase64, "base64") / 2 / event.sampleRate) * 1000);
+        safeSendWs(ws, event);
+      },
     });
     activeCallSessions.add(session);
 
@@ -325,8 +352,9 @@ export function createGatewayServer(
       }
 
       if (parsed.data.type === "client.debug") {
-        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats() } });
+        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats(), heard: heardStats } });
         audioStats = newAudioStats();
+        heardStats = newHeardStats();
         return;
       }
       if (parsed.data.type === "audio.chunk") countAudio(audioStats, parsed.data);
