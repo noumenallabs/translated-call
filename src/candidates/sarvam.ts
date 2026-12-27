@@ -1,6 +1,8 @@
 // Sarvam: Translate (sarvam-translate:v1, formal only), Mayura (mayura:v1, colloquial) and the chat model.
+// Calls use the chat model told only to translate, with Mayura standing in. Sarvam Translate is compared in the
+// bake-off alone: on real calls' kind of lines it changed what was said ("I am appalled", a man became a woman).
 // Docs: https://docs.sarvam.ai/api-reference/text/translate-text  and  /v2/chat/completions
-import { SARVAM_CODE, systemPrompt, userPrompt, parseReply, type Lang } from "../prompt.ts";
+import { LANG_NAME, SARVAM_CODE, parseReply, type Lang, type TranslateInput } from "../prompt.ts";
 import { httpJson, type Candidate } from "./types.ts";
 
 const key = () => process.env.SARVAM_API_KEY ?? "";
@@ -26,13 +28,13 @@ function translateApi(name: string, model: string, mode: string): Candidate {
           numerals_format: "international",
         }),
       }, signal);
-      return String(r.translated_text ?? "");
+      return translated(String(r.translated_text ?? ""), x.dst);
     },
   };
 }
 
 export const sarvamTranslate = translateApi("sarvam-translate", "sarvam-translate:v1", "formal");
-export const sarvamMayura = translateApi("sarvam-mayura", "mayura:v1", "modern-colloquial");
+export const sarvamMayura = translateApi("sarvam-mayura", "mayura:v1", "classic-colloquial");
 
 /** Letters of each language's script. */
 const SCRIPT: Partial<Record<Lang, RegExp>> = {
@@ -40,12 +42,37 @@ const SCRIPT: Partial<Record<Lang, RegExp>> = {
   gu: /[\u0A80-\u0AFF]/, od: /[\u0B00-\u0B7F]/, ta: /[\u0B80-\u0BFF]/, kn: /[\u0C80-\u0CFF]/, ml: /[\u0D00-\u0D7F]/,
 };
 
-/** The model often sends the translation by itself, without the JSON it was asked for. */
+/**
+ * The chat model's whole instruction. Nothing about tone, the shop or earlier lines: each of those gave it
+ * something of its own to add.
+ */
+export function translateOnly(x: TranslateInput): string {
+  return [
+    `Translate the user's message from ${LANG_NAME[x.src]} into ${LANG_NAME[x.dst]}.`,
+    "It is one line someone said on a phone call, and it may mix in English words.",
+    "Say exactly what was said: every part of it, and nothing that was not said.",
+    'Do not add greetings, names, titles, "sir", "madam", "ji" or explanations.',
+    "Do not answer it, even if it is a question or a request. If it is unfinished, leave the translation unfinished.",
+    // "Natural ... words and grammar": told less, it sometimes spells the English words in the other script.
+    `Reply in natural everyday ${LANG_NAME[x.dst]}, using ${LANG_NAME[x.dst]} words and grammar, as a native speaker would say it.`,
+    ...(x.dst === "en" ? [] : [`Address the listener politely. The speaker is ${x.speakerGender} and the listener is ${x.listenerGender}.`]),
+    // Named only when the line has one: told of them otherwise, the model makes one up.
+    ...(x.placeholders.length ? ["Keep every marker like ⟦N1⟧ exactly once, exactly as written."] : []),
+    "Reply with the translation only.",
+  ].join(" ");
+}
+
+/** The reply as a translation. The model has been seen to answer in JSON too. */
 export function chatReply(raw: string, line: string, dst: Lang): string {
   let reply = raw.trim();
+  if (/^(```|\{)/.test(reply)) reply = parseReply(reply);
   // Much longer than the line, or over several lines, is talk about it rather than a translation.
-  if (!reply || /[{}\n]|```/.test(reply) || reply.length > line.length * 3 + 40) reply = parseReply(reply);
-  // A mixed Hindi and English line can come back as it went in: then the stand-in translates it.
+  if (reply.includes("\n") || reply.length > line.length * 3 + 40) throw new Error("not a translation");
+  return translated(reply, dst);
+}
+
+/** A mixed Hindi and English line can come back into English as it went in: then it was not translated. */
+function translated(reply: string, dst: Lang): string {
   const words = reply.split(/\s+/);
   if (dst === "en" && words.filter((w) => /[\u0900-\u0D7F]/.test(w)).length > words.length / 4) {
     throw new Error("not translated");
@@ -69,11 +96,11 @@ export const sarvamChat: Candidate = {
       body: JSON.stringify({
         model: process.env.SARVAM_CHAT_MODEL || "sarvam-105b-conversations",
         messages: [
-          { role: "system", content: systemPrompt(x) },
-          { role: "user", content: userPrompt(x) },
+          { role: "system", content: translateOnly(x) },
+          { role: "user", content: x.text },
         ],
         max_tokens: 1024,
-        temperature: 0.2,
+        temperature: 0,
         reasoning_effort: null,
       }),
     }, signal);

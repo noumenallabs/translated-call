@@ -4,7 +4,7 @@ import type { Candidate } from "../src/candidates/types.ts";
 import type { Lang } from "../src/languages.ts";
 import type { TranslateInput } from "../src/prompt.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
-import { chatReply } from "../src/candidates/sarvam.ts";
+import { chatReply, translateOnly } from "../src/candidates/sarvam.ts";
 import { systemPrompt } from "../src/prompt.ts";
 
 function makeCandidate(
@@ -231,11 +231,26 @@ describe("what the Sarvam runs showed", () => {
     assert.match(systemPrompt({ ...input, text: "Look at the Pallu." }), /spelled in the target script: pallu\./);
   });
 
-  it("takes a translation the chat model sends without its JSON", () => {
+  it("tells the chat model only to translate, with nothing to add from", () => {
+    const input = { src: "hi" as const, dst: "en" as const, speakerRole: "shopper" as const, speakerGender: "female" as const, listenerRole: "stylist" as const, listenerGender: "female" as const, text: "क्या चल रहा है?", placeholders: [], context: [{ role: "stylist" as const, lang: "en" as const, text: "Pure silk." }], storeWords: ["zari"] };
+    assert.match(translateOnly(input), /nothing that was not said/);
+    assert.doesNotMatch(translateOnly(input), /Pure silk|zari|warm|⟦/);
+  });
+
+  it("takes the chat model's translation, and not its talk about it", () => {
     assert.equal(chatReply("प्योर सिल्क जी।", "Pure silk అండి.", "hi"), "प्योर सिल्क जी।");
     assert.equal(chatReply('{"text": "Hello"}', "नमस्ते", "en"), "Hello");
     assert.throws(() => chatReply("Sure! Here is the translation:\nHello", "नमस्ते", "en"));
     assert.throws(() => chatReply(`Hello. ${"We also have many other things. ".repeat(5)}`, "नमस्ते", "en"));
+  });
+
+  it("gives Mayura the digits and checks them as it gives them back", async () => {
+    let asked = "";
+    const mayura = { name: "m", kind: "mt" as const, unavailable: () => null, translate: async (x: TranslateInput) => { asked = x.text; return "कीमत 2,500 रुपये है।"; } };
+    const result = await createTranslator({ primary: mayura, storeWords: [] }).translate({ ...line, src: "en", dst: "hi", text: "The price is ₹2,500." });
+    assert.equal(asked, "The price is ₹2,500.");
+    assert.match(result.translatedText, /2,500/);
+    assert.deepEqual(result.flags, []);
   });
 
   it("refuses a mixed line handed back as English, so that the stand-in translates it", () => {

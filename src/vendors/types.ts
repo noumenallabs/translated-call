@@ -15,6 +15,8 @@ export type SttEvent = {
   type: SttEventType;
   direction: Direction;
   text?: string;
+  /** With "final": the language code the speech was heard in, when the recogniser was left to find it. */
+  language?: string;
   error?: string;
 };
 

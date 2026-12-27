@@ -46,6 +46,16 @@ async function fakeGemini() {
 }
 
 describe("Gemini Live Translate stream", () => {
+  it("copies the customer's voice instead of picking one", async () => {
+    const g = await fakeGemini();
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live-translate" });
+    const stream = live.open({ source: "hi", target: "en", speaker: "shopper", speakerGender: "female", onEvent: () => {} });
+    await until(() => g.sockets[0]?.received.length === 1);
+    assert.equal(g.sockets[0]!.received[0].setup.generationConfig.speechConfig, undefined);
+    stream.close();
+    await g.close();
+  });
+
   it("sends setup, buffers early audio, and groups output into lines", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
@@ -62,6 +72,7 @@ describe("Gemini Live Translate stream", () => {
       echoTargetLanguage: false,
     });
     assert.equal(setup.setup.sessionResumption, undefined);
+    assert.equal(setup.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Kore");
     assert.equal(chunk.realtimeInput.audio.mimeType, "audio/pcm;rate=16000");
 
     const ws = g.sockets[0]!.ws;

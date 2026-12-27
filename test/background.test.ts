@@ -301,11 +301,27 @@ it("greets in a new customer language, once each, and not for a new owner langua
   await until(() => worker.count("call.greeting_done") === 4, "back to Hindi");
   assert.equal(tab.greetings().length, 0);
   assert.deepEqual(sessions(), ["hi-en", "hi-te", "ta-te", "hi-te"]);
-  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", model: "gemini-live-1" });
+  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", voice: "female", model: "gemini-live-1" });
 
   tab.send({ type: "set", customerLang: "klingon" });
   await sleep(50);
   assert.equal(sessions().length, 4);
+});
+
+it("starts a new session for another voice, and keeps the choice", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  const voices = () => worker.sent.filter((m) => m.type === "call.start").map((m) => m.stylistGender);
+
+  tab.send({ type: "set", voice: "male" });
+  await until(() => worker.count("call.greeting_done") === 2, "open again");
+  assert.deepEqual(voices(), ["female", "male"]);
+  assert.equal(worker.storage.local.voice, "male");
+  assert.equal(tab.last("state")!.voice, "male");
+
+  tab.send({ type: "set", voice: "robot" });
+  await sleep(50);
+  assert.equal(voices().length, 2);
 });
 
 it("starts a new session for another model, without greeting again", async () => {

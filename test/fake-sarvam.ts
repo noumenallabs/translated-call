@@ -47,11 +47,11 @@ export class FakeStt {
     this.fire("close", { code });
   }
   /** As if this had been heard and the speaker then paused. */
-  hear(text: string): void {
+  hear(text: string, language?: string): void {
     this.message({ event: "vad.speech_start", utterance_idx: this.utterances });
     this.message({ event: "transcript.partial", utterance_idx: this.utterances, text });
     this.message({ event: "vad.speech_end", utterance_idx: this.utterances });
-    this.message({ event: "transcript.final", utterance_idx: this.utterances++, text });
+    this.message({ event: "transcript.final", utterance_idx: this.utterances++, text, ...(language && { language }) });
   }
   message(m: object): void {
     this.fire("message", { data: JSON.stringify(m) });
@@ -111,8 +111,10 @@ export function fakeSarvam(translations: FakeTranslations) {
       return Response.json({ choices: [{ message: { content: JSON.stringify({ text }) } }] });
     }
     if (url.pathname === "/translate") {
-      const kept = String(body.input).match(/⟦N\d+⟧/g) ?? [];
-      const text = translate(String(body.input).replace(/⟦N\d+⟧/g, "#")).replace(/#/g, () => kept.shift()!);
+      // Mayura is sent the digits, and answers with the same ones.
+      const amount = /₹?\d[\d,]*/g;
+      const kept = String(body.input).match(amount) ?? [];
+      const text = translate(String(body.input).replace(amount, "#")).replace(/#/g, () => kept.shift()!);
       return Response.json({ translated_text: text });
     }
     return new Response("not found", { status: 404 });

@@ -36,8 +36,8 @@ test('toggle, language choice and closing by mouse', async () => {
   assert.deepEqual(await sets(page), [{ on: false }]);
   const button = page.getByRole('button', { name: 'Languages: Tamil and English' });
   await button.click();
-  assert.equal(await page.getByRole('menuitemradio').count(), 15);
-  assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 3);
+  assert.equal(await page.getByRole('menuitemradio').count(), 17);
+  assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 4);
   await page.getByRole('menuitemradio', { name: 'Kannada English' }).click();
   assert.deepEqual((await sets(page)).at(-1), { customerLang: 'kn' });
   assert.equal(await page.getByRole('menu').count(), 0);
@@ -46,6 +46,10 @@ test('toggle, language choice and closing by mouse', async () => {
   await page.getByRole('menuitemradio', { name: 'Telugu' }).click();
   assert.deepEqual((await sets(page)).at(-1), { ownerLang: 'te' });
   assert.deepEqual(await page.evaluate(() => leaked), []);
+
+  await button.click();
+  await page.getByRole('menuitemradio', { name: 'Male', exact: true }).click();
+  assert.deepEqual((await sets(page)).at(-1), { voice: 'male' });
 
   await button.click();
   await page.locator('#mute').click();
@@ -106,7 +110,7 @@ test('fits every window size, and the whole list can be reached', async () => {
 });
 
 test('opens downward when there is no room above', async () => {
-  const page = await open();
+  const page = await open({ width: 1120, height: 900 });
   await page.evaluate(() => popup.place({ x: 560, bottom: 70 }));
   await page.locator('.lang').click();
   const [menu, pop] = [await page.locator('.menu').boundingBox(), await page.locator('.pop').boundingBox()];

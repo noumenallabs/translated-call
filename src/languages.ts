@@ -62,6 +62,11 @@ export function sttCode(lang: Lang): string {
   return lang === "od" ? "or-IN" : SARVAM_CODE[lang];
 }
 
+/** The language of a code the speech recogniser reports, when it is one we translate. */
+export function langOfCode(code: string): Lang | undefined {
+  return (Object.keys(SARVAM_CODE) as Lang[]).find((lang) => sttCode(lang) === code || SARVAM_CODE[lang] === code);
+}
+
 /** Polite way to address the listener, given to the translator. */
 export const RESPECT_FORMS: Record<Lang, string> = {
   en: "polite, plain English",

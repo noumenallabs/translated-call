@@ -115,12 +115,15 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
 
 function setupFor(model: string, o: LiveOpenOptions): object {
   const transcripts = { inputAudioTranscription: {}, outputAudioTranscription: {} };
+  const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICES[o.speakerGender] } } };
   if (model.includes("translate")) {
     return {
       model: `models/${model}`,
       generationConfig: {
         responseModalities: ["AUDIO"],
         translationConfig: { targetLanguageCode: o.target, echoTargetLanguage: false },
+        // Left to itself this model copies the speaker's voice. The owner picks theirs; the customer's is copied.
+        ...(o.speaker === "stylist" && { speechConfig }),
       },
       ...transcripts,
     };
@@ -129,7 +132,7 @@ function setupFor(model: string, o: LiveOpenOptions): object {
     model: `models/${model}`,
     generationConfig: {
       responseModalities: ["AUDIO"],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICES[o.speakerGender] } } },
+      speechConfig,
     },
     systemInstruction: { parts: [{ text: interpreterInstruction(o) }] },
     // We say where each utterance begins and ends (see utterances.ts), and begin the next one only
