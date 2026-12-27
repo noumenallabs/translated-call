@@ -31,10 +31,12 @@ import type {
   SttEvent,
   SttProvider,
   SttStream,
+  TranslationResult,
   TranslatorService,
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
+import { isOpen, join } from "./line.ts";
 import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
@@ -55,7 +57,8 @@ export type TurnFlag =
   | "failed"
   | "say_again"
   | "loop_dropped"
-  | "voice_failed";
+  | "voice_failed"
+  | "price_unclear";
 
 /** The popup's name for the speech to text, translation and speech pipeline, as a choice beside the live models. */
 export const SARVAM_MODEL = "sarvam";
@@ -135,7 +138,7 @@ export type ServerEvent =
       message: string;
       direction?: Direction;
       /** With translation_failed: held back because of its numbers; the service itself works. */
-      reason?: "number";
+      reason?: TranslationResult["reason"];
     }
   | {
       type: "call.summary";
@@ -180,6 +183,8 @@ export type ClientMessage =
     };
 
 export type SessionOptions = {
+  /** How long an unfinished line waits for the words that belong to it. */
+  holdMs?: number;
   store: StoreConfig;
   mockMode: boolean;
   stt: SttProvider;
@@ -323,6 +328,14 @@ function noticesFor(callId: string, parentCallId = ""): Set<Lang> {
   return notices;
 }
 
+/** How long an unfinished line waits for more words, and for words already being said. */
+const HOLD_MS = 900;
+const HOLD_SPEAKING_MS = 6_000;
+/** Pieces of one line, at most. */
+const MAX_PIECES = 4;
+
+type HeldLine = { text: string; lang: Lang; pieces: number; timer?: NodeJS.Timeout };
+
 export class CallSession {
   private readonly store: StoreConfig;
   private readonly mockMode: boolean;
@@ -406,6 +419,9 @@ export class CallSession {
   };
   /** The language the owner's latest line was heard in. */
   private ownerSpoke?: Lang;
+  /** What a side has said that is not a whole line yet: the speech service also ends one at a pause inside a price. */
+  private held: Partial<Record<Direction, HeldLine>> = {};
+  private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
     stylist: false,
@@ -423,6 +439,7 @@ export class CallSession {
 
   constructor(opts: SessionOptions) {
     this.store = opts.store;
+    this.holdMs = opts.holdMs ?? HOLD_MS;
     this.mockMode = opts.mockMode;
     this.stt = opts.stt;
     this.tts = opts.tts;
@@ -1149,6 +1166,8 @@ export class CallSession {
     this.activeTranslateAborts.clear();
     if (this.pendingShopperWait?.timer) clearTimeout(this.pendingShopperWait.timer);
     this.pendingShopperWait = null;
+    for (const line of Object.values(this.held)) clearTimeout(line.timer);
+    this.held = {};
     this.pendingQueue = { shopper: [], stylist: [] };
     this.flushingDirection = { shopper: false, stylist: false };
     this.voiceQueue = { shopper: Promise.resolve(), stylist: Promise.resolve() };
@@ -1281,6 +1300,7 @@ export class CallSession {
       }
 
       case "speech_start": {
+        this.wait(ev.direction);
         if (ev.direction === "shopper") {
           this.shopperSpeaking = true;
           this.status = "shopper_speaking";
@@ -1305,6 +1325,7 @@ export class CallSession {
       case "partial": {
         if (!ev.text) return;
         this.reconnecting = false;
+        this.wait(ev.direction);
         if (ev.direction === "shopper") {
           this.shopperSpeaking = true;
           if (this.pendingShopperWait) {
@@ -1331,20 +1352,50 @@ export class CallSession {
           }
         }
 
-        if (ev.direction === "stylist") this.ownerSpoke = ev.language ? langOfCode(ev.language) : undefined;
-
-        // Queue lines in the same direction and merge if another arrives while processing.
-        const waiting = this.pendingQueue[ev.direction];
-        waiting.push(text);
-        if (waiting.length > MAX_WAITING_LINES) {
-          waiting.shift();
-          this.emitFailure("translation_failed", ev.direction);
+        const lang = (ev.language && langOfCode(ev.language)) || (ev.direction === "shopper" ? this.shopperLang : this.stylistLang);
+        const held = this.held[ev.direction];
+        clearTimeout(held?.timer);
+        const line: HeldLine = { text: held ? join(held.text, text, lang) : text, lang, pieces: (held?.pieces ?? 0) + 1 };
+        this.held[ev.direction] = line;
+        if (this.holdMs > 0 && line.pieces < MAX_PIECES && isOpen(line.text, lang)) {
+          this.hold(ev.direction, this.holdMs);
+          return;
         }
-        if (!this.flushingDirection[ev.direction]) {
-          await this.drainDirectionQueue(ev.direction);
-        }
+        await this.release(ev.direction);
         return;
       }
+    }
+  }
+
+  private hold(direction: Direction, ms: number): void {
+    const held = this.held[direction];
+    if (!held) return;
+    clearTimeout(held.timer);
+    held.timer = setTimeout(() => void this.release(direction), ms);
+  }
+
+  /** They are speaking again: what is held waits for it. */
+  private wait(direction: Direction): void {
+    this.hold(direction, Math.max(this.holdMs, HOLD_SPEAKING_MS));
+  }
+
+  /** Puts a whole line in its side's queue. */
+  private async release(direction: Direction): Promise<void> {
+    const held = this.held[direction];
+    if (!held) return;
+    clearTimeout(held.timer);
+    delete this.held[direction];
+    if (direction === "stylist") this.ownerSpoke = held.lang;
+
+    // Queue lines in the same direction and merge if another arrives while processing.
+    const waiting = this.pendingQueue[direction];
+    waiting.push(held.text);
+    if (waiting.length > MAX_WAITING_LINES) {
+      waiting.shift();
+      this.emitFailure("translation_failed", direction);
+    }
+    if (!this.flushingDirection[direction]) {
+      await this.drainDirectionQueue(direction);
     }
   }
 
@@ -1371,7 +1422,7 @@ export class CallSession {
   }
 
   /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
-  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: "number"): void {
+  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"]): void {
     this.emit({ type: "tick", kind: "alert" });
     this.emit({
       type: "notice",
@@ -1494,6 +1545,40 @@ export class CallSession {
         await this.replayLastLine("say_again", turnId);
         return;
       }
+    }
+
+    // A price that can be read in two ways, like "four five", is not spoken: the owner is told to have it said again.
+    if (lockNumbers(sourceText, srcLang).doubts?.length) {
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: { totalMs: this.now() - turnStartMs },
+        flagged: true,
+        numberFlag: true,
+        failed: true,
+        fallbackUsed: false,
+      });
+      this.emit({ type: "tick", kind: "check_number" });
+      this.emit({ type: "notice", level: "warn", code: "price_unclear", message: "The price was not clear, so nothing was said.", direction });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: [],
+        flags: ["price_unclear"],
+        durationMs: this.now() - turnStartMs,
+        fallbackUsed: false,
+        ts: this.now(),
+      });
+      return;
     }
 
     // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).

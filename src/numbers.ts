@@ -24,7 +24,14 @@ export type LockResult = {
   numbers: LockedNumber[];
   /** The line has a number that may have been read wrongly: the owner should check it. */
   unsure?: boolean;
+  /** Unsure only because of a range ("three to four thousand"), which stays in words and is compared afterwards. */
+  rangeOnly?: boolean;
+  /** Amounts that can be read in two ways, like "eighteen five": which part of the line, and what it may mean. */
+  doubts?: Doubt[];
 };
+
+/** `options` holds the likely values. Empty: only the speaker can say what was meant. */
+export type Doubt = { start: number; end: number; options: number[] };
 
 export type CheckResult = {
   ok: boolean;
@@ -136,8 +143,23 @@ scale("millions", 1000000, true);
 unit("couple", 2, true); // "a couple of thousand"
 LEX.set("point", { kind: "point", value: 0 });
 
+// The same English words as a speech recogniser may write them in Hindi or Telugu letters.
+const EN_IN_SCRIPT: [string, number, boolean?][] = [
+  ["वन|వన్", 1, true], ["टू|టూ", 2, true], ["थ्री|త్రీ", 3], ["फोर|फ़ोर|ఫోర్", 4], ["फाइव|फ़ाइव|ఫైవ్", 5], ["सिक्स|సిక్స్", 6],
+  ["सेवन|సెవెన్", 7], ["एट|ఎయిట్", 8, true], ["नाइन|నైన్", 9], ["टेन|టెన్", 10, true], ["इलेवन|ఎలెవెన్|లెవెన్", 11], ["ट्वेल्व|ట్వెల్వ్", 12],
+  ["थर्टीन|థర్టీన్", 13], ["फोर्टीन|फ़ोर्टीन|ఫోర్టీన్", 14], ["फिफ्टीन|फ़िफ़्टीन|ఫిఫ్టీన్", 15], ["सिक्सटीन|సిక్స్టీన్|సిక్స్‌టీన్", 16],
+  ["सेवनटीन|సెవెన్టీన్|సెవెంటీన్", 17], ["एटीन|ఎయిటీన్", 18], ["नाइनटीन|नाइंटीन|నైన్టీన్|నైంటీన్", 19], ["ट्वेंटी|ట్వంటీ|ట్వెంటీ", 20],
+  ["थर्टी|థర్టీ", 30], ["फोर्टी|फ़ोर्टी|ఫోర్టీ", 40], ["फिफ्टी|फ़िफ़्टी|ఫిఫ్టీ", 50], ["सिक्सटी|సిక్స్టీ|సిక్స్‌టీ", 60],
+  ["सेवेंटी|सेवनटी|సెవెంటీ|సెవెన్టీ", 70], ["एटी|ఎయిటీ", 80, true], ["नाइंटी|नाइनटी|నైంటీ|నైన్టీ", 90],
+];
+for (const [w, v, a] of EN_IN_SCRIPT) unit(w, v, a ?? false);
+const ENGLISH = new Set([...EN, ...EN_IN_SCRIPT.flatMap(([w]) => w.split("|"))].map(normKey));
+scale("हंड्रेड|हण्ड्रेड|హండ్రెడ్", 100);
+scale("थाउजेंड|थाउज़ेंड|थाउज़ंड|థౌజండ్|థౌజెండ్|థౌజండ్స్", 1000);
+scale("లక్షా", 100000); // "లక్షా ఇరవై వేలు" is 1,20,000
+
 // Case and other endings that fuse onto Telugu number words: వేలకి, రోజుల్లో, వందలో.
-const TELUGU_SUFFIXES = ["ల్లో", "లలో", "లకు", "లకి", "దాకా", "వరకు", "కైనా", "లో", "కి", "కు", "కే", "తో", "నే", "ని", "ను"];
+const TELUGU_SUFFIXES = ["ల్లో", "లలో", "లకు", "లకి", "దాకా", "వరకు", "కైనా", "లో", "కి", "కు", "కే", "తో", "నే", "ని", "ను", "న"];
 
 // Nouns that make a small or ambiguous number a real quantity worth locking.
 const UNIT_NOUNS = [
@@ -173,7 +195,8 @@ function lookupWithMeta(word: string): LexMatch | null {
         const st = cur.stem.slice(0, -suf.length);
         const fullSuffix = suf + cur.suffix;
         const hit = LEX.get(st);
-        if (hit) return { lex: hit, suffix: fullSuffix };
+        // "ఐదున" is "on the 5th", but వందన is a name.
+        if (hit && !(suf === "న" && hit.kind !== "unit")) return { lex: hit, suffix: fullSuffix };
         if (!seen.has(st)) {
           seen.add(st);
           stems.push({ stem: st, suffix: fullSuffix });
@@ -386,12 +409,12 @@ function readGroups(text: string, toks: Token[], read: Reader | null): Group[] {
       if (!matches) break;
       const next = matches[0].lex;
       if (next.kind === "unit" && !decimals) {
-        // Hindi, Marathi, ... have one word for each number up to 99.
-        if (!amount.canAdd(next.value, !/^[\u0900-\u0B7F]/.test(t.text))) {
+        // Hindi, Marathi, ... have one word for each number up to 99, but "ट्वेंटी टू" is English in their letters.
+        if (!amount.canAdd(next.value, !/^[\u0900-\u0B7F]/.test(t.text) || ENGLISH.has(word))) {
           // English prices are often said in pairs: "twelve fifty" is 1,250, "one fifty" is 150.
           const { last, total, current } = amount;
           const pair = matches.length === 1 && last !== null && total === 0 && current === last &&
-            last >= 1 && last < 100 && !isRange(last, next.value) && next.value >= 10 && next.value < 100 && /^[a-z]+$/i.test(t.text);
+            last >= 1 && last < 100 && !isRange(last, next.value) && next.value >= 10 && next.value < 100 && (/^[a-z]+$/.test(word) || ENGLISH.has(word));
           if (!pair) break;
           amount.current = current * 100 + next.value;
           amount.last = next.value;
@@ -505,9 +528,10 @@ export function lockNumbers(text: string, lang?: Lang): LockResult {
   // Right to left so a range's second half is decided before its first.
   for (let k = groups.length - 1; k >= 0; k--) if (shouldLock(groups[k], toks, locked, groups)) locked.add(groups[k]);
   const numbers: LockedNumber[] = [];
-  let masked = "", cursor = 0, n = 0, unsure = false;
+  let masked = "", cursor = 0, n = 0, unsure = false, range = false;
   for (const g of groups) {
-    if (g.range || (g.loose && g.currency)) unsure = true; // left in words: 500 to 600, or 5 and 600?
+    if (g.range) range = true; // left in words: 500 to 600, or 5 and 600?
+    if (g.loose && g.currency) unsure = true;
     if (!locked.has(g) || g.range) continue;
     unsure ||= isDoubtful(g, groups, toks, text);
     const start = toks[g.from].start, end = toks[g.to - 1].end;
@@ -525,13 +549,73 @@ export function lockNumbers(text: string, lang?: Lang): LockResult {
     cursor = end;
   }
   masked += text.slice(cursor);
-  return { masked, numbers, ...(unsure ? { unsure } : {}) };
+  const doubts = findDoubts(groups, toks, text);
+  return { masked, numbers, ...(doubts.length ? { doubts } : {}), ...(unsure || range ? { unsure: true } : {}), ...(range && !unsure ? { rangeOnly: true } : {}) };
+}
+
+/** "Two three sarees", "ten fifteen thousand": about so many, and not one amount said in parts. */
+const isAbout = (a: number, b: number) => b > a && (b - a <= 1 || (a >= 10 && b <= a * 2));
+
+/** What numbers said one after the other may mean as one price: "eighteen five" is 18,500. */
+function asOnePrice(v: number[]): number[] {
+  if (v.length >= 3 && v.length <= 5 && v.every((x) => Number.isInteger(x) && x < 10)) return [Number(v.join(""))];
+  if (v.length === 3 && v[0] < 10 && v[1] >= 20 && v[1] % 10 === 0 && v[2] < 10) return [v[0] * 100 + v[1] + v[2]]; // नाइन नाइंटी नाइन
+  if (v.length !== 2) return [];
+  const [a, b] = v;
+  if (!Number.isInteger(a)) return [];
+  if (a < 100 && b < 10 && Number.isInteger(b)) return [a * 1000 + b * 100];
+  if (a < 100 && b >= 100 && b < 1000) return [a * 1000 + b];
+  if (a >= 1000 && a % 1000 < 10 && a % 1000 > 0 && b < 100) return [a - (a % 1000) + (a % 1000) * 100 + b]; // two thousand nine | ninety nine
+  if (a >= 1000 && a % 1000 === 0 && b < 1000) return [a + b];
+  return [];
+}
+
+function findDoubts(groups: Group[], toks: Token[], text: string): Doubt[] {
+  const doubts: Doubt[] = [];
+  const near = (a: Group, b: Group) => /^\s*$/.test(text.slice(toks[a.to - 1].end, toks[b.from].start));
+  for (let k = 0; k < groups.length; k++) {
+    let end = k;
+    const joins = (a: Group, b: Group | undefined) =>
+      !!b && !a.plain && !b.plain && !a.currency && !a.loose && !b.loose && !(a.ambiguous && a.value <= 1) && near(a, b);
+    while (joins(groups[end], groups[end + 1])) end++;
+    if (end === k) {
+      // "<a word we don't know> hundred": the amount itself was not understood.
+      if (isBareScaleAfterWord(groups[k], toks, text)) doubts.push({ start: toks[groups[k].from - 1].start, end: toks[groups[k].to - 1].end, options: [] });
+      continue;
+    }
+    const run = groups.slice(k, end + 1);
+    k = end;
+    // For "ten fifteen thousand" compare 10 with 15 and not with 15,000.
+    const values = run.map((g) => g.value);
+    const last = run.at(-1)!;
+    if (run.length === 2 && isAbout(values[0], last.scale ? last.lead! : values[1]) && !isSpokenPrice(run, toks, text)) continue;
+    if (run.length >= 6 && values.every((v) => v < 10)) continue; // a phone number, said digit by digit
+    const after = toks[last.to];
+    if (isUnitNoun(after) && !MONEY.test(after.text) && near(last, { from: last.to } as Group)) continue; // "size 38 two pieces"
+    doubts.push({ start: toks[run[0].from].start, end: toks[last.to - 1].end, options: asOnePrice(values) });
+  }
+  return doubts;
+}
+
+const AFTER_PRICE = new Set("in for only में मे को का की के पर है हैं जी तक అండి అవుతుంది కి కు కే మాత్రమే".split(" ").map(normKey));
+
+/** "Four five" said in English, with nothing counted after it: 4,500 more often than "four or five". */
+function isSpokenPrice(run: Group[], toks: Token[], text: string): boolean {
+  const last = run.at(-1)!;
+  if (!run.every((g) => g.value >= 2 && g.value < 10 && g.to === g.from + 1 && ENGLISH.has(normKey(toks[g.from].text)))) return false;
+  const next = toks[last.to];
+  return !next || AFTER_PRICE.has(normKey(next.text)) || !/^\s*$/.test(text.slice(toks[last.to - 1].end, next.start));
+}
+
+/** The line with a doubtful amount replaced by the one that was meant, in digits. */
+export function settle(text: string, doubt: Doubt, value: number): string {
+  return `${text.slice(0, doubt.start)}₹${new Intl.NumberFormat("en-IN").format(value)}${text.slice(doubt.end)}`;
 }
 
 const BEFORE_BARE_SCALE = new Set([
-  "a", "the", "per", "for", "only", "just", "about", "around", "is", "of", "to", "in", "at", "over", "under",
-  "सिर्फ़", "सिर्फ", "केवल", "बस", "करीब", "लगभग", "पूरे", "की", "का", "के", "है", "में", "से", "कीमत", "दाम",
-  "కేవలం", "దాదాపు", "ధర", "ఒక", "సుమారు",
+  "a", "the", "per", "for", "only", "just", "about", "around", "is", "of", "to", "in", "at", "over", "under", "it's", "this", "that", "costs", "cost", "give", "take", "pay", "and", "or",
+  "सिर्फ़", "सिर्फ", "केवल", "बस", "करीब", "लगभग", "पूरे", "की", "का", "के", "है", "में", "से", "कीमत", "दाम", "इसका", "इसकी", "इसके", "तो", "ये", "यह",
+  "కేవలం", "దాదాపు", "ధర", "ఒక", "సుమారు", "దీని", "ఇది", "కి",
 ].map(normKey));
 
 /** Two amounts side by side ("eighteen five hundred"), or a "hundred" after a word we don't know. */
@@ -539,9 +623,15 @@ function isDoubtful(g: Group, all: Group[], toks: Token[], text: string): boolea
   const beside = (a: Group | undefined, b: Group | undefined) =>
     !!a && !!b && toks[a.from].digit === toks[b.from].digit && !a.plain && !b.plain && Math.max(a.value, b.value) > 10 &&
     /^\s*$/.test(text.slice(toks[a.to - 1].end, toks[b.from].start));
-  if (beside(g, all[all.indexOf(g) + 1])) return true;
+  return beside(g, all[all.indexOf(g) + 1]) || isBareScaleAfterWord(g, toks, text);
+}
+
+/** Telugu says "one thousand" and "one lakh" in one word, and never with another number before it. */
+const ONE_OF_IT = new Set(["వెయ్యి", "వేయి", "లక్షా", "నూట", "నూరు"].map(normKey));
+
+function isBareScaleAfterWord(g: Group, toks: Token[], text: string): boolean {
   const prev = toks[g.from - 1];
-  return g.lead === 0 && !!prev && !prev.digit && prev.text !== "-" && !BEFORE_BARE_SCALE.has(normKey(prev.text)) &&
+  return !g.loose && !ONE_OF_IT.has(normKey(toks[g.from].text)) && g.lead === 0 && !!prev && !prev.digit && prev.text !== "-" && !BEFORE_BARE_SCALE.has(normKey(prev.text)) &&
     /^\s*$/.test(text.slice(prev.end, toks[g.from].start));
 }
 

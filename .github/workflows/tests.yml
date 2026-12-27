@@ -1,0 +1,56 @@
+# Every test, on every pull request and on main. Nothing here uses a paid service or a key.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  # The real extension in Chrome, with a stand-in WhatsApp call. It measures live sound, so each part gets a machine of its own.
+  chrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [page, popup, whole]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm install --global playwright@1.66.1
+      - run: playwright install --with-deps chromium
+      - run: mkdir -p shots && node --test --test-concurrency=1 test/extension/${{ matrix.part }}/*.test.mjs
+        env:
+          SHOTS: ${{ github.workspace }}/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.part }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7

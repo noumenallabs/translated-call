@@ -44,6 +44,10 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 6. No text, names or audio are stored or logged. Only the two languages, the owner's voice and the chosen model are remembered (`chrome.storage.local`).
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
+8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
+   longer while the speaker goes on (`src/line.ts`). A price that can be read two ways is never spoken (`price_unclear`),
+   and a translation that loses a "not" goes to the second translator (`src/meaning.ts`). Gemini Live speaks as it hears,
+   so none of these apply to it.
 
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
 

@@ -78,6 +78,8 @@ about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
+| Not said. Say the price again | A price could be read two ways, like "four five". Nothing was spoken. Say it in full, like "four thousand five hundred". |
+| Price not clear. Ask them again | The same, for the customer's price. |
 | Check the number | A price or size may be wrong. Confirm it with the customer. |
 | Skipped an echo | A voice came back through a microphone and was left out. If someone really said it, ask them to say it another way. |
 | Not translated. Say it again | The customer didn't hear your last sentence. |

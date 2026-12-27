@@ -498,7 +498,7 @@ function fromServer(m) {
       } else {
         call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
       }
-      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped')) note('');
+      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped' || f === 'price_unclear')) note('');
       break;
     case 'tick':
       // "your_turn" has no sound of its own in WhatsApp.
@@ -540,12 +540,15 @@ function noticed({ code, direction, message, reason }) {
     case 'live_unavailable':
       note('Gemini failed. Using Sarvam');
       break;
+    case 'price_unclear':
+      note(direction === 'shopper' ? 'Price not clear. Ask them again' : 'Not said. Say the price again');
+      break;
     case 'check_number':
       note('Check the number');
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
-      else if (reason === 'number') note('Not translated. Say it again'); // held back for safety, nothing is broken
+      else if (reason === 'number' || reason === 'meaning') note('Not translated. Say it again'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {
