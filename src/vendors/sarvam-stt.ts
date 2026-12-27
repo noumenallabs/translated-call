@@ -7,6 +7,7 @@ export const DEFAULT_SARVAM_STT_WS_URL = "wss://api.sarvam.ai/speech-to-text-rea
 export const STT_SAMPLE_RATE = 16000;
 const BYTES_PER_SAMPLE = 2;
 const MAX_AUDIO_FRAME_BYTES = 16000; // 500ms at 16kHz mono linear16 (Sarvam cap)
+const ZERO_FRAME = Buffer.alloc(MAX_AUDIO_FRAME_BYTES);
 const DEFAULT_SOFT_FLUSH_MS = 6000;
 const DEFAULT_PAUSE_FLUSH_MS = 250;
 const DEFAULT_HARD_CAP_MS = 12000;
@@ -134,6 +135,10 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let openedAt: number | null = null;
       let lastErrorCode = "";
       let idle = false;
+      // Keep enough exact digital silence for server endpointing, then avoid streaming a muted mic indefinitely.
+      let zeroBytesSent = 0;
+      const zeroTailBytes = Math.ceil((silenceDurationMs + 500) * STT_SAMPLE_RATE / 1000) * BYTES_PER_SAMPLE;
+      const finalIds = new Set<number>();
 
       // Long turns (SPEC 7.2): after 6s of speech a 250ms pause ends the turn, after 12s it ends anyway.
       // Sarvam's "flush" works only with endpointing=manual, so this is done through its own pause detection.
@@ -181,7 +186,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
 
       const pushReplayBuffer = (data: Buffer, ts: number) => {
         if (data.length === 0) return;
-        const copy = Buffer.from(data);
+        const copy = Buffer.from(data.subarray(Math.max(0, data.length - maxReplayBytes)));
         replayBuffer.push({ ts, data: copy });
         replayBytes += copy.length;
         pruneReplayBuffer(ts);
@@ -244,6 +249,11 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         } else if (ev === "transcript.partial" && typeof msg.text === "string") {
           emit({ type: "partial", direction, text: msg.text });
         } else if (ev === "transcript.final" && typeof msg.text === "string") {
+          if (typeof msg.utterance_idx === "number") {
+            if (finalIds.has(msg.utterance_idx)) return;
+            finalIds.add(msg.utterance_idx);
+            if (finalIds.size > 256) finalIds.delete(finalIds.values().next().value!);
+          }
           resetTurnState();
           setShortPause(false);
           // Avoid replaying audio that already produced a final transcript if the socket drops next.
@@ -275,6 +285,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           return;
         }
         ws = socket;
+        finalIds.clear();
         openedAt = null;
         lastErrorCode = "";
         shortPause = false;
@@ -333,8 +344,19 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       return {
         sendAudio(pcm16: Buffer | Int16Array): void {
           if (closed) return;
-          const buf = toPcmBuffer(pcm16);
+          let buf = toPcmBuffer(pcm16);
           if (buf.length === 0) return;
+          const allZero = buf.length <= ZERO_FRAME.length
+            ? buf.equals(ZERO_FRAME.subarray(0, buf.length))
+            : buf.every((byte) => byte === 0);
+          if (allZero) {
+            const remaining = Math.max(0, zeroTailBytes - zeroBytesSent);
+            buf = buf.subarray(0, remaining);
+            zeroBytesSent += buf.length;
+            if (!buf.length) return;
+          } else {
+            zeroBytesSent = 0;
+          }
 
           const ts = now();
           pushReplayBuffer(buf, ts);

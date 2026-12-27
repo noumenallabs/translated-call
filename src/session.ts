@@ -12,7 +12,8 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, type LockedNumber, lockNumbers, normKey } from "./numbers.ts";
+import { checkNumbers, type LockedNumber, lockNumbers, normKey, sameReadNumbers } from "./numbers.ts";
+import { sameAnswer } from "./meaning.ts";
 import {
   CUSTOMER_LINES,
   greetingFor,
@@ -326,7 +327,7 @@ export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): 
     heard = heard.replace(CLOCK_TIME, " ");
     said = said.replace(CLOCK_TIME, " ");
   }
-  return checkNumbers(said, [], heard, src, dst);
+  return checkNumbers(said, [], heard, src, dst) && sameReadNumbers(heard, said, src, dst);
 }
 
 const MAX_CONTEXT_TURNS = 3;
@@ -834,8 +835,9 @@ export class CallSession {
     // The engine cannot lock numbers, so compare what was heard with what was said.
     const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
     // A line for the customer that has no transcript can't be checked.
-    const blocked = listener === "shopper" && (wrong || !translatedText);
-    const flags: TurnFlag[] = blocked ? ["check_number", "failed"] : wrong ? ["check_number"] : [];
+    const wrongMeaning = listener === "shopper" && !!translatedText && !sameAnswer(sourceText, translatedText, srcLang, dstLang);
+    const blocked = listener === "shopper" && (wrong || wrongMeaning || !translatedText);
+    const flags: TurnFlag[] = blocked ? (wrong ? ["check_number", "failed"] : ["failed"]) : wrong ? ["check_number"] : [];
     if (!stopped) {
       if (listener === "shopper" && !blocked) line.chunks.forEach(line.play);
       // A short owner-bound line ends before enough words were heard to check it.
@@ -848,7 +850,7 @@ export class CallSession {
     }
     line.done();
     if (blocked) {
-      this.emitFailure("translation_failed", direction, "number");
+      this.emitFailure("translation_failed", direction, wrong ? "number" : wrongMeaning ? "meaning" : undefined);
     } else if (wrong) {
       this.emit({ type: "tick", kind: "check_number" });
       this.emit({
@@ -1231,6 +1233,9 @@ export class CallSession {
   }
 
   private clearSensitiveMemory(): void {
+    this.ownerLines = [];
+    this.ownerSpoke = undefined;
+    this.customerHeardAt = 0;
     // SPEC 11: context, names, and cached audio are held in memory only and dropped on end.
     this.context = [];
     this.shopperName = "";
@@ -2054,52 +2059,57 @@ export class CallSession {
     reason: "say_again" | "repeat",
     turnIdOverride?: string,
   ): Promise<void> {
-    if (!this.lastCustomerAudio && !this.lastCustomerText) {
-      this.emit({
-        type: "notice",
-        level: "info",
-        code: "nothing_to_repeat",
-        message: "No previous line to repeat yet.",
-        direction: "shopper",
-      });
-      return;
-    }
-
+    if (this.paused) return;
     const gen = this.callGen;
     const voiceGen = this.voiceGen;
-    const turnId = turnIdOverride ?? this.lastCustomerAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
-    this.emit({ type: "chime", reason, turnId });
-
-    if (this.lastCustomerAudio && this.lastCustomerAudio.chunks.length > 0) {
-      await this.inTurn("shopper", () => this.replayAudio(this.lastCustomerAudio, turnId, gen, voiceGen));
-      return;
-    }
-
-    // Fallback: previous TTS failed, so re-synthesize from lastCustomerText
-    if (this.lastCustomerText) {
-      const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
-      const pace = getPaceForListener(this.store, "shopper");
-      const ok = await this.synthesizeAndEmit({
-        turnId,
-        direction: "shopper",
-        lang: this.shopperLang,
-        voice,
-        pace,
-        text: this.lastCustomerText,
-        isRepeat: true,
-        cacheForRepeat: true,
-        callGen: gen,
-        voiceGen,
-      });
-      if (!ok && !this.disposed && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
-        this.emitFailure("voice_failed", "shopper");
+    // Check the cache only after earlier synthesis finishes. Concurrent repeats share one retry.
+    return this.inTurn("shopper", async () => {
+      if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) return;
+      if (!this.lastCustomerAudio && !this.lastCustomerText) {
+        this.emit({
+          type: "notice",
+          level: "info",
+          code: "nothing_to_repeat",
+          message: "No previous line to repeat yet.",
+          direction: "shopper",
+        });
+        return;
       }
-      if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
-        this.status = "your_turn";
-        this.emit({ type: "tick", kind: "your_turn" });
-        this.emitState();
+
+      const turnId = turnIdOverride ?? this.lastCustomerAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
+      this.emit({ type: "chime", reason, turnId });
+
+      if (this.lastCustomerAudio && this.lastCustomerAudio.chunks.length > 0) {
+        this.replayAudio(this.lastCustomerAudio, turnId, gen, voiceGen);
+        return;
       }
-    }
+
+      // Fallback: previous TTS failed, so re-synthesize from lastCustomerText
+      if (this.lastCustomerText) {
+        const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
+        const pace = getPaceForListener(this.store, "shopper");
+        const ok = await this.speak({
+          turnId,
+          direction: "shopper",
+          lang: this.shopperLang,
+          voice,
+          pace,
+          text: this.lastCustomerText,
+          isRepeat: true,
+          cacheForRepeat: true,
+          callGen: gen,
+          voiceGen,
+        });
+        if (!ok && !this.disposed && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
+          this.emitFailure("voice_failed", "shopper");
+        }
+        if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
+          this.status = "your_turn";
+          this.emit({ type: "tick", kind: "your_turn" });
+          this.emitState();
+        }
+      }
+    });
   }
 
   private replayAudio(audio: CachedAudio | null, turnId: string, gen: number, voiceGen: number): void {
@@ -2150,6 +2160,8 @@ export class CallSession {
     }
 
     if (opts.cacheForRepeat) {
+      // A failed correction must never replay audio for an earlier quote.
+      this.lastCustomerAudio = null;
       this.lastCustomerText = opts.text;
     }
 
@@ -2234,7 +2246,7 @@ export class CallSession {
         return false;
       }
 
-      if (opts.cacheForRepeat && cachedChunks.length > 0) {
+      if (opts.cacheForRepeat && totalSamples > 0 && cachedChunks.at(-1)?.isFinal) {
         this.lastCustomerAudio = {
           turnId: opts.turnId,
           text: opts.text,

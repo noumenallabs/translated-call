@@ -37,7 +37,9 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
 3. No spoken greeting (Hemanth, 24 Dec 2026): once switched on, both sides are sent for translation straight away.
    The extension still sends `call.greeting_done` after `call.start` to open the customer's side on the server.
-4. Muted in WhatsApp: the owner's voice is not sent for translation.
+4. Muted in WhatsApp: the owner's voice is not sent for translation. Where WhatsApp's mute can't be read, the owner is
+   translated rather than silently left out. Without the call collection the call ID is null. Never restore on/off
+   state across tabs using missing IDs.
 5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
@@ -63,6 +65,7 @@ From the page, `{ __tc: 'page', type, ... }`:
 | type | fields | meaning |
 |---|---|---|
 | `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed) | sent on every change and in answer to `hello` |
+| `debug` | `stats`: counts and levels, and `muteRead`: `whatsapp`, `unreadable` or `guess` | every 2 s during a call, for `metrics/debug.jsonl`; `call.muted` in it says what was read |
 | `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted (also while a translation plays: the server drops echoes) |
 | `level` | `value: 0..1` | loudest of all voices, about 15 a second while connected |
 | `voice-end` | `to: 'owner' \| 'customer'`, `id` | the queued voice with this id has finished playing. Not sent for dropped voices. Late while the owner is muted or WhatsApp has no microphone open, because voices for the customer wait then |

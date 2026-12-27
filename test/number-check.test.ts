@@ -203,3 +203,12 @@ test("Bengali দু'হাজার is two thousand", () => {
   assert.ok(sameNumbers(heard, "দাম দু'হাজার আটশো টাকা, আপনার জন্য দু’হাজার পাঁচশো", "en", "bn"));
   assert.ok(!sameNumbers(heard, "দাম দু'হাজার আটশো টাকা, আপনার জন্য দু’হাজার ছয়শো", "en", "bn"));
 });
+
+test("a preserved marker cannot gain a new quantity or lose its percent unit", () => {
+  const { numbers, masked } = lockNumbers("5% discount", "en");
+  const accepts = (output: string) => checkNumbers(output, numbers, masked, "en", "hi");
+  assert.ok(accepts("⟦N1⟧ प्रतिशत छूट"));
+  assert.ok(accepts("⟦N1⟧% छूट"));
+  assert.equal(accepts("⟦N1⟧ रुपये की छूट"), false);
+  assert.equal(accepts("⟦N1⟧% छूट ३ दिन"), false);
+});

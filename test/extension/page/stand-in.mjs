@@ -56,7 +56,12 @@ export function wav(samples, rate) {
 
 export async function start() {
   const dir = mkdtempSync(join(tmpdir(), 'tc-page-'));
-  writeFileSync(join(dir, 'mic.wav'), wav(tone(MIC, 1, 48000, 0.3), 48000));
+  // Chromium inserts silence when the fake WAV loops. Keep it longer than any
+  // single case so a loop cannot look like the start of the mute ramp.
+  const second = tone(MIC, 1, 48000, 0.3);
+  const continuous = new Int16Array(second.length * 32);
+  for (let i = 0; i < continuous.length; i += second.length) continuous.set(second, i);
+  writeFileSync(join(dir, 'mic.wav'), wav(continuous, 48000));
   const server = createServer((_, res) => res.setHeader('content-type', 'text/html').end('<!doctype html><title>stand-in</title>'));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/`;

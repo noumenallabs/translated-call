@@ -780,9 +780,21 @@ export function checkNumbers(output: string, numbers: LockedNumber[], masked: st
   const spoken = (ids: string[]) => ids.map((id) => formatNumber(byId.get(id)!));
   if (spoken(back).sort().join(" ") !== spoken([...byId.keys()]).sort().join(" ")) return false;
   if (changesAmount(output, masked)) return false;
+  if (numbers.length) {
+    // A model can retain every marker yet turn a discount into rupees or move it to another amount.
+    const percentages = (text: string) => [...text.matchAll(PLACEHOLDER)].flatMap((m) => {
+      const suffix = text.slice(m.index + m[0].length);
+      const prefix = text.slice(0, m.index);
+      const percent = /^\s*(?:%|per\s*cent\b|प्रतिशत|फ़ीसदी|फीसदी|परसेंट|శాతం|పర్సెంట్|टक्के|শতাংশ|পার্সেন্ট|ટકા|ਪ੍ਰਤੀਸ਼ਤ|ਫੀਸਦੀ|ପ୍ରତିଶତ|சதவீத|சதவிகித|ಪ್ರತಿಶತ|ಶೇಕಡ|ശതമാന)/iu;
+      return percent.test(suffix) || /ಶೇಕಡಾ?\s*$/u.test(prefix) ? [m[1]] : [];
+    }).sort().join(" ");
+    if (percentages(masked) !== percentages(output)) return false;
+  }
 
   const line = blank(masked), result = blank(clock(output));
   const said = readNumbers(line, src), got = readNumbers(result, dst);
+  // With all source numbers accounted for by markers, a new literal digit is unexplained.
+  if (numbers.length && !said.length && /\p{Nd}/u.test(result)) return false;
   // A price we can't read can't be compared, so it is asked for again.
   if (said.some((s) => s.unread && !s.loose)) return false;
   const same = (s: Reading, g: Reading) =>
@@ -807,6 +819,23 @@ export function checkNumbers(output: string, numbers: LockedNumber[], masked: st
   };
   const before = inWords(line, said, idsIn(masked)), after = inWords(result, got, back);
   return before.filter((v) => after.includes(v)).join(" ") === after.filter((v) => before.includes(v)).join(" ");
+}
+
+/** Compare each explicitly read number, including small counts and repeated amounts. */
+export function sameReadNumbers(source: string, result: string, src: Lang, dst: Lang): boolean {
+  const before = readNumbers(clock(source), src).filter((r) => r.sure && !r.loose && r.value !== null);
+  const after = readNumbers(clock(result), dst).filter((r) => r.sure && !r.loose && r.value !== null);
+  // Common paraphrases such as "a week" may introduce a small count.
+  if (!before.length) return true;
+  if (before.length !== after.length) return false;
+  const remaining = [...after];
+  for (const number of before) {
+    const index = remaining.findIndex((candidate) =>
+      [number.value, ...number.others].some((value) => value === candidate.value || candidate.others.includes(value!)));
+    if (index < 0) return false;
+    remaining.splice(index, 1);
+  }
+  return true;
 }
 
 /** Values of the numbers a line contains (used to check translations made without placeholders). */

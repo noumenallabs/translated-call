@@ -339,3 +339,9 @@ test("a price cut by a pause that was taken for a question", () => {
 test("thousand as the speech service spells it in Telugu", () => {
   assert.deepEqual(values("సెవెన్ థౌసండ్ ఫైవ్ హండ్రెడ్"), [7500]);
 });
+
+test("a translated discount stays attached to the same locked amount", () => {
+  const { numbers, masked } = lockNumbers("5% off 500 rupees", "en");
+  assert.equal(checkNumbers("⟦N1⟧ पर ⟦N2⟧% छूट", numbers, masked, "en", "hi"), false);
+  assert.equal(checkNumbers("⟦N2⟧ पर ⟦N1⟧% छूट", numbers, masked, "en", "hi"), true);
+});

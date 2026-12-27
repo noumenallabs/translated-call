@@ -10,7 +10,7 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - Keys stay in `.env` on the owner's computer and never reach the extension or the page.
 - The WhatsApp page is untrusted. Validate every message that comes from it.
 - Audio goes to Sarvam or Gemini, and text to the chosen translator, only while translation is on. For the "Customer hears" subtitle, text also goes to the text translator (Sarvam when it has a key) when a Gemini model is chosen.
-- Nothing from the customer is sent before the spoken notice has finished.
+- The extension sends both sides immediately when enabled on a connected call. The owner must disclose processing and obtain consent before switching on. There is no automatic notice or consent check.
 - Logs and `metrics/` hold times and counts only.
 
 **Realistic threats:** another website or program reaching the local server, keys being committed or logged, and audio being sent when the owner believes translation is off.

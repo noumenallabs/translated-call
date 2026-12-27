@@ -535,7 +535,6 @@
   let calls = null; // WhatsApp's WAWebCallCollection
   let model = null; // its active call
   let modelId = null;
-  let guesses = Date.now(); // never the id of an earlier call: that would skip the greeting
 
   function findCalls() {
     try {
@@ -570,11 +569,14 @@
 
   const isRaw = () => raw?.readyState === 'live';
 
+  /** How `call.muted` was come by, for the log: WhatsApp's own word, a field it no longer has, or no access at all. */
+  const muteRead = () => (!calls ? 'guess' : typeof model?.selfMicMuted === 'boolean' ? 'whatsapp' : 'unreadable');
+
   /** Without WhatsApp's own word for it: a call is when its playback and its microphone are both open. */
   function guessCall() {
     if (!(mics.size || isRaw()) || !outputs.size) return none;
-    if (call.state === 'none') guesses++;
-    return { state: 'connected', id: `guess-${guesses}`, muted: false, raw: isRaw() };
+    // Mute can't be read here, and a call that is silently not translated is worse: the owner is translated.
+    return { state: 'connected', id: null, muted: false, raw: isRaw() };
   }
 
   function update() {
@@ -653,7 +655,7 @@
     if (call.state === 'none') return;
     try {
       post({ type: 'debug', stats: {
-        ...stats, on, call, mics: mics.size, outputs: outputs.size, raw: isRaw(),
+        ...stats, on, call, muteRead: muteRead(), mics: mics.size, outputs: outputs.size, raw: isRaw(),
         mixer: mixer && { state: mixer.ctx.state, rate: mixer.ctx.sampleRate, t: Math.round(mixer.ctx.currentTime),
           translatedGain: Math.round(mixer.translated.gain.value * 100) / 100 },
         micList: [...mics].map((m) => ({ own: Math.round(m.own.gain.value * 100) / 100, plain: m.plain, peak: m.maxPeak ?? 0,

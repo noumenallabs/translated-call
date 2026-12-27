@@ -134,13 +134,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metricsDir,
     sarvamApiKey,
     geminiLive,
-    sharesWithGoogle: Boolean(geminiKey) && !mockMode,
+    sharesWithGoogle: Boolean(geminiLive),
     translatorTimeoutMs: parsedEnv.TRANSLATOR_TIMEOUT_MS,
     // Mock mode sends nothing anywhere. A Gemini API key can be on the free tier, where Google may keep what is said.
     promiseNothingKept:
       mockMode || (parseBoolEnv(parsedEnv.NOTHING_KEPT_CONFIRMED) && !geminiKey),
     version: readPackageVersion(),
   };
+}
+
+/** Production entry point. Never silently use mock voices or another provider. */
+export function loadSarvamConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const config = loadConfig({ ...env, TRANSLATION_ENGINE: "sarvam" });
+  if (config.mockMode || config.allowMockFallback) {
+    throw new Error("Disable MOCK_MODE and ALLOW_MOCK_FALLBACK for Sarvam calls.");
+  }
+  if (!config.sarvamApiKey) throw new Error("SARVAM_API_KEY is required for Sarvam calls.");
+  if (config.port !== 8080) throw new Error("The Chrome extension requires PORT=8080.");
+  return config;
 }
 
 /** Fill in the customer's name, or drop the gap cleanly when no name was given. */

@@ -7,6 +7,7 @@ import { afterEach, describe, it } from "node:test";
 import WebSocket from "ws";
 import { linesFor, runCheck } from "../scripts/sarvam-check.ts";
 import { loadConfig } from "../src/config.ts";
+import { chatReply } from "../src/candidates/sarvam.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
 import type { ClientMessage, ServerEvent } from "../src/session.ts";
 import { CUSTOMER_LANGS, DEFAULT_VOICES, DEMO_LINES, LANGS, OWNER_LANGS, SARVAM_CODE, sttCode, type CustomerLang, type OwnerLang } from "../src/languages.ts";
@@ -49,7 +50,6 @@ async function call(
   translations = TRANSLATIONS as Record<string, string>,
 ) {
   fake = fakeSarvam(translations);
-  process.env.SARVAM_API_KEY = env.SARVAM_API_KEY ?? ""; // the translation calls read it from here, as with .env
   server = createGatewayServer({ config: loadConfig({ PORT: "0", METRICS_DIR: "", ...env }) });
   const { port } = await server.start();
   const events: ServerEvent[] = [];
@@ -243,6 +243,7 @@ describe("The real-service check", () => {
     ]);
     assert.ok(lines.every((l) => l.delayMs !== null));
     assert.match(report, /4 of 4 lines ok/);
+    assert.match(report, /4 received audio.*p95 was \d+ ms/);
     assert.equal(readdirSync(outDir).filter((f) => f.endsWith(".wav")).length, 4);
     rmSync(outDir, { recursive: true });
   });
@@ -294,4 +295,21 @@ describe("Sarvam text to speech", () => {
     assert.ok(Math.abs(pause / 50 - loud / 4000) < 0.05, "the pause is raised no more than the voice");
     assert.ok(Math.abs(soft / loud - 0.5) < 0.01, "a softer piece stays softer");
   });
+});
+
+
+it("rejects an empty Sarvam translation", () => {
+  assert.throws(() => chatReply("   ", "hello", "hi"), /empty translation/);
+});
+
+it("rejects empty and truncated Sarvam PCM streams", async () => {
+  for (const bytes of [[], [1]]) {
+    const tts = createSarvamTtsProvider({
+      apiKey: "k",
+      fetchImpl: (async () => new Response(new Uint8Array(bytes))) as typeof fetch,
+    });
+    await assert.rejects(async () => {
+      for await (const _chunk of tts.synthesize({ text: "hello", languageCode: "hi-IN", voice: "v", pace: 1 })) {}
+    }, /invalid PCM/);
+  }
 });

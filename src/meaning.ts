@@ -25,7 +25,7 @@ const NO: Partial<Record<Lang, RegExp>> = {
 const EMPTY_NO: Partial<Record<Lang, RegExp>> = {
   en: /,?\s*(?:isn't it|aren't they|don't you|doesn't it|won't you|right|no)\s*\?|\bno (?:problem|worries|issue)\b|\bwhy not\b|\bnot only\b|\bdon't worry\b|\bnumber\b/gi,
   hi: /(?:है|हैं|हो)?\s*(?:ना|न)\s*(?=[?।.!]|$)|कोई बात नहीं|चिंता मत|क्यों नहीं|नहीं तो/gu,
-  te: /(?:తప్పకుండా|కదా|కాదా|లేదా|పర్వాలేదు|పరవాలేదు|లేకపోతే|కంగారు పడకండి)/gu,
+  te: /(?:గల(?:ను|ము|రు)(?![\p{L}\p{M}])|తప్పకుండా|కదా|కాదా|లేదా|పర్వాలేదు|పరవాలేదు|లేకపోతే|కంగారు పడకండి)/gu,
 };
 
 const saysNo = (text: string, lang: Lang) => {
@@ -36,5 +36,7 @@ const saysNo = (text: string, lang: Lang) => {
 /** False when one says no and the other doesn't. True when they agree or the languages aren't known here. */
 export function sameAnswer(line: string, translation: string, src: Lang, dst: Lang): boolean {
   if (!NO[src] || !NO[dst]) return true;
+  // "Is there no stain?" and "Is there a stain?" ask the same thing, and either may be said for the other.
+  if (/[?？]\s*$/.test(line) && /[?？]\s*$/.test(translation)) return true;
   return saysNo(line, src) === saysNo(translation, dst);
 }
