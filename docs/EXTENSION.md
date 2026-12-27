@@ -34,6 +34,8 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 ## Rules that must hold
 
 1. Every call starts with translation off; the owner switches it on for a customer. On: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
+   Coming back to a call that was being
+   translated, after a second one, it says so ("Translation is off. Switch it on") with the alert sound.
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
 3. No spoken greeting (Hemanth, 24 Dec 2026): once switched on, both sides are sent for translation straight away.
    The extension still sends `call.greeting_done` after `call.start` to open the customer's side on the server.

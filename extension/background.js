@@ -30,6 +30,8 @@ let lines = []; // the last lines of the call, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
+// Ids of calls that were being translated, in memory only. One waiting behind a second call comes back off.
+let translated = [];
 
 // One call at a time: { port, id, connected, on, context, failed, offline, ... }.
 // `on` is what the owner wants. `offline` says why it isn't happening for now, and `raw` that WhatsApp got a microphone we
@@ -38,7 +40,7 @@ let call = null;
 // One WebSocket: { ws, ready, pair, open, ... }. `open` means the customer's voice may be sent.
 let link = null;
 let attempts = 0;
-let retryTimer, patienceTimer, noteTimer;
+let retryTimer, patienceTimer, noteTimer, backTimer;
 
 const loaded = Promise.all([
   chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model', 'captions']),
@@ -114,7 +116,11 @@ function fromRelay(port, m) {
       if (call && typeof m.on === 'boolean' && (isCall || relay.kind === 'popout')) {
         call.on = m.on;
         call.failed = '';
-        if (!m.on) call.context = [];
+        call.back = false;
+        if (!m.on) {
+          call.context = [];
+          remember(call.id, false);
+        }
         save();
       } else if (!call && saved && typeof m.on === 'boolean') {
         saved.on = m.on; // chosen while this worker was being restarted; the tab reports its call next
@@ -170,12 +176,33 @@ function followCall() {
     if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
     call.raw = Boolean(raw);
     save();
+    if (call.id && !call.seen) {
+      call.seen = true;
+      if (!call.on && translated.includes(call.id)) sayItIsOff();
+    }
   }
   update();
 }
 
+/** Every call starts with translation off. On one that had it on, the owner may not notice, so they are told. */
+function sayItIsOff() {
+  call.back = true;
+  toPage({ type: 'tick', kind: 'alert' });
+  clearTimeout(backTimer);
+  backTimer = setTimeout(() => {
+    if (call) call.back = false;
+    show();
+  }, NOTE_SHOWN);
+}
+
+function remember(id, on) {
+  if (!id || translated.includes(id) === on) return;
+  translated = on ? [...translated, id].slice(-5) : translated.filter((other) => other !== id);
+}
+
 function save() {
   if (!call.id) return;
+  if (call.on) remember(call.id, true);
   saved = { id: call.id, on: call.on, serverId: call.serverId };
   chrome.storage.session.set({ call: saved });
 }
@@ -214,7 +241,7 @@ function show() {
       call: mine,
       on: mine ? call.on : true,
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
-      problem: mine && (call.on || call.failed) ? problem() : null,
+      problem: !mine ? null : call.on || call.failed ? problem() : call.back ? 'Translation is off. Switch it on' : null,
       ...langs,
       model: model(),
       ...(unavailable.length && { unavailable }),
