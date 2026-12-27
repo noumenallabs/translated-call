@@ -7,6 +7,7 @@
 // Introductions use a made-up name (Asha), so no real name goes to Google's text-to-speech or the judge.
 // PAUSE=<line>:<seconds> (default 7:75): a quiet stretch after that line, as when both listen or look at a saree,
 // so that connections closing, being kept or reopening during a call are part of the run.
+// MIC_GAIN (default 1) scales the owner's recorded speech, e.g. 0.15 for a laptop mic that peaks near 0.1.
 // Options (env): GEMINI_LIVE_MODEL (the popup's model choice; default: the popup's default), CLIPS (folder of <name>.pcm 16 kHz + <name>.txt),
 // JUDGE_MODEL (text model that transcribes and compares), LINES (comma list of line numbers to run), CUSTOMER_LANG (hi).
 // Speech for lines with no clip is made once with Gemini text-to-speech and kept in CLIPS.
@@ -181,7 +182,11 @@ server.wss.on('connection', (ws) => {
   };
 });
 
-for (const line of lines) line.samples = await clip(line);
+const MIC_GAIN = Number(process.env.MIC_GAIN ?? 1);
+for (const line of lines) {
+  line.samples = await clip(line);
+  if (line.from === 'owner' && MIC_GAIN !== 1) line.samples = line.samples.map((x) => x * MIC_GAIN);
+}
 
 dir = mkdtempSync(join(tmpdir(), 'tc-real-'));
 cpSync(fileURLToPath(new URL('../../extension/', import.meta.url)), dir, { recursive: true });
