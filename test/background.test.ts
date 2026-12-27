@@ -496,6 +496,22 @@ it("gives the voice back after three lines in a row that didn't reach the custom
   assert.equal(tab.last("translate")!.on, false);
 });
 
+for (const [status, says] of [[402, "Sarvam credit is used up"], [403, "Check your Sarvam key"]] as const) {
+  it(`gives the voice back and says "${says}" on a ${status}`, async () => {
+    const server = await startServer(() => ({
+      tts: {
+        synthesize() {
+          throw new Error(`Sarvam TTS HTTP ${status}`);
+        },
+      },
+    }));
+    const { tab } = await startCall(server);
+    server.hears("stylist", "The price is ₹18,500.");
+    await until(() => tab.last("state")!.problem === says, "problem");
+    assert.equal(tab.last("translate")!.on, false);
+  });
+}
+
 it("shows the call in a pop-out window and takes the switch from there", async () => {
   const server = await startServer();
   const { worker, tab } = await startCall(server);

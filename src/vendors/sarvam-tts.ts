@@ -158,8 +158,9 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
       });
 
       if (!res.ok) {
-        // Never include response text or input text in errors.
-        throw new Error(`Sarvam TTS HTTP ${res.status}`);
+        // Never include response text or input text in errors. An empty balance may come as 429 rather than 402.
+        const empty = (await res.text().catch(() => "")).includes("insufficient_quota");
+        throw new Error(`Sarvam TTS HTTP ${empty ? 402 : res.status}`);
       }
 
       if (!res.body) {

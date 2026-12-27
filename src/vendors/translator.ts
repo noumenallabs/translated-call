@@ -26,6 +26,7 @@ function sanitizeErrorCode(err: unknown, timedOut: boolean): string {
     if (name === "AbortError" || name === "TimeoutError") return "aborted";
     const msg = (err as { message?: unknown }).message;
     if (typeof msg === "string") {
+      if (msg.includes("insufficient_quota")) return "http_402"; // an empty balance may come as 429
       const httpMatch = /\bHTTP\s+(\d{3})\b/.exec(msg);
       if (httpMatch) return `http_${httpMatch[1]}`;
     }

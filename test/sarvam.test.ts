@@ -1,10 +1,15 @@
 // Sarvam as the owner's choice: the real server and its own vendors, with a stand-in for api.sarvam.ai.
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import WebSocket from "ws";
+import { linesFor, runCheck } from "../scripts/sarvam-check.ts";
 import { loadConfig } from "../src/config.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
 import type { ClientMessage, ServerEvent } from "../src/session.ts";
+import { CUSTOMER_LANGS, DEFAULT_VOICES, DEMO_LINES, LANGS, OWNER_LANGS, SARVAM_CODE, sttCode, type CustomerLang, type OwnerLang } from "../src/languages.ts";
 import { GEMINI_LIVE_MODELS } from "../src/vendors/gemini-live.ts";
 import { createSarvamSttProvider } from "../src/vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "../src/vendors/sarvam-tts.ts";
@@ -24,6 +29,7 @@ let server: GatewayServerHandle | undefined;
 let fake: ReturnType<typeof fakeSarvam> | undefined;
 afterEach(async () => {
   await server?.close();
+  server = undefined;
   fake?.restore();
 });
 
@@ -36,8 +42,13 @@ async function until<T>(get: () => T | undefined | false, label: string): Promis
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function call(env: Record<string, string>, model: string) {
-  fake = fakeSarvam(TRANSLATIONS);
+async function call(
+  env: Record<string, string>,
+  model: string,
+  { customer = "hi", owner = "en" }: { customer?: CustomerLang; owner?: OwnerLang } = {},
+  translations = TRANSLATIONS as Record<string, string>,
+) {
+  fake = fakeSarvam(translations);
   process.env.SARVAM_API_KEY = env.SARVAM_API_KEY ?? ""; // the translation calls read it from here, as with .env
   server = createGatewayServer({ config: loadConfig({ PORT: "0", METRICS_DIR: "", ...env }) });
   const { port } = await server.start();
@@ -46,7 +57,7 @@ async function call(env: Record<string, string>, model: string) {
   ws.on("message", (data) => events.push(JSON.parse(data.toString())));
   await new Promise((resolve) => ws.once("open", resolve));
   const send = (m: ClientMessage) => ws.send(JSON.stringify(m));
-  send({ type: "call.start", pair: { shopper: "hi", stylist: "en" }, model });
+  send({ type: "call.start", pair: { shopper: customer, stylist: owner }, model });
   send({ type: "call.greeting_done" });
   const ready = await until(() => events.find((e) => e.type === "session.ready"), "session.ready");
   const notices = () => events.flatMap((e) => (e.type === "notice" ? [e.code] : []));
@@ -89,6 +100,29 @@ describe("Sarvam as the chosen model", () => {
     assert.deepEqual([mayura.model, mayura.mode, mayura.source_language_code, mayura.target_language_code], ["mayura:v1", "modern-colloquial", "en-IN", "hi-IN"]);
   });
 
+  for (const [status, code] of [[402, "no_credit"], [403, "bad_key"]] as const) {
+    for (const path of ["/translation", "/text-to-speech/stream"]) {
+      it(`says ${code} when ${path.slice(1)} answers ${status}`, async () => {
+        const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+        const paths = path === "/translation" ? ["/v2/chat/completions", "/translate"] : [path];
+        for (const p of paths) fake!.state.refused[p] = status;
+        (await until(() => fake!.stream("en-IN"), "stream")).hear(PRICE);
+        await until(() => c.notices().includes(code), "the notice");
+        assert.equal(c.spoken("shopper").length, 0);
+      });
+    }
+  }
+
+  it("does not blame the key when only the chat model refuses it", async () => {
+    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    fake!.state.refused["/v2/chat/completions"] = 403;
+    fake!.state.chatDown = false;
+    (await until(() => fake!.stream("en-IN"), "stream")).hear("Something the stand-in cannot translate.");
+    await until(() => c.notices().includes("translation_failed"), "the failure");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!c.notices().includes("bad_key"));
+  });
+
   it("drops a translation that comes back through the other side's microphone", async () => {
     const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
     const owner = await until(() => fake!.stream("en-IN"), "owner");
@@ -114,6 +148,67 @@ describe("Sarvam as the chosen model", () => {
     const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
     assert.ok(c.ready.type === "session.ready");
     assert.deepEqual(c.ready.noKey, [...GEMINI_LIVE_MODELS]);
+  });
+});
+
+describe("Sarvam in every language the app offers", () => {
+  // Each side's price line, answered with the other side's own line, so numbers are locked in every script.
+  const lines = Object.fromEntries(LANGS.map((l) => [l, DEMO_LINES[l].price]));
+
+  for (const owner of OWNER_LANGS) {
+    for (const customer of CUSTOMER_LANGS) {
+      it(`${owner} and ${customer}, both ways`, async () => {
+        const masked = (line: string) => line.replace("₹18,500", "#");
+        const c = await call({ SARVAM_API_KEY: "k" }, "sarvam", { customer, owner }, {
+          [masked(lines[owner]!)]: masked(lines[customer]!),
+          [masked(lines[customer]!)]: masked(lines[owner]!),
+        });
+        const mine = await until(() => fake!.stream(sttCode(owner)), "the owner's stream");
+        const theirs = await until(() => fake!.stream(sttCode(customer)), "the customer's stream");
+        // The owner's line is in their language; the translator's answer is picked by the line it was given.
+        // A different price, or repeating the line just played to them would rightly count as its echo.
+        const reply = (line: string) => line.replace("18,500", "2,300");
+        mine.hear(lines[owner]!);
+        await until(() => c.spoken("shopper").some((e) => e.type === "tts.audio" && e.isFinal), "a voice for the customer");
+        theirs.hear(reply(lines[customer]!));
+        await until(() => c.spoken("stylist").some((e) => e.type === "tts.audio" && e.isFinal), "a voice for the owner");
+
+        assert.deepEqual(c.turns().map((t) => [t.translatedText, t.flags]), [[lines[customer], []], [reply(lines[owner]!), []]]);
+        const voices = fake!.requests.filter((r) => r.path === "/text-to-speech/stream").map((r) => [r.body.language_code, r.body.speaker]);
+        assert.deepEqual(voices, [
+          [SARVAM_CODE[customer], DEFAULT_VOICES[customer].female],
+          [SARVAM_CODE[owner], DEFAULT_VOICES[owner].female],
+        ]);
+      });
+    }
+  }
+});
+
+describe("The real-service check", () => {
+  it("reports both ways of a pair, the price and the voices, run against the stand-in", async () => {
+    const owner = linesFor("en", "owner");
+    const customer = linesFor("hi", "customer");
+    const masked = (line: string) => line.replace(/₹[\d,]+/, "#");
+    fake = fakeSarvam(Object.fromEntries([0, 1].flatMap((i) => [
+      [masked(owner[i]!), masked(customer[i]!)],
+      [masked(customer[i]!), masked(owner[i]!)],
+    ])));
+    const waiting: Record<string, string[]> = { "en-IN": [...owner], "hi-IN": [...customer] };
+    fake.state.hears = (language) => waiting[language]!.shift();
+    const outDir = mkdtempSync(join(tmpdir(), "sarvam-check-"));
+    const { lines, report } = await runCheck({
+      apiKey: "k", owners: ["en"], customers: ["hi"], outDir, speed: 4, trailingSilenceMs: 200, timeoutMs: 3000, settleMs: 100,
+    });
+    assert.deepEqual(lines.map((l) => [l.speaker, l.result, l.said]), [
+      ["owner", "ok", customer[0]!.replace("2,300", "18,500")],
+      ["owner", "ok", customer[1]],
+      ["customer", "ok", owner[0]!.replace("18,500", "2,300")],
+      ["customer", "ok", owner[1]],
+    ]);
+    assert.ok(lines.every((l) => l.delayMs !== null));
+    assert.match(report, /4 of 4 lines ok/);
+    assert.equal(readdirSync(outDir).filter((f) => f.endsWith(".wav")).length, 4);
+    rmSync(outDir, { recursive: true });
   });
 });
 

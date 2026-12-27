@@ -59,12 +59,18 @@ After changing the extension, click its reload button in `chrome://extensions` a
 
 ```bash
 npm run bakeoff:dry                    # offline, no keys
+npm run check:sarvam -- --dictate      # the Sarvam option on the real service; paid, needs the owner's approval
 npm run models                         # which Sarvam and Gemini models your keys can use
 npm run bakeoff -- --limit 5           # quick run; without --limit, all 60 lines
 npm run bakeoff -- --only claude-haiku,sarvam-translate
 npm run bakeoff -- --raw               # numbers left as words
 npm run score -- results/<time> [path/to/filled.csv]
 ```
+
+`check:sarvam` sends made-up lines, spoken by Sarvam's voices, through the translator both ways in every language pair, and
+writes what was heard and said, whether the price survived, the delay and the voices to `results/sarvam-check/`. `--owner en`
+and `--only hi,ta` narrow it; `--dictate` adds Sarvam's one-step Dictate on the same audio, to compare. In a cloud session,
+set `NODE_USE_ENV_PROXY=1`.
 
 Candidates without a key are skipped. For Claude you can run `ant auth login` instead of setting `ANTHROPIC_API_KEY`. For Gemini on Vertex AI, leave
 `GEMINI_API_KEY` empty, set `GOOGLE_CLOUD_PROJECT` and sign in with `gcloud`. Each run writes `results/<time>/`: a summary, all outputs, a blind

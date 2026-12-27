@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev:mock": "MOCK_MODE=1 node src/server.ts",
+    "check:sarvam": "node --experimental-strip-types --env-file-if-exists=.env scripts/sarvam-check.ts",
     "test:real": "node --experimental-strip-types test/e2e/real-call.mjs"
   },
   "dependencies": {

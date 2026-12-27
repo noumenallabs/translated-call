@@ -70,6 +70,7 @@ about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2
 | Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
 | Add your Sarvam key, Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
+| Sarvam credit is used up | Add credit in the Sarvam dashboard, then switch on. |
 | Gemini failed. Using Sarvam | Nothing to do. The call goes on with Sarvam. |
 | Can't hear your microphone | Your microphone gives next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |

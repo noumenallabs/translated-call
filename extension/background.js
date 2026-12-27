@@ -526,6 +526,12 @@ function noticed({ code, direction, message, reason }) {
     case 'no_key':
       fail('Add your Sarvam key');
       break;
+    case 'no_credit':
+      fail('Sarvam credit is used up');
+      break;
+    case 'bad_key':
+      fail('Check your Sarvam key');
+      break;
     case 'live_unavailable':
       note('Gemini failed. Using Sarvam');
       break;
@@ -555,6 +561,7 @@ function noticed({ code, direction, message, reason }) {
     case 'stt_error':
       // These closes are final: the server doesn't try again.
       if (message === 'invalid_subscription_key') fail('Check your Sarvam key');
+      else if (/quota|credit/.test(message)) fail('Sarvam credit is used up');
       else if (message.startsWith('ws_closed_') && !call.failed) fail("Speech service isn't working");
       break;
   }
@@ -562,6 +569,7 @@ function noticed({ code, direction, message, reason }) {
 
 /** A line of the owner's that the customer didn't hear. Three in a row and translation is no use. */
 function missed() {
+  if (call.failed) return; // already off, and the reason shown says more
   call.misses += 1;
   if (call.misses >= 3) fail("Translation isn't working");
   else note('Not translated. Say it again');
