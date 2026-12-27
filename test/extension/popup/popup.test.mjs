@@ -80,6 +80,9 @@ test('keyboard', async () => {
   assert.equal(await page.getByRole('menu').count(), 0);
   await page.keyboard.press('Tab');
   await page.keyboard.press('Space');
+  assert.deepEqual((await sets(page)).at(-1), { captions: false });
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
   assert.deepEqual((await sets(page)).at(-1), { on: false });
   assert.deepEqual(await page.evaluate(() => leaked), [], "WhatsApp's shortcuts hear nothing");
   await page.locator('#box').click();
@@ -155,4 +158,62 @@ test('the animation follows the voice and rests when off', async () => {
   const calm = await open({ reducedMotion: 'reduce' });
   assert.deepEqual(await calm.locator('.wave b').evaluateAll((all) => all.map((el) => el.offsetHeight)), [9, 17, 23, 14, 20, 8]);
   await calm.close();
+});
+
+test('subtitles', async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 760 } });
+  await page.setContent(`<style>body{margin:0}</style>${CALL}`);
+  // Closed to WhatsApp's page; opened here to read it.
+  await page.evaluate(() => {
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function () {
+      const root = attach.call(this, { mode: 'open' });
+      if (this.className === 'captions') window.captions = root;
+      return root;
+    };
+  });
+  await page.addScriptTag({ path: POPUP });
+  await page.evaluate(() => {
+    window.sets = [];
+    window.popup = TcPopup.mount(document, { onSet: (change) => sets.push(change) });
+    popup.update({ on: true, status: 'live', customerLang: 'ta', ownerLang: 'en', captions: true, lines: [
+      { id: '1', who: 'customer', heard: 'அந்த சேலை எவ்வளவு?', said: 'How much is that saree?', problem: '' },
+      { id: '2', who: 'owner', heard: 'It is 850 rupees.', said: 'அது 850 ரூபாய்.', back: 'That is <b>850</b> rupees.', problem: '' },
+      { id: '3', who: 'owner', heard: 'Eight nine.', said: '', problem: 'price' },
+      { id: '4', who: 'owner', heard: 'Ten rupees.', said: 'பத்து ரூபாய்.', back: '', problem: 'check' },
+    ] });
+    popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 });
+  });
+  const rows = () => page.evaluate(() => [...captions.querySelectorAll('.row')].map((row) => [...row.children].map((el) => el.textContent)));
+  assert.deepEqual(await rows(), [
+    ['Customer', 'How much is that saree?', 'அந்த சேலை எவ்வளவு?'],
+    ['You', 'It is 850 rupees.', 'Customer hears: “That is <b>850</b> rupees.”'],
+    ['You · not said', 'Eight nine.', 'The price was not clear. Say it again.'],
+    ['You', 'Ten rupees.', 'Customer hears: “பத்து ரூபாய்.”', 'Check the number.'],
+  ]);
+  const boxes = () => page.evaluate(() => [captions.host, popup.host.shadowRoot.querySelector('.pop')].map((el) => el.getBoundingClientRect().toJSON()));
+  let [caps, pill] = await boxes();
+  assert.ok(caps.bottom <= pill.top && caps.top >= 0 && caps.width === 520, JSON.stringify({ caps, pill }));
+
+  // Hidden while a menu of WhatsApp's is there, and under the pill where the pill is under the call.
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: innerHeight - 72, quiet: true }));
+  assert.equal(await page.evaluate(() => captions.host.hidden), true);
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: 200, under: true }));
+  [caps, pill] = await boxes();
+  assert.ok(caps.top >= pill.bottom && caps.height <= 380, JSON.stringify({ caps, pill }));
+
+  // A small pop-out window keeps them inside it, newest at the bottom.
+  await page.setViewportSize({ width: 360, height: 300 });
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 }));
+  [caps, pill] = await boxes();
+  assert.ok(caps.left >= 0 && caps.right <= 360 && caps.top >= 0 && caps.bottom <= pill.top, JSON.stringify({ caps, pill }));
+
+  await page.getByRole('button', { name: 'Subtitles', pressed: true }).click();
+  assert.deepEqual(await page.evaluate(() => sets), [{ captions: false }]);
+  await page.evaluate(() => popup.update({ captions: false }));
+  assert.equal(await page.evaluate(() => captions.host.hidden), true);
+  await page.evaluate(() => popup.update({ captions: true, on: false }));
+  assert.equal(await page.evaluate(() => captions.host.hidden), true);
+  assert.equal(await page.getByRole('button', { name: 'Subtitles' }).count(), 0);
+  await page.close();
 });

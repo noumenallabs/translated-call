@@ -128,6 +128,12 @@ export type ServerEvent =
       text?: string;
     }
   | {
+      /** For subtitles: what was spoken to the customer, translated back into the owner's language. */
+      type: "turn.back";
+      turnId: string;
+      text: string;
+    }
+  | {
       type: "tick";
       kind: "your_turn" | "check_number" | "alert";
     }
@@ -137,6 +143,8 @@ export type ServerEvent =
       code: string;
       message: string;
       direction?: Direction;
+      /** With voice_failed: the lines that were not heard. */
+      turnIds?: string[];
       /** With translation_failed: held back because of its numbers; the service itself works. */
       reason?: TranslationResult["reason"];
     }
@@ -151,6 +159,7 @@ export type ClientMessage =
   | { type: "ping"; ts?: number }
   | {
       type: "call.start";
+      captions?: boolean;
       parentCallId?: string;
       shopperName?: string;
       shopperGender?: Gender;
@@ -167,6 +176,8 @@ export type ClientMessage =
   | { type: "call.stop_voice" }
   | { type: "call.end" }
   | { type: "call.duck_original"; enabled: boolean }
+  /** The popup's subtitles are shown: also send `turn.back` for the owner's lines. */
+  | { type: "call.captions"; on: boolean }
   | {
       type: "audio.chunk";
       direction: Direction;
@@ -390,6 +401,7 @@ export class CallSession {
   private liveModel: string | undefined;
   private notices = new Set<Lang>();
   private duckOriginal = false;
+  private captions = false;
   private status: SessionStatus = "idle";
   private lastTurnMs: number | null = null;
   private reconnecting = false;
@@ -454,7 +466,10 @@ export class CallSession {
     this.live = opts.live;
     this.pipeline = opts.pipeline ?? true;
     this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
-    this.emit = opts.emit;
+    this.emit = (event) => {
+      opts.emit(event);
+      if (event.type === "turn.final") void this.sayBack(event);
+    };
     this.metricsDir = opts.metricsDir;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
     this.now = opts.now ?? (() => Date.now());
@@ -479,6 +494,38 @@ export class CallSession {
       lastTurnMs: this.lastTurnMs,
       reconnecting: this.reconnecting,
     };
+  }
+
+  /**
+   * The owner may not read the customer's language. So their subtitle shows what was spoken translated back,
+   * which costs one more text translation. It never delays the voice, and without it the line just has less.
+   */
+  private async sayBack(turn: Extract<ServerEvent, { type: "turn.final" }>): Promise<void> {
+    if (!this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
+    if (turn.flags.some((f) => f === "failed" || f === "loop_dropped" || f === "say_again" || f === "price_unclear")) return;
+    const gen = this.callGen;
+    const abort = new AbortController(); // ending the call or Stop Voice cancels it with the others
+    this.activeTranslateAborts.add(abort);
+    let text = ""; // tells the popup it couldn't be done
+    try {
+      const result = await this.translator.translate({
+        direction: "stylist",
+        src: turn.dstLang,
+        dst: turn.srcLang,
+        speakerGender: this.stylistGender,
+        listenerGender: this.shopperGender,
+        text: turn.translatedText,
+        context: [],
+        signal: abort.signal,
+      });
+      text = result.displayText;
+    } catch {
+      // No key for text translation, or it failed.
+    } finally {
+      this.activeTranslateAborts.delete(abort);
+    }
+    if (abort.signal.aborted || this.disposed || !this.callActive || this.callGen !== gen) return;
+    this.emit({ type: "turn.back", turnId: turn.turnId, text });
   }
 
   private emitState(): void {
@@ -925,6 +972,7 @@ export class CallSession {
         this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
         this.shopperName = (msg.shopperName ?? "").trim();
         this.liveModel = msg.model;
+        this.captions = msg.captions === true;
 
         // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
         this.context = Array.isArray(msg.context)
@@ -1052,6 +1100,11 @@ export class CallSession {
               : "idle";
           this.emitState();
         }
+        return;
+      }
+
+      case "call.captions": {
+        this.captions = msg.on;
         return;
       }
 
@@ -1429,7 +1482,7 @@ export class CallSession {
   }
 
   /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
-  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"]): void {
+  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"], turnIds?: string[]): void {
     this.emit({ type: "tick", kind: "alert" });
     this.emit({
       type: "notice",
@@ -1438,6 +1491,7 @@ export class CallSession {
       message: code === "voice_failed" ? "Voice failed. Repeat to retry." : "Please say that again.",
       direction,
       ...(reason && { reason }),
+      ...(turnIds && { turnIds }),
     });
   }
 
@@ -1868,7 +1922,7 @@ export class CallSession {
     });
 
     if (!ok) {
-      this.emitFailure("voice_failed", playbackDirection);
+      this.emitFailure("voice_failed", playbackDirection, undefined, [turnId]);
     }
 
     if (playbackDirection === "shopper" && !this.paused) {
@@ -1953,7 +2007,7 @@ export class CallSession {
     if (!ok) {
       const turn = this.turnMetrics.find((t) => `${this.callId}-t${t.seq}` === turnId);
       if (turn) turn.failed = turn.flagged = true;
-      this.emitFailure("voice_failed", "shopper");
+      this.emitFailure("voice_failed", "shopper", undefined, wait.turnIds);
     }
 
     if (!this.paused) {

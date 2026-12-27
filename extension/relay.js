@@ -97,7 +97,7 @@
     if (!chrome.runtime?.id) return quit();
     downTimer ||= setTimeout(() => {
       ownVoiceBack();
-      state = { ...state, status: 'off', problem: 'Translation stopped' };
+      state = { ...state, status: 'off', problem: 'Translation stopped', lines: [] };
       show();
     }, DOWN_MS);
     retryTimer = setTimeout(connect, RETRY_MS);
@@ -111,7 +111,7 @@
     ownVoiceBack();
     if (state.call) {
       if (state.on) toPage({ type: 'tick', kind: 'alert' });
-      state = { ...state, on: false, status: 'off', problem: 'Stopped. Reload the tab later' };
+      state = { ...state, on: false, status: 'off', problem: 'Stopped. Reload the tab later', lines: [] };
       return show();
     }
     leave();
@@ -201,12 +201,16 @@
       const player = call.player?.getBoundingClientRect();
       // A voice call's player is only a name and a row of buttons: sit next to it, not on the name.
       if (player && call.box.top - player.top < 3 * pill) {
-        point.bottom = player.top - pill - GAP > 0 ? player.top - GAP / 2 : player.bottom + GAP / 2 + pill;
+        point.under = player.top - pill - GAP <= 0; // subtitles then go on down, away from the call
+        point.bottom = point.under ? player.bottom + GAP / 2 + pill : player.top - GAP / 2;
       }
     } else if (Date.now() - since > PLAYER_MS) {
       point = { x: win.innerWidth / 2, bottom: win.innerHeight - BAR_HEIGHT - GAP };
     }
     if (point && isCovered(doc, popup.host, call?.bar, point.x, point.bottom - pill / 2)) point = null;
+    // The subtitles reach further than the pill, so a menu or dialog of WhatsApp's there hides them.
+    const reach = point?.under ? [40, 120, 200] : [-pill - 40, -pill - 120, -pill - 200];
+    if (point) point.quiet = reach.some((dy) => isCovered(doc, popup.host, call?.bar, point.x, point.bottom + dy));
     popup.place(point);
   }
 
