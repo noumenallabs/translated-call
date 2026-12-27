@@ -258,6 +258,9 @@ function repeats(line: string, translation: string): boolean {
   const words = wordsOf(translation);
   return words.length > 0 && words.filter((w) => said.has(w)).length >= words.length * 0.7;
 }
+// How long after the owner spoke their words may still come back through the customer's phone.
+const OWNER_ECHO_MS = 10_000;
+
 /**
  * An echo must be a long repeat: losing a real line, such as a counter-offer made in the owner's own words, is worse
  * than letting an occasional echo through. Owner-bound voice waits for this many heard words.
@@ -440,6 +443,8 @@ export class CallSession {
   private ownerSpoke?: Lang;
   /** What a side has said that is not a whole line yet: the speech service also ends one at a pause inside a price. */
   private held: Partial<Record<Direction, HeldLine>> = {};
+  private ownerLines: Array<{ words: string[]; at: number; voicedAt?: number }> = [];
+  private customerHeardAt = 0;
   private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
@@ -635,6 +640,27 @@ export class CallSession {
       direction: "shopper",
     });
     return true;
+  }
+
+  private noteOwnerLine(text: string): void {
+    this.ownerLines = [...this.ownerLines.filter((l) => this.now() - l.at <= OWNER_ECHO_MS), { words: wordsOf(text), at: this.now() }];
+  }
+
+  /**
+   * True when the customer's line, put into the owner's language, is what the owner said a moment ago, and it was
+   * heard before the customer could have heard it from us. Then it is the owner's own voice, come back through the
+   * other phone in whatever letters it was written down. One word is never enough.
+   */
+  private ownerJustSaid(translation: string): boolean {
+    const words = wordsOf(translation);
+    if (words.length < 2) return false;
+    return this.ownerLines.some((line) => {
+      if (this.now() - line.at > OWNER_ECHO_MS) return false;
+      if (line.voicedAt !== undefined && this.customerHeardAt > line.voicedAt) return false;
+      const said = new Set(line.words);
+      const fresh = words.filter((w) => !said.has(w));
+      return fresh.length <= words.length * 0.3 && !fresh.some((w) => w.startsWith("#"));
+    });
   }
 
   /** Remembers a line that can come back through a microphone, until its voice has played. */
@@ -1446,7 +1472,12 @@ export class CallSession {
     if (!held) return;
     clearTimeout(held.timer);
     delete this.held[direction];
-    if (direction === "stylist") this.ownerSpoke = held.lang;
+    if (direction === "stylist") {
+      this.ownerSpoke = held.lang;
+      this.noteOwnerLine(held.text);
+    } else {
+      this.customerHeardAt = this.now();
+    }
 
     // Queue lines in the same direction and merge if another arrives while processing.
     const waiting = this.pendingQueue[direction];
@@ -1788,7 +1819,8 @@ export class CallSession {
 
     // The customer's side gave back the same words in Latin letters: that is English, not the language picked for
     // the customer, and mostly the owner's own words coming through the other phone. Saying them again helps nobody.
-    if (direction === "shopper" && !/[\u0900-\u0D7F]/.test(sourceText) && repeats(sourceText, result.translatedText)) {
+    const latinEcho = !/[\u0900-\u0D7F]/.test(sourceText) && repeats(sourceText, result.translatedText);
+    if (direction === "shopper" && (latinEcho || this.ownerJustSaid(result.translatedText))) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
@@ -2166,6 +2198,7 @@ export class CallSession {
         }
         if (!firstSeen) {
           firstSeen = true;
+          if (opts.direction === "shopper") for (const line of this.ownerLines) line.voicedAt ??= this.now();
           opts.onFirstChunk?.();
         }
         sampleRate = chunk.sampleRate || 24000;

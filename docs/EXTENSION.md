@@ -46,11 +46,14 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
-   longer while the speaker goes on (`src/line.ts`). A price that can be read two ways is never spoken (`price_unclear`),
-   and a translation that loses a "not" goes to the second translator (`src/meaning.ts`). Gemini Live speaks as it hears,
-   so none of these apply to it.
-9. Sarvam only: the customer is heard in the language picked in the popup. When that side gives back English that
-   the translation merely repeats, mostly the owner's own words through the other phone, nothing is spoken.
+   longer while the speaker goes on (`src/line.ts`). A price that can be read two ways, or was probably written down
+   wrongly, is never spoken (`price_unclear`). Speech is transcribed word for word, so that "eighteen five" does not
+   arrive as 185. A translation that loses a "not" goes to the second translator (`src/meaning.ts`). Gemini Live
+   speaks as it hears, so none of these apply to it.
+9. Sarvam only: the customer is heard in the language picked in the popup. Their line is not spoken when it is the
+   owner's own voice coming through the other phone: either it is English that the translation merely repeats, or,
+   in whatever letters, it says what the owner just said before the customer could have heard it from us. A single
+   word, such as "hello", can still slip through.
 
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
 
