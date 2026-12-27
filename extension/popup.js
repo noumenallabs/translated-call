@@ -1,4 +1,4 @@
-// Draws the call popup (voice animation, languages, on/off) into a document. No audio or network here.
+// Draws the call popup (voice animation, languages, subtitles, on/off) into a document. No audio or network here.
 
 const CUSTOMER_LANGS = [['hi', 'Hindi'], ['ta', 'Tamil'], ['kn', 'Kannada'], ['ml', 'Malayalam'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['od', 'Odia']];
 const OWNER_LANGS = [['en', 'English'], ['te', 'Telugu']];
@@ -12,6 +12,7 @@ const MODELS = [['gemini-live-1', 'Gemini Live 1'], ['gemini-3.8-live', 'Gemini 
     `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 -960 960 960" fill="currentColor"><path d="${path}"/></svg>`;
   const REST = [9, 17, 23, 14, 20, 8]; // the bars standing still
   const EDGE = 8; // closest to the window's edge
+  const CAPTIONS_MIN = 60; // less room than this shows no subtitles
   const nameOf = (list, code) => list.find(([c]) => c === code)?.[1] ?? '';
 
   // Colours are WhatsApp's dark call screen, which is dark in both themes.
@@ -36,7 +37,13 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
 .off .lang{color:#9aa4a6}
 .msg{color:#ffd279;max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .narrow .swap,.narrow .own{display:none}
+.narrow .lang{margin:0 4px 0 2px;padding:0 6px}
+.narrow .cc{margin-right:8px}
 .narrow .msg{max-width:calc(100vw - 180px);font-size:13px;line-height:16px;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.cc{flex:none;width:32px;height:32px;margin-right:12px;border-radius:16px;text-align:center;font-size:11px;font-weight:700;line-height:32px;color:#9aa4a6}
+.cc:hover{background:#2d3333}
+.cc[aria-pressed=true]{background:#e9edef;color:#0b1014}
+.captions{position:absolute}
 .sw{flex:none;width:38px;height:22px;border-radius:11px;background:#21c063;position:relative;transition:background-color .15s,box-shadow .15s}
 .sw:before{content:'';position:absolute;inset:-9px -8px}
 .sw:after{content:'';position:absolute;top:3px;left:19px;width:16px;height:16px;border-radius:50%;background:#0a1014;transition:all .15s}
@@ -60,6 +67,38 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
 @media (prefers-reduced-motion:reduce){.busy .wave b{animation:none}.sw,.sw:after{transition:none}}
 `;
 
+  // The subtitles have their own closed shadow root: WhatsApp's page can't read what was said.
+  const CAPTION_CSS = `
+.caps{display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;border-radius:14px;background:#0b1014e6;padding:0 16px;font:400 16px/22px "Roboto Variable",Roboto,"Helvetica Neue",Helvetica,sans-serif;color:#e9edef;-webkit-font-smoothing:antialiased}
+.row{flex:none;padding:8px 0;overflow-wrap:anywhere}
+.row+.row{border-top:1px solid #ffffff14}
+.who{font-size:12px;font-weight:500;line-height:16px;color:#9aa4a6}
+.sub,.note{font-size:13.5px;line-height:20px;color:#9aa4a6}
+.warn .who,.warn .note{color:#ffd279}
+`;
+  const WHY = {
+    owner: { price: 'The price was not clear. Say it again.', failed: 'Say it again.', voice: 'The voice failed. Say it again.', check: 'Check the number.' },
+    customer: { price: 'The price was not clear. Ask them again.', failed: 'Not translated. Ask them again.', voice: 'The voice failed. Ask them again.', check: 'Check the number.' },
+  };
+
+  /** What one line of the subtitles says. The owner reads their own language first. */
+  function words({ who, heard, said, back, problem }) {
+    const name = who === 'owner' ? 'You' : 'Customer';
+    if (problem === 'repeat') return { name, main: 'Asked to hear it again' };
+    const lost = problem === 'price' || problem === 'failed' || problem === 'voice';
+    const why = WHY[who][problem];
+    // Not translated back: what was spoken is shown as it is. Nothing yet while that is still on its way.
+    const under = who === 'owner' ? back !== undefined && (back || said) && `Customer hears: “${back || said}”`
+      : said && said !== heard ? heard : '';
+    return {
+      name: lost ? `${name} · ${who === 'owner' ? 'not said' : 'missed'}` : name,
+      warn: !!why,
+      note: why,
+      main: who === 'owner' || lost || !said ? heard : said,
+      sub: lost ? '' : under,
+    };
+  }
+
   function mount(doc, { onSet }) {
     const win = doc.defaultView;
     const calm = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -68,6 +107,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     shadow.innerHTML = `<style>${CSS}</style><div class="root"><div class="pop off" role="group" aria-label="Call translation">
 <div class="wave" aria-hidden="true">${'<b></b>'.repeat(REST.length)}</div>
 <button class="lang" aria-haspopup="menu" aria-expanded="false"><span class="cust"></span><span class="swap">${icon(SWAP, 18)}</span><span class="own"></span><span class="msg" hidden></span><svg class="tri" aria-hidden="true" width="10" height="5" viewBox="0 0 10 5" fill="currentColor"><path d="M0 0h10L5 5z"/></svg></button>
+<button class="cc" aria-label="Subtitles" aria-pressed="true" hidden>CC</button>
 <button class="sw" role="switch" aria-checked="false" aria-label="Translate this call"></button>
 </div><span class="sr" role="status"></span></div>`;
     const $ = (selector) => shadow.querySelector(selector);
@@ -75,6 +115,14 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     const pop = $('.pop');
     const lang = $('.lang');
     const toggle = $('.sw');
+    const cc = $('.cc');
+    const captionHost = doc.createElement('div');
+    captionHost.className = 'captions';
+    const captionRoot = captionHost.attachShadow({ mode: 'closed' });
+    captionRoot.innerHTML = `<style>${CAPTION_CSS}</style><div class="caps" role="log" aria-live="off" aria-label="Subtitles"></div>`;
+    const caps = captionRoot.querySelector('.caps');
+    root.append(captionHost);
+    let shown = ''; // the lines now drawn
     const bars = [...shadow.querySelectorAll('.wave b')];
 
     let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0][0] };
@@ -127,6 +175,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       const popTop = clamp(spot.bottom - pop.offsetHeight, pop.offsetHeight, height);
       pop.style.left = `${clamp(spot.x - popWidth / 2, popWidth, width)}px`;
       pop.style.top = `${popTop}px`;
+      placeCaptions(popTop, width, height);
       if (!menu) return;
       menu.style.maxHeight = '';
       menu.classList.remove('short');
@@ -144,6 +193,45 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
         menu.style.top = `${clamp(popBottom - menu.offsetHeight, menu.offsetHeight, height)}px`;
       }
       menu.style.left = `${clamp(spot.x - menu.offsetWidth / 2, menu.offsetWidth, width)}px`;
+    }
+
+    // --- subtitles ---
+    /**
+     * Over the pill, away from the call's buttons, or under it where the pill itself sits under the call.
+     * At most half the window; the oldest words are cut first.
+     */
+    function placeCaptions(popTop, width, height) {
+      const popBottom = popTop + pop.offsetHeight;
+      const up = !spot.under;
+      const room = Math.min(height / 2, up ? popTop - 2 * EDGE : height - popBottom - 2 * EDGE);
+      captionHost.hidden = !shown || !!menu || !!spot.quiet || room < CAPTIONS_MIN;
+      if (captionHost.hidden) return;
+      const wide = Math.min(520, width - 2 * EDGE);
+      captionHost.style.width = `${wide}px`;
+      captionHost.style.left = `${Math.max(EDGE, Math.min(spot.x - wide / 2, width - wide - EDGE))}px`;
+      captionHost.style.top = up ? '' : `${popBottom + EDGE}px`;
+      captionHost.style.bottom = up ? `${height - popTop + EDGE}px` : '';
+      caps.style.maxHeight = `${room}px`;
+    }
+    function drawCaptions() {
+      const lines = state.on && state.captions !== false ? state.lines ?? [] : [];
+      const next = lines.length ? JSON.stringify(lines) : '';
+      if (next === shown) return;
+      shown = next;
+      caps.replaceChildren(...lines.map((line) => {
+        const { name, warn, main, sub, note } = words(line);
+        const row = doc.createElement('div');
+        row.className = warn ? 'row warn' : 'row';
+        for (const [part, text] of [['who', name], ['main', main], ['sub', sub], ['note', note]]) {
+          if (!text) continue;
+          const el = doc.createElement('div');
+          el.className = part;
+          el.textContent = text;
+          if (part !== 'who') el.dir = 'auto';
+          row.append(el);
+        }
+        return row;
+      }));
     }
 
     // --- language list ---
@@ -177,6 +265,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       menu.remove();
       menu = null;
       lang.setAttribute('aria-expanded', 'false');
+      layout();
       if (giveFocusBack) focusBefore?.focus?.({ preventScroll: true });
       focusBefore = null;
     }
@@ -191,6 +280,9 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       } else if (e.target.closest('.lang')) {
         if (menu) closeMenu(true);
         else openMenu();
+      } else if (e.target.closest('.cc')) {
+        closeMenu();
+        onSet({ captions: state.captions === false });
       } else if (e.target.closest('.sw')) {
         closeMenu();
         onSet({ on: !state.on });
@@ -265,6 +357,9 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       pop.classList.toggle('live', live);
       pop.classList.toggle('busy', state.on && !live && !state.problem);
       toggle.setAttribute('aria-checked', String(state.on));
+      cc.hidden = !state.on;
+      cc.setAttribute('aria-pressed', String(state.captions !== false));
+      drawCaptions();
       const customer = nameOf(CUSTOMER_LANGS, state.customerLang);
       const own = nameOf(OWNER_LANGS, state.ownerLang);
       $('.cust').textContent = customer;
@@ -288,7 +383,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       },
       /** The point under the middle of the pill's bottom edge, or null to hide the popup. */
       place(point) {
-        if (point?.x === spot?.x && point?.bottom === spot?.bottom) return;
+        if (point?.x === spot?.x && point?.bottom === spot?.bottom && point?.under === spot?.under && point?.quiet === spot?.quiet) return;
         spot = point;
         layout();
         animate();

@@ -85,6 +85,7 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ping"), ts: z.number().optional() }),
   z.object({
     type: z.literal("call.start"),
+    captions: z.boolean().optional(),
     parentCallId: z.string().min(1).max(64).optional(),
     shopperName: z.string().max(80).optional(),
     shopperGender: z.enum(["female", "male"]).optional(),
@@ -112,6 +113,7 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
     shopperName: z.string().max(80).optional(),
   }),
   z.object({ type: z.literal("call.greeting_done") }),
+  z.object({ type: z.literal("call.captions"), on: z.boolean() }),
   z.object({ type: z.literal("call.repeat") }),
   z.object({ type: z.literal("call.pause"), paused: z.boolean().optional() }),
   z.object({ type: z.literal("call.stop_voice") }),
