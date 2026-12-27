@@ -254,7 +254,7 @@ describe("createSarvamSttProvider", () => {
 
     const ws = sockets[0];
     assert.ok(ws.url.includes("model=saaras%3Av4"));
-    assert.ok(ws.url.includes("mode=codemix"));
+    assert.ok(ws.url.includes("mode=verbatim"));
     assert.ok(ws.url.includes("language_code=te-IN"));
     assert.deepEqual(ws.protocols, ["api-subscription-key.sk-test"]);
 

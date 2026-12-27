@@ -156,7 +156,7 @@ const EN_IN_SCRIPT: [string, number, boolean?][] = [
 for (const [w, v, a] of EN_IN_SCRIPT) unit(w, v, a ?? false);
 const ENGLISH = new Set([...EN, ...EN_IN_SCRIPT.flatMap(([w]) => w.split("|"))].map(normKey));
 scale("हंड्रेड|हण्ड्रेड|హండ్రెడ్", 100);
-scale("थाउजेंड|थाउज़ेंड|थाउज़ंड|థౌజండ్|థౌజెండ్|థౌజండ్స్", 1000);
+scale("थाउजेंड|थाउज़ेंड|थाउज़ंड|థౌజండ్|థౌజెండ్|థౌసండ్|థౌసెండ్|థౌజండ్స్", 1000);
 scale("లక్షా", 100000); // "లక్షా ఇరవై వేలు" is 1,20,000
 
 // Case and other endings that fuse onto Telugu number words: వేలకి, రోజుల్లో, వందలో.

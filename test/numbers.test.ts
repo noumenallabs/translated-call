@@ -321,3 +321,7 @@ test("a price cut by a pause that was taken for a question", () => {
   assert.equal(join("क्या आप इसे 2000?", "₹800 में देंगे?", "hi"), "क्या आप इसे ₹2,800 में देंगे?");
   assert.equal(join("Is it 2000?", "800 is too little.", "en"), "Is it 2000? 800 is too little.");
 });
+
+test("thousand as the speech service spells it in Telugu", () => {
+  assert.deepEqual(values("సెవెన్ థౌసండ్ ఫైవ్ హండ్రెడ్"), [7500]);
+});
