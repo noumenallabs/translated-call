@@ -46,6 +46,7 @@ export function normKey(s: string): string {
     .normalize("NFD")
     .replace(/\u093C/g, "")
     .replace(/\u0901/g, "\u0902")
+    .replace(/(?<=[\u0980-\u09FF])['’]/g, "") // Bengali দু'হাজার is দুহাজার
     .normalize("NFC")
     .toLowerCase();
 }
@@ -288,7 +289,7 @@ const toAsciiDigits = (s: string) =>
   });
 
 function tokenize(text: string): Token[] {
-  const re = /(?:₹\s?|\bRs\.?\s?)?\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?|[\p{L}\p{M}\u200C\u200D]+|-/gu;
+  const re = /(?:₹\s?|\bRs\.?\s?)?\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?|(?:[\p{L}\p{M}\u200C\u200D]|(?<=[\u0980-\u09FF])['’](?=[\u0980-\u09FF]))+|-/gu;
   const out: Token[] = [];
   for (const m of text.matchAll(re)) {
     const t = m[0];
