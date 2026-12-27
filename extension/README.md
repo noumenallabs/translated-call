@@ -10,7 +10,7 @@ You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a S
 1. **Install Node.js** from [nodejs.org](https://nodejs.org), version 22.18 or newer. Download this project and unzip it.
 2. **Add your key.** In the project folder, make a copy of the file `.env.example` and name it `.env`. Open it in a text editor and
    paste your Sarvam key after `SARVAM_API_KEY=`. In the Sarvam dashboard, set data retention to "No retention (0 days)".
-3. **Start the program.** Open a terminal in the project folder. The first time, type `npm ci`. Then type `npm run start:sarvam`. This mode disables Gemini and refuses mock voices.
+3. **Start the program.** Open a terminal in the project folder. The first time, type `npm ci`. Then type `npm start`.
    It says "Call translation is running". Leave that window open while you make calls.
 4. **Add the extension.** In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose this
    `extension` folder.
@@ -18,9 +18,12 @@ You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a S
 
 Each day after that, you only need step 3 (`npm start`).
 
+With both keys in `.env`, Sarvam translates and Gemini stays in the popup's list as a backup. To turn Gemini off and
+refuse mock voices, type `npm run start:sarvam` instead.
+
 ### Using Gemini instead of Sarvam
 
-For this optional setup use `npm start` instead. To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
+To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
 leave `SARVAM_API_KEY=` empty. Gemini then translates. Odia is not available. On Google's free tier, Google may use the call audio
 to improve its products, so use it for your own test calls only. Nothing tells the other person, so tell them yourself.
 The customer hears each of your lines after you finish it, once its numbers have been checked.

@@ -9,7 +9,7 @@ with a switch and a language list. The customer hears the owner in their own lan
 | Customer speaks | Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Odia |
 
 **To set it up and use it, follow [`extension/README.md`](extension/README.md).** In short: install Node.js, put a Sarvam key in `.env`,
-run `npm ci` and `npm run start:sarvam`, load the `extension` folder in Chrome, and try it with a spare number first.
+run `npm ci` and `npm start`, load the `extension` folder in Chrome, and try it with a spare number first.
 
 See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer calls.
 

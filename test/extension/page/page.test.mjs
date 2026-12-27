@@ -182,7 +182,7 @@ describe('page.js', { concurrency: 1 }, () => {
     await wait(100);
     await wa.forget();
     await wait(300);
-    assert.deepEqual([...new Set((await wa.said('audio')).map((m) => m.from))], ['customer'], 'unknown mute');
+    assert.ok((await wa.said('audio')).some((m) => m.from === 'owner'), 'a mute that cannot be read does not silence the owner');
 
     await wa.tell('translate', { on: false });
     await wait(100);
@@ -366,8 +366,8 @@ describe('page.js', { concurrency: 1 }, () => {
     const [connected, over] = await wa.said('call');
     assert.deepEqual([connected.state, over.state, over.id], ['connected', 'none', null]);
     assert.equal(connected.id, null);
-    assert.equal(connected.muted, true);
-    assert.equal((await wa.said('audio')).some((m) => m.from === 'owner'), false);
+    assert.equal(connected.muted, false);
+    assert.ok((await wa.said('audio')).some((m) => m.from === 'owner'));
   });
 
   check('says so when WhatsApp ends up with the real microphone', {}, async (wa) => {

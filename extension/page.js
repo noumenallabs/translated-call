@@ -564,7 +564,7 @@
     modelId ??= model.id ? String(model.id) : null; // it can change when an outgoing call meets an incoming one
     // Between two calls isInConnectedCall can still be about the first.
     const isConnected = calls.isInConnectedCall && !RINGING.includes(state);
-    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: model.selfMicMuted !== false, raw: isRaw() };
+    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw() };
   }
 
   const isRaw = () => raw?.readyState === 'live';
@@ -572,7 +572,8 @@
   /** Without WhatsApp's own word for it: a call is when its playback and its microphone are both open. */
   function guessCall() {
     if (!(mics.size || isRaw()) || !outputs.size) return none;
-    return { state: 'connected', id: null, muted: true, raw: isRaw() };
+    // Mute can't be read here, and a call that is silently not translated is worse: the owner is translated.
+    return { state: 'connected', id: null, muted: false, raw: isRaw() };
   }
 
   function update() {
