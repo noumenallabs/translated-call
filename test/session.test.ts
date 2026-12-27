@@ -1073,8 +1073,8 @@ describe("call failure simulations", () => {
         const before = syntheses;
         await session.handleMessage({ type: "call.start" });
         await session.handleMessage({ type: "call.greeting_done" });
-        const pending = session.handleMessage({ type: "demo.inject", text: "Previous call", direction });
-        await entered;
+        const pending = session.handleMessage({ type: "demo.inject", text: direction === "shopper" ? "यह कितने का है?" : "Previous call", direction });
+        await Promise.race([entered, pending.then(() => { throw new Error("Turn ended before the delay at iteration " + i); })]);
         await session.handleMessage({ type: action });
         events.length = 0;
         release();

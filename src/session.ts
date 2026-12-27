@@ -1233,6 +1233,9 @@ export class CallSession {
   }
 
   private clearSensitiveMemory(): void {
+    this.ownerLines = [];
+    this.ownerSpoke = undefined;
+    this.customerHeardAt = 0;
     // SPEC 11: context, names, and cached audio are held in memory only and dropped on end.
     this.context = [];
     this.shopperName = "";
