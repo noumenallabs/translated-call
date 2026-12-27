@@ -199,7 +199,7 @@ describe("Sarvam in every language the app offers", () => {
           [masked(lines[owner]!)]: masked(lines[customer]!),
           [masked(lines[customer]!)]: masked(lines[owner]!),
         });
-        const mine = await until(() => fake!.stream("auto"), "the owner's stream");
+        const mine = await until(() => fake!.stream(owner === "te" ? "te-IN" : "auto"), "the owner's stream");
         const theirs = await until(() => fake!.stream(sttCode(customer)), "the customer's stream");
         // The owner's line is in their language; the translator's answer is picked by the line it was given.
         // A different price, or repeating the line just played to them would rightly count as its echo.

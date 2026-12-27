@@ -547,7 +547,8 @@ export class CallSession {
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     // The owner may speak another language than the one set. Forced into that one, the words come out garbled
     // and the translation invents from them. The customer's language is the one picked for the call.
-    const languageCode = direction === "stylist" ? "auto" : sttCode(lang);
+    // Except for Telugu: detected, it comes out in Latin letters labelled English, with words that were never said.
+    const languageCode = direction === "stylist" && lang !== "te" ? "auto" : sttCode(lang);
     const gen = this.callGen;
     const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
     if (existing) return;
