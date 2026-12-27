@@ -42,6 +42,8 @@ The popup appears by itself.
 - **Moving bars:** they follow the voices on the call.
 - **Languages:** click to choose what the customer speaks (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi or
   Odia) and what you speak (English or Telugu). It remembers your last choice. If you can, choose before the customer answers.
+- **Your voice:** in the same list, pick Female or Male. The customer hears your words in that voice. With Gemini 4 Live
+  Translate only the voice changes: in Hindi and similar languages its wording may still not match.
 - **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
 
 **Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
