@@ -249,3 +249,21 @@ test("a translation may be spoken only with the numbers that were said", () => {
     assert.equal(checkNumbers(translation, numbers, masked, src, dst), ok, `${said} -> ${translation}`);
   }
 });
+
+test("prices said in English words, in any letters, and the ones that stay unclear", () => {
+  const cases: Array<[line: string, lang: "en" | "te" | "hi", values: number[], options?: number[]]> = [
+    ["दूसरी दुकान पर ट्वेंटी टू थाउजेंड की है", "hi", [22000]],
+    ["ट्वेल्व फिफ्टी में दीजिए", "hi", [1250]],
+    ["ట్వంటీ టూ ఫైవ్ అవుతుంది", "te", [22, 5], [22500]],
+    ["దీని చివరి ధర ఫోర్ ఫైవ్", "te", [4, 5], [4500]],
+    ["four five days", "en", [4, 5]],
+    ["నాలుగు ఐదు చూపించండి", "te", [4, 5]],
+    ["మొత్తం వెయ్యి రెండు వందల యాభై", "te", [1250]],
+    ["ఇరవై ఐదున పంపిస్తాను", "te", [25]],
+    ["వందన గారు నమస్కారం", "te", []],
+  ];
+  for (const [line, lang, values, options] of cases) {
+    const { numbers, doubts } = lockNumbers(line, lang);
+    assert.deepEqual([numbers.map((n) => n.value), doubts?.[0]?.options], [values, options], line);
+  }
+});

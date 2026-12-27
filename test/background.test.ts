@@ -501,7 +501,7 @@ it("gives the voice back after three lines in a row that didn't reach the custom
     },
   }));
   const { tab } = await startCall(server);
-  for (const line of ["What is the price of this?", "The price is ₹18,500."]) {
+  for (const line of ["What is the price of this?", "The price is ₹18,500 today."]) {
     server.hears("stylist", line);
     await sleep(80);
   }
@@ -671,11 +671,29 @@ it("doesn't switch off because lines were held back for their numbers", async ()
   });
   const { tab } = await startCall(server);
   for (let i = 1; i <= 4; i++) {
-    server.hears("stylist", `The price of number ${i} is ₹18,500.`);
+    server.hears("stylist", `The price of number ${i} is ₹18,500 today.`);
     await until(() => tab.of("tick").length === i, "alert");
     await sleep(60);
   }
   assert.equal(tab.last("state")!.problem, "Not translated. Say it again");
   assert.equal(tab.last("translate")!.on, true);
   assert.equal(tab.of("voice").every((m) => m.id.startsWith("greet-")), true);
+});
+
+it("tells the owner when a line is left out as an echo", async () => {
+  const played = "यह साड़ी कांचीपुरम की शुद्ध रेशम है";
+  const server = await startServer(() => ({
+    translator: {
+      translate: async (r) => ({
+        sourceText: r.text, translatedText: played, displayText: played, numbers: [], flags: [], durationMs: 1, fallbackUsed: false,
+      }),
+    },
+  }));
+  const { tab } = await startCall(server);
+  server.hears("stylist", "This saree is pure silk from Kanchipuram");
+  await until(() => tab.of("voice").some((m) => m.to === "customer"), "the line");
+  server.hears("shopper", played);
+  await until(() => tab.last("state")!.problem === "Skipped an echo", "the note");
+  assert.equal(tab.of("voice").some((m) => m.to === "owner"), false);
+  await until(() => tab.last("state")!.problem === null, "the note going away");
 });

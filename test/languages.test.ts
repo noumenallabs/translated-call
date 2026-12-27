@@ -35,6 +35,7 @@ test("every owner and customer pair works both ways, each side in its own langua
         },
         tts: mock.tts,
         translator: createTranslator({ primary: mock.primaryTranslator }),
+        holdMs: 0, // the demo price lines end on the price
         emit: (e) => events.push(e),
       });
       const say = (direction: "shopper" | "stylist", text: string) =>

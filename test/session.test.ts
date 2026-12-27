@@ -17,6 +17,7 @@ function makeSession(opts?: {
   mockMode?: boolean;
   metricsDir?: string;
   turnTakingCapMs?: number;
+  holdMs?: number;
 }) {
   const events: ServerEvent[] = [];
   const mock = createMockVendors({ ttsLatencyMs: 0, translatorLatencyMs: 0 });
@@ -37,6 +38,7 @@ function makeSession(opts?: {
     emit: (e) => events.push(e),
     metricsDir: opts?.metricsDir,
     turnTakingCapMs: opts?.turnTakingCapMs,
+    holdMs: opts?.holdMs ?? 0, // most lines here end on a number or a letter, which would wait for more
   });
   return { session, events, mock };
 }
@@ -921,3 +923,49 @@ const flushed = (t: TestContext) => {
   t.mock.timers.tick(0);
   return new Promise((r) => setImmediate(r));
 };
+
+describe("whole lines and unclear prices", () => {
+  const spoken = (events: ServerEvent[]) => events.flatMap((e) => (e.type === "turn.final" ? [e] : []));
+
+  it("joins a price cut in two by a pause, and speaks it once", async () => {
+    const { session, events, mock } = makeSession({ holdMs: 30 });
+    await session.handleMessage({ type: "call.start" });
+    mock.inject("stylist", "ఈ చీర ధర రెండు వేల", { partial: false, emitVad: false });
+    mock.inject("stylist", "ఎనిమిది వందల రూపాయలు.", { partial: false, emitVad: false });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const turns = spoken(events);
+    assert.equal(turns.length, 1);
+    assert.match(turns[0].sourceText, /2,800/);
+    await session.dispose();
+  });
+
+  it("speaks an unfinished line when nothing follows", async () => {
+    const { session, events, mock } = makeSession({ holdMs: 30 });
+    await session.handleMessage({ type: "call.start" });
+    mock.inject("stylist", "I can send it but", { partial: false, emitVad: false });
+    assert.equal(spoken(events).length, 0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(spoken(events).length, 1);
+    await session.dispose();
+  });
+
+  it("forgets a held line when the call ends", async () => {
+    const { session, events, mock } = makeSession({ holdMs: 30 });
+    await session.handleMessage({ type: "call.start" });
+    mock.inject("stylist", "I can send it but", { partial: false, emitVad: false });
+    await session.handleMessage({ type: "call.end" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(spoken(events).length, 0);
+    await session.dispose();
+  });
+
+  it("does not speak a price that can be read in two ways", async () => {
+    const { session, events } = makeSession();
+    await session.handleMessage({ type: "call.start" });
+    await session.handleMessage({ type: "demo.inject", direction: "stylist", text: "దీని చివరి ధర ఫోర్ ఫైవ్" });
+    assert.deepEqual(spoken(events)[0].flags, ["price_unclear"]);
+    assert.ok(events.some((e) => e.type === "notice" && e.code === "price_unclear"));
+    assert.equal(events.some((e) => e.type === "tts.audio"), false);
+    await session.dispose();
+  });
+});

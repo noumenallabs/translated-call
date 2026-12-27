@@ -31,10 +31,12 @@ import type {
   SttEvent,
   SttProvider,
   SttStream,
+  TranslationResult,
   TranslatorService,
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
+import { isOpen, join } from "./line.ts";
 import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
@@ -55,7 +57,8 @@ export type TurnFlag =
   | "failed"
   | "say_again"
   | "loop_dropped"
-  | "voice_failed";
+  | "voice_failed"
+  | "price_unclear";
 
 /** The popup's name for the speech to text, translation and speech pipeline, as a choice beside the live models. */
 export const SARVAM_MODEL = "sarvam";
@@ -135,7 +138,7 @@ export type ServerEvent =
       message: string;
       direction?: Direction;
       /** With translation_failed: held back because of its numbers; the service itself works. */
-      reason?: "number";
+      reason?: TranslationResult["reason"];
     }
   | {
       type: "call.summary";
@@ -180,6 +183,8 @@ export type ClientMessage =
     };
 
 export type SessionOptions = {
+  /** How long an unfinished line waits for the words that belong to it. */
+  holdMs?: number;
   store: StoreConfig;
   mockMode: boolean;
   stt: SttProvider;
@@ -236,13 +241,18 @@ function wordsOf(text: string): string[] {
     .filter(Boolean);
 }
 /**
- * An echo must be a long, near-exact repeat: losing a real line, such as a customer repeating a price to agree to it,
- * is worse than letting an occasional echo through. Owner-bound voice waits for this many heard words.
+ * An echo must be a long repeat: losing a real line, such as a counter-offer made in the owner's own words, is worse
+ * than letting an occasional echo through. Owner-bound voice waits for this many heard words.
  */
 const ECHO_CHECK_WORDS = 5;
+/**
+ * An echo is heard while the voice still plays or just after, too soon for anyone to have answered in this many words.
+ * Only then may a few words differ, as speech recognition writes an echo a little differently.
+ */
+const ECHO_SOON_MS = 2_000;
 const ECHO_SHARE = 0.8;
-/** How long what was said or played can come back as an echo. */
-const ECHO_WINDOW_MS = 15_000;
+/** Later than that, up to this long, only the same words are an echo: a new word is a person talking. */
+const ECHO_WINDOW_MS = 6_000;
 
 type SpeakOptions = {
   turnId: string;
@@ -318,6 +328,14 @@ function noticesFor(callId: string, parentCallId = ""): Set<Lang> {
   return notices;
 }
 
+/** How long an unfinished line waits for more words, and for words already being said. */
+const HOLD_MS = 900;
+const HOLD_SPEAKING_MS = 6_000;
+/** Pieces of one line, at most. */
+const MAX_PIECES = 4;
+
+type HeldLine = { text: string; lang: Lang; pieces: number; timer?: NodeJS.Timeout };
+
 export class CallSession {
   private readonly store: StoreConfig;
   private readonly mockMode: boolean;
@@ -335,7 +353,7 @@ export class CallSession {
    * What each side said and was played, recently. A line whose words match what its own speaker was just played
    * (a speaker heard by a microphone) or what the other side just said (two phones in one room) is an echo.
    */
-  private liveHeard: Array<{ who: Direction; kind: "said" | "played"; words: string[]; at: number }> = [];
+  private liveHeard: Array<{ who: Direction; kind: "said" | "played"; words: string[]; asks: boolean; until: number }> = [];
   /** Diagnostics: what the live engine did per direction since the last report. Counts only. */
   private liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
     emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
@@ -401,6 +419,9 @@ export class CallSession {
   };
   /** The language the owner's latest line was heard in. */
   private ownerSpoke?: Lang;
+  /** What a side has said that is not a whole line yet: the speech service also ends one at a pause inside a price. */
+  private held: Partial<Record<Direction, HeldLine>> = {};
+  private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
     stylist: false,
@@ -418,6 +439,7 @@ export class CallSession {
 
   constructor(opts: SessionOptions) {
     this.store = opts.store;
+    this.holdMs = opts.holdMs ?? HOLD_MS;
     this.mockMode = opts.mockMode;
     this.stt = opts.stt;
     this.tts = opts.tts;
@@ -560,18 +582,33 @@ export class CallSession {
     return true;
   }
 
-  private isLiveEcho(direction: Direction, text: string): boolean {
+  /** Remembers a line that can come back through a microphone, until its voice has played. */
+  private rememberLine(who: Direction, kind: "said" | "played", text: string, durationMs = 0, startedAt = this.now()): void {
+    const now = this.now();
+    // Lines to one listener are played one after the other.
+    const busyUntil = Math.max(startedAt, ...this.liveHeard.filter((e) => e.kind === "played" && e.who === who).map((e) => e.until));
+    this.liveHeard.push({ who, kind, words: wordsOf(text), asks: text.includes("?"), until: kind === "played" ? busyUntil + durationMs : now });
+  }
+
+  /** `heardAt` is when the speaker had finished, or the first of its translation came. */
+  private isLiveEcho(direction: Direction, text: string, heardAt: number): boolean {
     const words = wordsOf(text);
     if (words.length < ECHO_CHECK_WORDS) return false;
-    const now = this.now();
-    this.liveHeard = this.liveHeard.filter((e) => now - e.at <= ECHO_WINDOW_MS);
+    this.liveHeard = this.liveHeard.filter((e) => this.now() - e.until <= 4 * ECHO_WINDOW_MS);
     return this.liveHeard.some((e) => {
       // Anything played, to this speaker or as their own translation to the listener, and what the
       // other side said. Only the speaker's own earlier words may be repeated.
       if (e.kind === "said" && e.who === direction) return false;
+      const late = heardAt - e.until;
+      if (late > ECHO_WINDOW_MS) return false;
       const known = new Set(e.words);
-      const matching = words.filter((w) => known.has(w)).length;
-      return matching >= ECHO_CHECK_WORDS && matching / words.length >= ECHO_SHARE;
+      const fresh = words.filter((w) => !known.has(w));
+      // Another price is never an echo, however much of the line is the same.
+      if (fresh.some((w) => w.startsWith("#"))) return false;
+      if (words.length - fresh.length < ECHO_CHECK_WORDS) return false;
+      if (late <= ECHO_SOON_MS) return (words.length - fresh.length) / words.length >= ECHO_SHARE;
+      // The same words asked back ("this one is 18,500?") want an answer.
+      return fresh.length === 0 && (e.asks || !text.includes("?"));
     });
   }
 
@@ -660,7 +697,7 @@ export class CallSession {
       // A start that sounds like an echo is held, not dropped: the speaker may go on to say something new,
       // and the line is judged again as it grows and once more when it ends.
       if (listener === "stylist") {
-        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText)) {
+        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText, line.startedMs)) {
           line.checked = true;
         }
         if (line.checked) {
@@ -675,7 +712,7 @@ export class CallSession {
     if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
     const stopped = line.voiceGen !== this.voiceGen;
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
-    if (this.isLiveEcho(direction, sourceText)) {
+    if (this.isLiveEcho(direction, sourceText, line.startedMs)) {
       // Close whatever of it was queued, and say nothing more.
       if (!stopped) line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
       line.done();
@@ -709,9 +746,10 @@ export class CallSession {
       this.emitState();
       return;
     }
-    const at = this.now();
-    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at });
-    this.liveHeard.push({ who: listener, kind: "played", words: wordsOf(translatedText), at });
+    const voiceMs = (line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0) / sampleRate) * 1000;
+    this.rememberLine(direction, "said", sourceText);
+    // The owner's voice has been playing since the line began; the customer's starts now.
+    this.rememberLine(listener, "played", translatedText, voiceMs, listener === "stylist" ? line.startedMs : undefined);
     // The engine cannot lock numbers, so compare what was heard with what was said.
     const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
     // A line for the customer that has no transcript can't be checked.
@@ -1128,6 +1166,8 @@ export class CallSession {
     this.activeTranslateAborts.clear();
     if (this.pendingShopperWait?.timer) clearTimeout(this.pendingShopperWait.timer);
     this.pendingShopperWait = null;
+    for (const line of Object.values(this.held)) clearTimeout(line.timer);
+    this.held = {};
     this.pendingQueue = { shopper: [], stylist: [] };
     this.flushingDirection = { shopper: false, stylist: false };
     this.voiceQueue = { shopper: Promise.resolve(), stylist: Promise.resolve() };
@@ -1260,6 +1300,7 @@ export class CallSession {
       }
 
       case "speech_start": {
+        this.wait(ev.direction);
         if (ev.direction === "shopper") {
           this.shopperSpeaking = true;
           this.status = "shopper_speaking";
@@ -1284,6 +1325,7 @@ export class CallSession {
       case "partial": {
         if (!ev.text) return;
         this.reconnecting = false;
+        this.wait(ev.direction);
         if (ev.direction === "shopper") {
           this.shopperSpeaking = true;
           if (this.pendingShopperWait) {
@@ -1310,20 +1352,50 @@ export class CallSession {
           }
         }
 
-        if (ev.direction === "stylist") this.ownerSpoke = ev.language ? langOfCode(ev.language) : undefined;
-
-        // Queue lines in the same direction and merge if another arrives while processing.
-        const waiting = this.pendingQueue[ev.direction];
-        waiting.push(text);
-        if (waiting.length > MAX_WAITING_LINES) {
-          waiting.shift();
-          this.emitFailure("translation_failed", ev.direction);
+        const lang = (ev.language && langOfCode(ev.language)) || (ev.direction === "shopper" ? this.shopperLang : this.stylistLang);
+        const held = this.held[ev.direction];
+        clearTimeout(held?.timer);
+        const line: HeldLine = { text: held ? join(held.text, text, lang) : text, lang, pieces: (held?.pieces ?? 0) + 1 };
+        this.held[ev.direction] = line;
+        if (this.holdMs > 0 && line.pieces < MAX_PIECES && isOpen(line.text, lang)) {
+          this.hold(ev.direction, this.holdMs);
+          return;
         }
-        if (!this.flushingDirection[ev.direction]) {
-          await this.drainDirectionQueue(ev.direction);
-        }
+        await this.release(ev.direction);
         return;
       }
+    }
+  }
+
+  private hold(direction: Direction, ms: number): void {
+    const held = this.held[direction];
+    if (!held) return;
+    clearTimeout(held.timer);
+    held.timer = setTimeout(() => void this.release(direction), ms);
+  }
+
+  /** They are speaking again: what is held waits for it. */
+  private wait(direction: Direction): void {
+    this.hold(direction, Math.max(this.holdMs, HOLD_SPEAKING_MS));
+  }
+
+  /** Puts a whole line in its side's queue. */
+  private async release(direction: Direction): Promise<void> {
+    const held = this.held[direction];
+    if (!held) return;
+    clearTimeout(held.timer);
+    delete this.held[direction];
+    if (direction === "stylist") this.ownerSpoke = held.lang;
+
+    // Queue lines in the same direction and merge if another arrives while processing.
+    const waiting = this.pendingQueue[direction];
+    waiting.push(held.text);
+    if (waiting.length > MAX_WAITING_LINES) {
+      waiting.shift();
+      this.emitFailure("translation_failed", direction);
+    }
+    if (!this.flushingDirection[direction]) {
+      await this.drainDirectionQueue(direction);
     }
   }
 
@@ -1350,7 +1422,7 @@ export class CallSession {
   }
 
   /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
-  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: "number"): void {
+  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"]): void {
     this.emit({ type: "tick", kind: "alert" });
     this.emit({
       type: "notice",
@@ -1396,7 +1468,7 @@ export class CallSession {
       direction === "shopper" ? this.stylistGender : this.shopperGender;
 
     // 1. Loop guard check on both directions (SPEC 6.4).
-    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText)) {
+    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText, turnStartMs)) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
@@ -1473,6 +1545,40 @@ export class CallSession {
         await this.replayLastLine("say_again", turnId);
         return;
       }
+    }
+
+    // A price that can be read in two ways, like "four five", is not spoken: the owner is told to have it said again.
+    if (lockNumbers(sourceText, srcLang).doubts?.length) {
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: { totalMs: this.now() - turnStartMs },
+        flagged: true,
+        numberFlag: true,
+        failed: true,
+        fallbackUsed: false,
+      });
+      this.emit({ type: "tick", kind: "check_number" });
+      this.emit({ type: "notice", level: "warn", code: "price_unclear", message: "The price was not clear, so nothing was said.", direction });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: [],
+        flags: ["price_unclear"],
+        durationMs: this.now() - turnStartMs,
+        fallbackUsed: false,
+        ts: this.now(),
+      });
+      return;
     }
 
     // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
@@ -1645,8 +1751,10 @@ export class CallSession {
       ts: this.now(),
     });
 
-    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at: this.now() });
-    this.liveHeard.push({ who: direction === "stylist" ? "shopper" : "stylist", kind: "played", words: wordsOf(result.translatedText), at: this.now() });
+    this.rememberLine(direction, "said", sourceText);
+    // The voice isn't made yet: the same estimate as the loop guard's.
+    this.rememberLine(direction === "stylist" ? "shopper" : "stylist", "played", result.translatedText,
+      Math.max(1500, result.translatedText.length * 70));
 
     // 5. Output audio direction: each line plays to the other side, in that side's language.
     const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";

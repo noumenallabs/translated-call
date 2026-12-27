@@ -6,7 +6,7 @@ import type { LiveOpenOptions } from "../src/vendors/gemini-live.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
 
-async function start() {
+async function start(now?: () => number) {
   const config = loadConfig({ MOCK_MODE: "1", METRICS_DIR: "" });
   const mock = createMockVendors();
   const streams: Partial<Record<string, LiveOpenOptions>> = {};
@@ -16,6 +16,7 @@ async function start() {
     translator: createTranslator({ primary: mock.primaryTranslator, fallback: mock.fallbackTranslator, timeoutMs: 2000, storeWords: [] }),
     live: { supports: () => true, open(o) { streams[o.speaker] = o; return { sendAudio() {}, close() {} }; } },
     pipeline: false,
+    now,
     emit: (e) => events.push(e),
   });
   await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } } as never);
@@ -115,4 +116,41 @@ test("live: a customer who starts by repeating what they just heard and goes on 
   await wait(20);
   assert.ok(c.voices("stylist").length >= 3, "their line reaches the owner");
   assert.deepEqual(c.finals().at(-1)!.flags, []);
+});
+
+const SAREE = ["This saree costs 18,500", "इस साड़ी की कीमत ₹18,500 है।"] as const;
+
+/** Says a line to one side, then has the other side's microphone hear something `afterMs` later. */
+async function heardAfter(afterMs: number, first: [who: "stylist" | "shopper", heard: string, said: string], heard: string) {
+  let t = 1_000_000;
+  const c = await start(() => t);
+  c.say(first[0], first[1], first[2]);
+  await wait(20);
+  t += afterMs;
+  c.say(first[0] === "stylist" ? "shopper" : "stylist", heard, "something else");
+  await wait(20);
+  return c.finals().at(-1)!.flags.includes("loop_dropped");
+}
+
+test("live: a reply made of the other side's words but with something changed is never an echo", async () => {
+  for (const [first, reply] of [
+    [["stylist", ...SAREE], "इस साड़ी की कीमत सोलह हज़ार पाँच सौ है"],
+    [["stylist", "This red saree is pure silk", "यह लाल साड़ी शुद्ध रेशम की है"], "यह लाल साड़ी शुद्ध रेशम की नहीं है"],
+    [["shopper", "क्या आपके पास यह साड़ी लाल में है", "Do you have this saree in red"], "I do have this saree in red"],
+    [["stylist", ...SAREE], "इस साड़ी की कीमत अठारह हज़ार पाँच सौ है?"],
+  ] as Array<[["stylist" | "shopper", string, string], string]>) {
+    assert.equal(await heardAfter(4000, first, reply), false, reply);
+  }
+});
+
+test("live: another price is not an echo even while the voice still plays", async () => {
+  assert.equal(await heardAfter(100, ["stylist", ...SAREE], "इस साड़ी की कीमत सोलह हज़ार पाँच सौ है"), false);
+});
+
+test("live: an echo is dropped while the voice plays or just after, also when a word was heard wrong", async () => {
+  const line: ["stylist", string, string] = ["stylist", "This saree is pure silk from Kanchipuram", "यह साड़ी कांचीपुरम की शुद्ध रेशम है"];
+  assert.equal(await heardAfter(1000, line, "यह साड़ी कांचीपुरम की शुद्ध रेशम है"), true);
+  assert.equal(await heardAfter(1000, line, "यह साड़ी कांचीपुरम की शुद्ध रेशमी है"), true);
+  assert.equal(await heardAfter(4000, line, "यह साड़ी कांचीपुरम की शुद्ध रेशम है"), true);
+  assert.equal(await heardAfter(12_000, line, "यह साड़ी कांचीपुरम की शुद्ध रेशम है"), false);
 });
