@@ -1,6 +1,6 @@
 // Sarvam: Translate (sarvam-translate:v1, formal only), Mayura (mayura:v1, colloquial) and the chat model.
 // Docs: https://docs.sarvam.ai/api-reference/text/translate-text  and  /v2/chat/completions
-import { SARVAM_CODE, systemPrompt, userPrompt, parseReply } from "../prompt.ts";
+import { SARVAM_CODE, systemPrompt, userPrompt, parseReply, type Lang } from "../prompt.ts";
 import { httpJson, type Candidate } from "./types.ts";
 
 const key = () => process.env.SARVAM_API_KEY ?? "";
@@ -34,6 +34,19 @@ function translateApi(name: string, model: string, mode: string): Candidate {
 export const sarvamTranslate = translateApi("sarvam-translate", "sarvam-translate:v1", "formal");
 export const sarvamMayura = translateApi("sarvam-mayura", "mayura:v1", "modern-colloquial");
 
+/** The model often sends the translation by itself, without the JSON it was asked for. */
+export function chatReply(raw: string, line: string, dst: Lang): string {
+  let reply = raw.trim();
+  // Much longer than the line, or over several lines, is talk about it rather than a translation.
+  if (!reply || /[{}\n]|```/.test(reply) || reply.length > line.length * 3 + 40) reply = parseReply(reply);
+  // A mixed Hindi and English line can come back as it went in: then the stand-in translates it.
+  const words = reply.split(/\s+/);
+  if (dst === "en" && words.filter((w) => /[\u0900-\u0D7F]/.test(w)).length > words.length / 4) {
+    throw new Error("not translated");
+  }
+  return reply;
+}
+
 export const sarvamChat: Candidate = {
   name: "sarvam-chat",
   kind: "llm",
@@ -53,6 +66,6 @@ export const sarvamChat: Candidate = {
         reasoning_effort: null,
       }),
     }, signal);
-    return parseReply(String(r.choices?.[0]?.message?.content ?? ""));
+    return chatReply(String(r.choices?.[0]?.message?.content ?? ""), x.text, x.dst);
   },
 };

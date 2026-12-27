@@ -4,6 +4,8 @@ import type { Candidate } from "../src/candidates/types.ts";
 import type { Lang } from "../src/languages.ts";
 import type { TranslateInput } from "../src/prompt.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
+import { chatReply } from "../src/candidates/sarvam.ts";
+import { systemPrompt } from "../src/prompt.ts";
 
 function makeCandidate(
   name: string,
@@ -216,5 +218,29 @@ describe("createTranslator", () => {
     assert.equal(called, false);
     assert.equal(res.translatedText, "");
     assert.deepEqual(res.flags, []);
+  });
+});
+
+describe("what the Sarvam runs showed", () => {
+  const line = { src: "hi" as const, dst: "en" as const, direction: "shopper" as const, speakerGender: "female" as const, listenerGender: "female" as const, context: [] };
+  const says = (reply: string) => ({ name: "fake", kind: "llm" as const, unavailable: () => null, translate: async () => reply });
+
+  it("names only the store words the line has, so the list is not recited", () => {
+    const input = { src: "en" as const, dst: "ta" as const, speakerRole: "stylist" as const, speakerGender: "female" as const, listenerRole: "shopper" as const, listenerGender: "female" as const, placeholders: [], context: [], storeWords: ["Kanjeevaram", "pallu"] };
+    assert.doesNotMatch(systemPrompt({ ...input, text: "The price is ⟦N1⟧." }), /store words|Kanjeevaram|pallu/);
+    assert.match(systemPrompt({ ...input, text: "Look at the Pallu." }), /spelled in the target script: pallu\./);
+  });
+
+  it("takes a translation the chat model sends without its JSON", () => {
+    assert.equal(chatReply("प्योर सिल्क जी।", "Pure silk అండి.", "hi"), "प्योर सिल्क जी।");
+    assert.equal(chatReply('{"text": "Hello"}', "नमस्ते", "en"), "Hello");
+    assert.throws(() => chatReply("Sure! Here is the translation:\nHello", "नमस्ते", "en"));
+    assert.throws(() => chatReply(`Hello. ${"We also have many other things. ".repeat(5)}`, "नमस्ते", "en"));
+  });
+
+  it("refuses a mixed line handed back as English, so that the stand-in translates it", () => {
+    const text = "Payment मैं UPI से कर दूँगी, आप account details WhatsApp पे send कर दीजिए।";
+    assert.throws(() => chatReply(text, text, "en"), /not translated/);
+    assert.equal(chatReply("Is this the बनारसी one?", "क्या यह वाली बनारसी है?", "en"), "Is this the बनारसी one?");
   });
 });
