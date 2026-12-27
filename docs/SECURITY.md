@@ -9,7 +9,7 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - The server listens only on `127.0.0.1` and accepts only this extension. Keep both checks.
 - Keys stay in `.env` on the owner's computer and never reach the extension or the page.
 - The WhatsApp page is untrusted. Validate every message that comes from it.
-- Audio goes to Sarvam or Gemini, and text to the chosen translator, only while translation is on.
+- Audio goes to Sarvam or Gemini, and text to the chosen translator, only while translation is on. For the "Customer hears" subtitle, text also goes to the text translator (Sarvam when it has a key) when a Gemini model is chosen.
 - The extension sends both sides immediately when enabled on a connected call. The owner must disclose processing and obtain consent before switching on. There is no automatic notice or consent check.
 - Logs and `metrics/` hold times and counts only.
 

@@ -133,6 +133,17 @@ function normalizeDisplayText(restored: string, numbers: LockedNumber[]): string
   return out;
 }
 
+/**
+ * Telugu says "at (a price)" with an ending on the number, "వందలకి", which leaves the line with the number when it is
+ * locked. The translator has to see it: without it "I'll give it for 2,500" reads as "I will give 2,500".
+ */
+function withEndings(masked: string, numbers: LockedNumber[]): string {
+  return numbers.reduce((line, n) => {
+    const ending = /(కి|కు)$/.exec(n.suffix ?? "")?.[1];
+    return ending ? line.replace(`⟦${n.id}⟧`, `⟦${n.id}⟧${ending}`) : line;
+  }, masked);
+}
+
 export function createTranslator(opts: CreateTranslatorOptions): TranslatorService {
   const { primary, fallback, timeoutMs = 4000, hedgeMs = 1200, storeWords = [] } = opts;
 
@@ -164,7 +175,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         speakerGender: req.speakerGender,
         listenerRole,
         listenerGender: req.listenerGender,
-        text: masked,
+        text: withEndings(masked, numbers),
         placeholders: numbers.map((n) => n.id),
         context: req.context.slice(-3),
         storeWords,
@@ -181,7 +192,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
           // A plain translation model rewrites the placeholders, so it gets the digits and they are masked again.
           const plain = candidate.kind === "mt";
           const left = timeoutMs - (Date.now() - startMs);
-          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(masked, numbers) } : input, left, signal);
+          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(input.text, numbers) } : input, left, signal);
           const output = plain ? maskAgain(reply, numbers) : reply;
           if (!checkNumbers(output, numbers, masked, req.src, req.dst)) return { error: "numbers_changed" };
           return { output, agrees: sameAnswer(masked, output, req.src, req.dst) };

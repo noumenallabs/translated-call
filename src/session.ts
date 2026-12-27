@@ -129,6 +129,12 @@ export type ServerEvent =
       text?: string;
     }
   | {
+      /** For subtitles: what was spoken to the customer, translated back into the owner's language. */
+      type: "turn.back";
+      turnId: string;
+      text: string;
+    }
+  | {
       type: "tick";
       kind: "your_turn" | "check_number" | "alert";
     }
@@ -138,6 +144,8 @@ export type ServerEvent =
       code: string;
       message: string;
       direction?: Direction;
+      /** With voice_failed: the lines that were not heard. */
+      turnIds?: string[];
       /** With translation_failed: held back because of its numbers; the service itself works. */
       reason?: TranslationResult["reason"];
     }
@@ -152,6 +160,7 @@ export type ClientMessage =
   | { type: "ping"; ts?: number }
   | {
       type: "call.start";
+      captions?: boolean;
       parentCallId?: string;
       shopperName?: string;
       shopperGender?: Gender;
@@ -168,6 +177,8 @@ export type ClientMessage =
   | { type: "call.stop_voice" }
   | { type: "call.end" }
   | { type: "call.duck_original"; enabled: boolean }
+  /** The popup's subtitles are shown: also send `turn.back` for the owner's lines. */
+  | { type: "call.captions"; on: boolean }
   | {
       type: "audio.chunk";
       direction: Direction;
@@ -241,6 +252,16 @@ function wordsOf(text: string): string[] {
     .split(/\s+/)
     .filter(Boolean);
 }
+
+/** True when most words of the translation are words of the line itself. */
+function repeats(line: string, translation: string): boolean {
+  const said = new Set(wordsOf(line));
+  const words = wordsOf(translation);
+  return words.length > 0 && words.filter((w) => said.has(w)).length >= words.length * 0.7;
+}
+// How long after the owner spoke their words may still come back through the customer's phone.
+const OWNER_ECHO_MS = 10_000;
+
 /**
  * An echo must be a long repeat: losing a real line, such as a counter-offer made in the owner's own words, is worse
  * than letting an occasional echo through. Owner-bound voice waits for this many heard words.
@@ -384,6 +405,7 @@ export class CallSession {
   private liveModel: string | undefined;
   private notices = new Set<Lang>();
   private duckOriginal = false;
+  private captions = false;
   private status: SessionStatus = "idle";
   private lastTurnMs: number | null = null;
   private reconnecting = false;
@@ -422,6 +444,8 @@ export class CallSession {
   private ownerSpoke?: Lang;
   /** What a side has said that is not a whole line yet: the speech service also ends one at a pause inside a price. */
   private held: Partial<Record<Direction, HeldLine>> = {};
+  private ownerLines: Array<{ words: string[]; at: number; voicedAt?: number }> = [];
+  private customerHeardAt = 0;
   private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
@@ -448,7 +472,10 @@ export class CallSession {
     this.live = opts.live;
     this.pipeline = opts.pipeline ?? true;
     this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
-    this.emit = opts.emit;
+    this.emit = (event) => {
+      opts.emit(event);
+      if (event.type === "turn.final") void this.sayBack(event);
+    };
     this.metricsDir = opts.metricsDir;
     this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
     this.now = opts.now ?? (() => Date.now());
@@ -475,6 +502,38 @@ export class CallSession {
     };
   }
 
+  /**
+   * The owner may not read the customer's language. So their subtitle shows what was spoken translated back,
+   * which costs one more text translation. It never delays the voice, and without it the line just has less.
+   */
+  private async sayBack(turn: Extract<ServerEvent, { type: "turn.final" }>): Promise<void> {
+    if (!this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
+    if (turn.flags.some((f) => f === "failed" || f === "loop_dropped" || f === "say_again" || f === "price_unclear")) return;
+    const gen = this.callGen;
+    const abort = new AbortController(); // ending the call or Stop Voice cancels it with the others
+    this.activeTranslateAborts.add(abort);
+    let text = ""; // tells the popup it couldn't be done
+    try {
+      const result = await this.translator.translate({
+        direction: "stylist",
+        src: turn.dstLang,
+        dst: turn.srcLang,
+        speakerGender: this.stylistGender,
+        listenerGender: this.shopperGender,
+        text: turn.translatedText,
+        context: [],
+        signal: abort.signal,
+      });
+      text = result.displayText;
+    } catch {
+      // No key for text translation, or it failed.
+    } finally {
+      this.activeTranslateAborts.delete(abort);
+    }
+    if (abort.signal.aborted || this.disposed || !this.callActive || this.callGen !== gen) return;
+    this.emit({ type: "turn.back", turnId: turn.turnId, text });
+  }
+
   private emitState(): void {
     this.emit({
       type: "state",
@@ -494,7 +553,8 @@ export class CallSession {
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
     // The owner may speak another language than the one set. Forced into that one, the words come out garbled
     // and the translation invents from them. The customer's language is the one picked for the call.
-    const languageCode = direction === "stylist" ? "auto" : sttCode(lang);
+    // Except for Telugu: detected, it comes out in Latin letters labelled English, with words that were never said.
+    const languageCode = direction === "stylist" && lang !== "te" ? "auto" : sttCode(lang);
     const gen = this.callGen;
     const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
     if (existing) return;
@@ -581,6 +641,27 @@ export class CallSession {
       direction: "shopper",
     });
     return true;
+  }
+
+  private noteOwnerLine(text: string): void {
+    this.ownerLines = [...this.ownerLines.filter((l) => this.now() - l.at <= OWNER_ECHO_MS), { words: wordsOf(text), at: this.now() }];
+  }
+
+  /**
+   * True when the customer's line, put into the owner's language, is what the owner said a moment ago, and it was
+   * heard before the customer could have heard it from us. Then it is the owner's own voice, come back through the
+   * other phone in whatever letters it was written down. One word is never enough.
+   */
+  private ownerJustSaid(translation: string): boolean {
+    const words = wordsOf(translation);
+    if (words.length < 2) return false;
+    return this.ownerLines.some((line) => {
+      if (this.now() - line.at > OWNER_ECHO_MS) return false;
+      if (line.voicedAt !== undefined && this.customerHeardAt > line.voicedAt) return false;
+      const said = new Set(line.words);
+      const fresh = words.filter((w) => !said.has(w));
+      return fresh.length <= words.length * 0.3 && !fresh.some((w) => w.startsWith("#"));
+    });
   }
 
   /** Remembers a line that can come back through a microphone, until its voice has played. */
@@ -920,6 +1001,7 @@ export class CallSession {
         this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
         this.shopperName = (msg.shopperName ?? "").trim();
         this.liveModel = msg.model;
+        this.captions = msg.captions === true;
 
         // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
         this.context = Array.isArray(msg.context)
@@ -1047,6 +1129,11 @@ export class CallSession {
               : "idle";
           this.emitState();
         }
+        return;
+      }
+
+      case "call.captions": {
+        this.captions = msg.on;
         return;
       }
 
@@ -1387,7 +1474,12 @@ export class CallSession {
     if (!held) return;
     clearTimeout(held.timer);
     delete this.held[direction];
-    if (direction === "stylist") this.ownerSpoke = held.lang;
+    if (direction === "stylist") {
+      this.ownerSpoke = held.lang;
+      this.noteOwnerLine(held.text);
+    } else {
+      this.customerHeardAt = this.now();
+    }
 
     // Queue lines in the same direction and merge if another arrives while processing.
     const waiting = this.pendingQueue[direction];
@@ -1424,7 +1516,7 @@ export class CallSession {
   }
 
   /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
-  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"]): void {
+  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"], turnIds?: string[]): void {
     this.emit({ type: "tick", kind: "alert" });
     this.emit({
       type: "notice",
@@ -1433,6 +1525,7 @@ export class CallSession {
       message: code === "voice_failed" ? "Voice failed. Repeat to retry." : "Please say that again.",
       direction,
       ...(reason && { reason }),
+      ...(turnIds && { turnIds }),
     });
   }
 
@@ -1726,6 +1819,41 @@ export class CallSession {
       return;
     }
 
+    // The customer's side gave back the same words in Latin letters: that is English, not the language picked for
+    // the customer, and mostly the owner's own words coming through the other phone. Saying them again helps nobody.
+    const latinEcho = !/[\u0900-\u0D7F]/.test(sourceText) && repeats(sourceText, result.translatedText);
+    if (direction === "shopper" && (latinEcho || this.ownerJustSaid(result.translatedText))) {
+      this.turnMetrics.push({
+        type: "turn",
+        callId: this.callId,
+        seq,
+        direction,
+        timings: { translateMs, totalMs: this.now() - turnStartMs },
+        flagged: false,
+        fallbackUsed: result.fallbackUsed,
+      });
+      this.emit({
+        type: "turn.final",
+        turnId,
+        seq,
+        direction,
+        srcLang,
+        dstLang,
+        sourceText,
+        translatedText: "",
+        displayText: "",
+        numbers: result.numbers,
+        flags: ["loop_dropped"],
+        durationMs: this.now() - turnStartMs,
+        fallbackUsed: result.fallbackUsed,
+        ts: this.now(),
+      });
+      this.emit({ type: "notice", level: "warn", code: "loop_dropped", message: "Possible audio loop detected and dropped.", direction });
+      this.status = "your_turn";
+      this.emitState();
+      return;
+    }
+
     // Store source turn in memory-only rolling 3-turn context.
     this.pushContext({
       role: direction,
@@ -1829,7 +1957,7 @@ export class CallSession {
     });
 
     if (!ok) {
-      this.emitFailure("voice_failed", playbackDirection);
+      this.emitFailure("voice_failed", playbackDirection, undefined, [turnId]);
     }
 
     if (playbackDirection === "shopper" && !this.paused) {
@@ -1914,7 +2042,7 @@ export class CallSession {
     if (!ok) {
       const turn = this.turnMetrics.find((t) => `${this.callId}-t${t.seq}` === turnId);
       if (turn) turn.failed = turn.flagged = true;
-      this.emitFailure("voice_failed", "shopper");
+      this.emitFailure("voice_failed", "shopper", undefined, wait.turnIds);
     }
 
     if (!this.paused) {
@@ -2079,6 +2207,7 @@ export class CallSession {
         }
         if (!firstSeen) {
           firstSeen = true;
+          if (opts.direction === "shopper") for (const line of this.ownerLines) line.voicedAt ??= this.now();
           opts.onFirstChunk?.();
         }
         sampleRate = chunk.sampleRate || 24000;

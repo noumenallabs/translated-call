@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { parseCsv } from "../src/csv.ts";
 import type { Lang } from "../src/languages.ts";
 import { checkNumbers, hasUnlockedNumberWord, lockNumbers, restoreNumbers } from "../src/numbers.ts";
+import { sameNumbers } from "../src/session.ts";
 
 type Case = [said: string, src: Lang, translation: string, dst: Lang];
 const passes = ([said, src, translation, dst]: Case) => {
@@ -20,6 +21,7 @@ const WRONG: Case[] = [
   ["पावणेदोन हजार", "mr", "2,000", "en"],
   ["सव्वाशे रुपये", "mr", "100 rupees", "en"],
   ["দেড় হাজার টাকা", "bn", "1,000 rupees", "en"],
+  ["দু'হাজার আটশো টাকা", "bn", "200 rupees", "en"],
   ["সাড়ে তিন হাজার", "bn", "12", "en"],
   ["સાડા ત્રણ હજાર", "gu", "3,000", "en"],
   ["ਢਾਈ ਹਜ਼ਾਰ", "pa", "2,000", "en"],
@@ -193,6 +195,13 @@ test("a half saree is a garment, and half past five is a time", () => {
   assert.equal(said("साढ़े पाँच बजे आइए", "hi", "come at ⟦N1⟧."), "come at 5:30.");
   assert.equal(said("साढ़े पाँच मीटर", "hi", "⟦N1⟧ metres"), "5.5 metres");
   assert.equal(said("साढ़े पाँच घंटे", "hi", "⟦N1⟧ hours"), "5.5 hours");
+});
+
+// Said the short way, with an apostrophe, as Gemini writes it: the line was held back (27 Dec 2026).
+test("Bengali দু'হাজার is two thousand", () => {
+  const heard = "The price is Rs 2,800, but for you I can do 2,500.";
+  assert.ok(sameNumbers(heard, "দাম দু'হাজার আটশো টাকা, আপনার জন্য দু’হাজার পাঁচশো", "en", "bn"));
+  assert.ok(!sameNumbers(heard, "দাম দু'হাজার আটশো টাকা, আপনার জন্য দু’হাজার ছয়শো", "en", "bn"));
 });
 
 test("a preserved marker cannot gain a new quantity or lose its percent unit", () => {

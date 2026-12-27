@@ -114,7 +114,8 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
 }
 
 function setupFor(model: string, o: LiveOpenOptions): object {
-  const transcripts = { inputAudioTranscription: {}, outputAudioTranscription: {} };
+  // Told the languages, the transcripts come in their own scripts and not in Latin letters or another's.
+  const transcripts = { inputAudioTranscription: { languageCodes: [`${o.source}-IN`] }, outputAudioTranscription: { languageCodes: [`${o.target}-IN`] } };
   const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICES[o.speakerGender] } } };
   if (model.includes("translate")) {
     return {

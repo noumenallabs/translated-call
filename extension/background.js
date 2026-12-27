@@ -1,6 +1,6 @@
 // Decides what happens on a call: when to connect to the translator on this computer,
 // and which voice the customer hears. Keeps no words and no audio, except the last 3 lines of the
-// call in memory for reconnecting. The messages are described in docs/EXTENSION.md.
+// call in memory for reconnecting and for the subtitles. The messages are described in docs/EXTENSION.md.
 
 const SERVER = 'ws://127.0.0.1:8080/ws';
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
@@ -25,6 +25,8 @@ const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
 const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0] }; // everything chosen in the popup
+let captions = true; // subtitles, as chosen in the popup
+let lines = []; // the last lines of the call, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
@@ -39,10 +41,11 @@ let attempts = 0;
 let retryTimer, patienceTimer, noteTimer;
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model', 'captions']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
+  captions = local.captions !== false;
   saved = session.call ?? null;
 }, () => {});
 
@@ -103,6 +106,10 @@ function fromRelay(port, m) {
       if (setLangs(m)) {
         chrome.storage.local.set({ ...langs });
         if (call?.failed) Object.assign(call, { failed: '', on: true }); // choosing a language is trying again
+      }
+      if (typeof m.captions === 'boolean') {
+        captions = m.captions;
+        chrome.storage.local.set({ captions });
       }
       if (call && typeof m.on === 'boolean' && (isCall || relay.kind === 'popout')) {
         call.on = m.on;
@@ -213,6 +220,8 @@ function show() {
       ...(unavailable.length && { unavailable }),
       ...(noKey.length && { noKey }),
       popout,
+      captions,
+      lines: mine && call.on && captions ? lines : [],
     };
     const key = JSON.stringify(state);
     if (relay.state !== key) {
@@ -360,6 +369,7 @@ function resume() {
 
 /** Off, failed or over: nothing more is sent and nothing more is played. */
 function hangUp() {
+  lines = [];
   clearTimeout(retryTimer);
   clearTimeout(patienceTimer);
   clearTimeout(noteTimer);
@@ -396,6 +406,10 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
+  if (pair && pair.captions !== captions) {
+    pair.captions = captions;
+    send({ type: 'call.captions', on: captions });
+  }
   const { customerLang, ownerLang, voice } = langs;
   const chosen = model();
   if (pair?.customerLang === customerLang) {
@@ -408,7 +422,7 @@ function startSession() {
     else toPage({ type: 'stop' });
     link.voices.clear();
   }
-  link.pair = { customerLang, ownerLang, voice, model: chosen };
+  link.pair = { customerLang, ownerLang, voice, model: chosen, captions };
   link.open = false;
   link.quiet = false;
   call.customerAt = Date.now();
@@ -417,6 +431,7 @@ function startSession() {
     pair: { shopper: customerLang, stylist: ownerLang },
     stylistGender: voice,
     model: chosen,
+    captions,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
@@ -495,12 +510,18 @@ function fromServer(m) {
       playVoice(m);
       break;
     case 'turn.final':
+      addLine(m);
       if (m.flags.includes('loop_dropped')) {
         if (!call.note) note('Skipped an echo');
       } else {
         call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
       }
       if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped' || f === 'price_unclear')) note('');
+      show();
+      break;
+    case 'turn.back':
+      lines = lines.map((line) => (line.id === m.turnId ? { ...line, back: m.text } : line));
+      show();
       break;
     case 'tick':
       // "your_turn" has no sound of its own in WhatsApp.
@@ -510,6 +531,17 @@ function fromServer(m) {
       noticed(m);
       break;
   }
+}
+
+/** One line of the subtitles: who spoke, what was heard, what was said for it, and what went wrong. */
+function addLine({ turnId, direction, sourceText, translatedText, flags }) {
+  if (flags.includes('loop_dropped')) return; // the app hearing itself: nobody spoke
+  const has = (flag) => flags.includes(flag);
+  const problem = has('price_unclear') ? 'price' : has('failed') ? 'failed'
+    : has('say_again') ? 'repeat' : has('check_number') ? 'check' : '';
+  const who = direction === 'shopper' ? 'customer' : 'owner';
+  const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
+  lines = [...lines.filter((other) => other.id !== turnId), line].slice(-3);
 }
 
 function playVoice(m) {
@@ -522,7 +554,7 @@ function playVoice(m) {
   toPage(voice);
 }
 
-function noticed({ code, direction, message, reason }) {
+function noticed({ code, direction, message, reason, turnIds = [] }) {
   switch (code) {
     case 'language_unavailable':
       fail('Language not available');
@@ -556,6 +588,8 @@ function noticed({ code, direction, message, reason }) {
     case 'voice_failed': {
       const to = direction === 'shopper' ? 'customer' : 'owner';
       closeVoices(link, to);
+      lines = lines.map((line) => (turnIds.includes(line.id) ? { ...line, problem: 'voice' } : line));
+      show();
       if (to === 'owner') note('Missed that. Ask them again');
       else missed();
       break;

@@ -75,10 +75,10 @@ describe("measuring", () => {
       return clear.replace(/⟦N\d+⟧/g, "#");
     };
     fake = fakeSarvam(Object.fromEntries(cases.flatMap(([id, heard, translation]) => (translation ? [[key(heard, byId(id).lang), translation]] : []))));
-    const waiting: Record<string, string[]> = { auto: [], "hi-IN": [] };
+    const waiting: Record<string, string[]> = { "te-IN": [], "hi-IN": [] };
     for (const [id, heard] of cases) {
       writeFileSync(join(recordings, `${id}-asha.wav`), wav(Buffer.concat([tone(400), silence(200)]), RATE));
-      waiting[byId(id).lang === "te" ? "auto" : "hi-IN"]!.push(heard);
+      waiting[byId(id).lang === "te" ? "te-IN" : "hi-IN"]!.push(heard);
     }
     fake.state.refused["/translate"] = 500; // no second opinion
     fake.state.hears = (language) => waiting[language]!.shift();

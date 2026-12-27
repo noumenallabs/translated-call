@@ -271,7 +271,10 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
 
       const connect = () => {
         if (closed) return;
-        const url = buildSttUrl(wsUrl, languageCode, opts);
+        // The owner's words are taken as said, because the owner names the prices: otherwise "eighteen five" arrives
+        // as 185. The customer's are not, because that drops the question marks, and their questions come without
+        // the words that would still mark them.
+        const url = buildSttUrl(wsUrl, languageCode, { ...opts, mode: opts.mode ?? (direction === "stylist" ? "verbatim" : "codemix") });
         const protocols = apiKey ? [`api-subscription-key.${apiKey}`] : [];
         let socket: WebSocketLike;
         try {

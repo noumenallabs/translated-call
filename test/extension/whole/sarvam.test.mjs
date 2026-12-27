@@ -83,6 +83,16 @@ const item = (code) => inPopup((root, c) => {
   const el = root.querySelector(`[data-code="${c}"]`);
   return el && { checked: el.getAttribute('aria-checked') === 'true', off: el.getAttribute('aria-disabled') === 'true', text: el.textContent };
 }, code);
+/** The words of the subtitles. Their shadow root is closed to the page, so they are read through DevTools. */
+async function subtitles() {
+  const devtools = await context.newCDPSession(page);
+  const { root } = await devtools.send('DOM.getDocument', { depth: -1, pierce: true });
+  await devtools.detach();
+  const find = (node) => node.attributes?.includes('caps') ? node : [...(node.children ?? []), ...(node.shadowRoots ?? [])].map(find).find(Boolean);
+  const text = (node) => node.nodeType === 3 ? node.nodeValue : (node.children ?? []).map(text).join('|');
+  const caps = find(root);
+  return caps ? text(caps) : '';
+}
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 
 test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions', async () => {
@@ -104,6 +114,14 @@ test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions
   await wait(800);
   sarvam.stream('hi-IN').hear(PRICE_HI);
   await until(async () => rmsDb(await hear('owner', 100)) > -40, 'the translation to the owner');
+
+  await until(async () => (await subtitles()).includes('Customer hears'), 'the subtitles');
+  assert.equal(await subtitles(), `You|The price is ₹18,500.|Customer hears: “The price is ₹18,500.”|Customer|The price is ₹18,500.|${PRICE_HI}`);
+  await shot('subtitles');
+  await press('.cc');
+  await until(async () => (await subtitles()) === '', 'subtitles hidden');
+  await press('.cc');
+  await until(async () => (await subtitles()).startsWith('You|'), 'subtitles back');
   await close();
 });
 

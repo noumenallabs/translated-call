@@ -25,12 +25,16 @@ const lastWord = (text: string) => normKey(/([\p{L}\p{M}'\u200C\u200D]+)[^\p{L}\
 
 /** True when more words probably belong to this line. */
 export function isOpen(text: string, lang: Lang): boolean {
-  if (/[?？]\s*$/.test(text)) return false;
+  // A question is whole, unless it ends on round thousands: "2000?" may be the first half of "2,800".
+  if (/[?？]\s*$/.test(text)) return (endingAmount(text, lang)?.value ?? 1) % 1000 === 0;
   if (/,\s*$/.test(text)) return true;
   // It ends on a number, and no "rupees", "metres" or anything else came after it.
   if (endingAmount(text, lang)) return true;
   return OPEN_WORDS[lang]?.has(lastWord(text)) ?? false;
 }
+
+// "2000" is read as a year, but in a shop it is a price, and often the first half of one.
+const ROUND_YEAR = /^2000$/;
 
 type Ending = { start: number; end: number; value: number };
 
@@ -43,7 +47,7 @@ function amounts(text: string, lang: Lang): Array<Ending & { currency: boolean; 
     const n = byId.get(m[1])!;
     const start = m.index + shift;
     shift += n.source.length - m[0].length;
-    found.push({ start, end: start + n.source.length, value: n.value, currency: n.currency && !/^(?:₹|Rs)/i.test(n.source), ambiguous: Boolean(n.plain || n.ordinal) });
+    found.push({ start, end: start + n.source.length, value: n.value, currency: n.currency && !/^(?:₹|Rs)/i.test(n.source), ambiguous: Boolean((n.plain && !ROUND_YEAR.test(n.plain)) || n.ordinal) });
   }
   return found;
 }
@@ -63,6 +67,9 @@ export function join(first: string, next: string, lang: Lang): string {
   const opened = first.replace(/[\s.,।…]+$/u, "");
   if (!a || !b || /[\p{L}\p{N}]/u.test(next.slice(0, b.start))) return `${opened} ${lowerFirst(next)}`;
   const scale = [100_000, 1000].find((s) => a.value % s === 0);
+  // After a "?", only a second piece that is also a question finishes the price. Anything else is left as heard,
+  // and the number check holds it.
+  if (/[?？]\s*$/.test(first) && !/[?？]\s*$/.test(next)) return `${first} ${next}`;
   if (scale && b.value >= 100 && b.value < scale && !b.ambiguous) {
     // The rest of the same price.
     const sum = new Intl.NumberFormat("en-IN").format(a.value + b.value);
