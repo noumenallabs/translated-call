@@ -599,8 +599,10 @@ function findDoubts(groups: Group[], toks: Token[], text: string): Doubt[] {
 }
 
 // Words that say a price is being talked about, and words that make a small number something else.
-const PRICE_WORDS = "price rate cost final last रेट दाम कीमत क़ीमत भाव प्राइस फाइनल लास्ट आखिरी ధర రేట్ ప్రైస్ ఫైనల్ లాస్ట్ किंमत விலை ரேட் ಬೆಲೆ ರೇಟ್ വില റേറ്റ് দাম রেট ભાવ કિંમત ਕੀਮਤ ਰੇਟ ਭਾਅ ଦାମ ଦର".split(" ").map(normKey);
+const PRICE_WORDS = "price rate cost final last budget बजट బడ్జెట్ रेट दाम कीमत क़ीमत भाव प्राइस फाइनल लास्ट आखिरी ధర రేట్ ప్రైస్ ఫైనల్ లాస్ట్ किंमत விலை ரேட் ಬೆಲೆ ರೇಟ್ വില റേറ്റ് দাম রেট ભાવ કિંમત ਕੀਮਤ ਰੇਟ ਭਾਅ ଦାମ ଦର".split(" ").map(normKey);
 const SIZE_NAMES = "size number साइज़ साइज नंबर సైజు సైజ్ నంబర్ அளவு சைஸ் ಸೈಜ್ സൈസ് সাইজ સાઇઝ ਸਾਈਜ਼ ସାଇଜ୍".split(" ").map(normKey);
+/** "68 में दे दीजिए": the number is what is to be paid. */
+const ASKED_FOR = /^\s*(में|पर)\s+(\S+\s+)?(दे|दी|दो|दूँ|दूं)/;
 const startsAny = (t: Token, words: string[]) => !t.digit && words.some((w) => normKey(t.text).startsWith(w));
 
 /** Where in the line a price was probably written down wrongly, or cut in two by the speech service. */
@@ -613,14 +615,18 @@ function misheardPrices(groups: Group[], toks: Token[], text: string): Doubt[] {
     if (isUnitNoun(next) || sized(m.index)) continue;
     doubts.push({ start: m.index, end: m.index + m[0].length, options: asOnePrice([Number(m[1]), Number(m[2])]) });
   }
-  // "The last price is 45": nothing here costs 45 rupees, so "four five" or a part of the price was lost.
-  if (toks.some((t) => startsAny(t, PRICE_WORDS))) {
-    for (const g of groups) {
-      const start = toks[g.from].start, end = toks[g.to - 1].end, next = toks[g.to];
-      if (!toks[g.from].digit || g.to !== g.from + 1 || g.currency || g.value < 10 || g.value > 99 || !Number.isInteger(g.value)) continue;
-      if (isUnitNoun(next) || /^\s*%/.test(text.slice(end)) || sized(start)) continue;
-      doubts.push({ start, end, options: [] });
-    }
+  // "22-5" is "twenty two five" written down.
+  for (const m of text.matchAll(/(?<![\p{Nd}.,₹])\p{Nd}{2}[-–:]0?[2-9](?![\p{Nd},%]|\.\p{Nd})/gu)) {
+    const next = toks.find((t) => t.start >= m.index + m[0].length);
+    if (!isUnitNoun(next) && !sized(m.index)) doubts.push({ start: m.index, end: m.index + m[0].length, options: [] });
+  }
+  // The speech service writes "six eight" as 68 and "one eighty five" or "eighteen five" as 185. Where a price is
+  // meant, a small or uneven number with no "rupees" may be either, so it is said again.
+  for (const g of groups) {
+    const start = toks[g.from].start, end = toks[g.to - 1].end, next = toks[g.to], n = g.value;
+    if (!toks[g.from].digit || g.to !== g.from + 1 || g.currency || !Number.isInteger(n) || !(n >= 10 && (n < 100 || (n < 1000 && n % 50 !== 0)))) continue;
+    if (isUnitNoun(next) || /^\s*%/.test(text.slice(end)) || sized(start)) continue;
+    if (toks.some((t) => startsAny(t, PRICE_WORDS)) || ASKED_FOR.test(text.slice(end))) doubts.push({ start, end, options: [] });
   }
   // "2000? ₹800": one price with a pause the speech service took for a question. It may also be two, so say neither.
   for (let k = 0; k + 1 < groups.length; k++) {

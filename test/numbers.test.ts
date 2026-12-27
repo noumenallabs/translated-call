@@ -276,6 +276,10 @@ test("a price the speech service wrote down wrongly is not spoken", () => {
     ["దీని చివరి ధర 45.", "te"],
     ["The last price is 45.", "en"],
     ["क्या आप इसे 2000? ₹800 में देंगे?", "hi"],
+    ["क्या आप इसे 185 में देंगे?", "hi"],
+    ["मेरा budget 125 है।", "hi"],
+    ["68 में दे दीजिए।", "hi"],
+    ["दूसरी दुकान पर 22-5 की price है।", "hi"],
   ];
   for (const [line, lang] of held) assert.ok(lockNumbers(line, lang).doubts?.length, line);
   const spokenLines: Array<[string, Lang]> = [
@@ -285,6 +289,9 @@ test("a price the speech service wrote down wrongly is not spoken", () => {
     ["दाम पर 10% कम है।", "hi"],
     ["The price is ₹45.", "en"],
     ["The price is 450.", "en"],
+    ["मेरा budget 650 तक है।", "hi"],
+    ["मैं 950 से ज़्यादा नहीं दे सकती।", "hi"],
+    ["मुझे 25 पीस चाहिए, दाम बताइए।", "hi"],
     ["क्या आप इसे ₹2,800 में देंगे?", "hi"],
     ["500-600 वाली दिखाइए, दाम बताइए।", "hi"],
   ];
@@ -298,6 +305,10 @@ test("a price the speech service wrote down wrongly is not spoken", () => {
     ["దీని చివరి ధర 45.", "te"],
     ["The last price is 45.", "en"],
     ["क्या आप इसे 2000? ₹800 में देंगे?", "hi"],
+    ["क्या आप इसे 185 में देंगे?", "hi"],
+    ["मेरा budget 125 है।", "hi"],
+    ["68 में दे दीजिए।", "hi"],
+    ["दूसरी दुकान पर 22-5 की price है।", "hi"],
   ];
   for (const [line, lang] of held) assert.ok(lockNumbers(line, lang).doubts?.length, line);
   const spokenLines: Array<[string, Lang]> = [
@@ -307,6 +318,9 @@ test("a price the speech service wrote down wrongly is not spoken", () => {
     ["दाम पर 10% कम है।", "hi"],
     ["The price is ₹45.", "en"],
     ["The price is 450.", "en"],
+    ["मेरा budget 650 तक है।", "hi"],
+    ["मैं 950 से ज़्यादा नहीं दे सकती।", "hi"],
+    ["मुझे 25 पीस चाहिए, दाम बताइए।", "hi"],
     ["क्या आप इसे ₹2,800 में देंगे?", "hi"],
     ["500-600 वाली दिखाइए, दाम बताइए।", "hi"],
   ];
