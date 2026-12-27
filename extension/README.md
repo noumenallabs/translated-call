@@ -77,6 +77,7 @@ about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
 | Check the number | A price or size may be wrong. Confirm it with the customer. |
+| Skipped an echo | A voice came back through a microphone and was left out. If someone really said it, ask them to say it another way. |
 | Not translated. Say it again | The customer didn't hear your last sentence. |
 | Missed that. Ask them again | The customer's last sentence couldn't be translated. |
 | Translation stopped, Stopped. Reload the tab later | Reload WhatsApp Web after the call. |

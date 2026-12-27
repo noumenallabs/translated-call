@@ -490,10 +490,12 @@ function fromServer(m) {
       playVoice(m);
       break;
     case 'turn.final':
-      if (!m.flags.includes('loop_dropped')) {
+      if (m.flags.includes('loop_dropped')) {
+        if (!call.note) note('Skipped an echo');
+      } else {
         call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
       }
-      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number')) note('');
+      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped')) note('');
       break;
     case 'tick':
       // "your_turn" has no sound of its own in WhatsApp.

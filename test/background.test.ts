@@ -663,3 +663,21 @@ it("doesn't switch off because lines were held back for their numbers", async ()
   assert.equal(tab.last("translate")!.on, true);
   assert.equal(tab.of("voice").every((m) => m.id.startsWith("greet-")), true);
 });
+
+it("tells the owner when a line is left out as an echo", async () => {
+  const played = "यह साड़ी कांचीपुरम की शुद्ध रेशम है";
+  const server = await startServer(() => ({
+    translator: {
+      translate: async (r) => ({
+        sourceText: r.text, translatedText: played, displayText: played, numbers: [], flags: [], durationMs: 1, fallbackUsed: false,
+      }),
+    },
+  }));
+  const { tab } = await startCall(server);
+  server.hears("stylist", "This saree is pure silk from Kanchipuram");
+  await until(() => tab.of("voice").some((m) => m.to === "customer"), "the line");
+  server.hears("shopper", played);
+  await until(() => tab.last("state")!.problem === "Skipped an echo", "the note");
+  assert.equal(tab.of("voice").some((m) => m.to === "owner"), false);
+  await until(() => tab.last("state")!.problem === null, "the note going away");
+});

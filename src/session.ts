@@ -235,13 +235,18 @@ function wordsOf(text: string): string[] {
     .filter(Boolean);
 }
 /**
- * An echo must be a long, near-exact repeat: losing a real line, such as a customer repeating a price to agree to it,
- * is worse than letting an occasional echo through. Owner-bound voice waits for this many heard words.
+ * An echo must be a long repeat: losing a real line, such as a counter-offer made in the owner's own words, is worse
+ * than letting an occasional echo through. Owner-bound voice waits for this many heard words.
  */
 const ECHO_CHECK_WORDS = 5;
+/**
+ * An echo is heard while the voice still plays or just after, too soon for anyone to have answered in this many words.
+ * Only then may a few words differ, as speech recognition writes an echo a little differently.
+ */
+const ECHO_SOON_MS = 2_000;
 const ECHO_SHARE = 0.8;
-/** How long what was said or played can come back as an echo. */
-const ECHO_WINDOW_MS = 15_000;
+/** Later than that, up to this long, only the same words are an echo: a new word is a person talking. */
+const ECHO_WINDOW_MS = 6_000;
 
 type SpeakOptions = {
   turnId: string;
@@ -334,7 +339,7 @@ export class CallSession {
    * What each side said and was played, recently. A line whose words match what its own speaker was just played
    * (a speaker heard by a microphone) or what the other side just said (two phones in one room) is an echo.
    */
-  private liveHeard: Array<{ who: Direction; kind: "said" | "played"; words: string[]; at: number }> = [];
+  private liveHeard: Array<{ who: Direction; kind: "said" | "played"; words: string[]; asks: boolean; until: number }> = [];
   /** Diagnostics: what the live engine did per direction since the last report. Counts only. */
   private liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
     emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
@@ -555,18 +560,33 @@ export class CallSession {
     return true;
   }
 
-  private isLiveEcho(direction: Direction, text: string): boolean {
+  /** Remembers a line that can come back through a microphone, until its voice has played. */
+  private rememberLine(who: Direction, kind: "said" | "played", text: string, durationMs = 0, startedAt = this.now()): void {
+    const now = this.now();
+    // Lines to one listener are played one after the other.
+    const busyUntil = Math.max(startedAt, ...this.liveHeard.filter((e) => e.kind === "played" && e.who === who).map((e) => e.until));
+    this.liveHeard.push({ who, kind, words: wordsOf(text), asks: text.includes("?"), until: kind === "played" ? busyUntil + durationMs : now });
+  }
+
+  /** `heardAt` is when the speaker had finished, or the first of its translation came. */
+  private isLiveEcho(direction: Direction, text: string, heardAt: number): boolean {
     const words = wordsOf(text);
     if (words.length < ECHO_CHECK_WORDS) return false;
-    const now = this.now();
-    this.liveHeard = this.liveHeard.filter((e) => now - e.at <= ECHO_WINDOW_MS);
+    this.liveHeard = this.liveHeard.filter((e) => this.now() - e.until <= 4 * ECHO_WINDOW_MS);
     return this.liveHeard.some((e) => {
       // Anything played, to this speaker or as their own translation to the listener, and what the
       // other side said. Only the speaker's own earlier words may be repeated.
       if (e.kind === "said" && e.who === direction) return false;
+      const late = heardAt - e.until;
+      if (late > ECHO_WINDOW_MS) return false;
       const known = new Set(e.words);
-      const matching = words.filter((w) => known.has(w)).length;
-      return matching >= ECHO_CHECK_WORDS && matching / words.length >= ECHO_SHARE;
+      const fresh = words.filter((w) => !known.has(w));
+      // Another price is never an echo, however much of the line is the same.
+      if (fresh.some((w) => w.startsWith("#"))) return false;
+      if (words.length - fresh.length < ECHO_CHECK_WORDS) return false;
+      if (late <= ECHO_SOON_MS) return (words.length - fresh.length) / words.length >= ECHO_SHARE;
+      // The same words asked back ("this one is 18,500?") want an answer.
+      return fresh.length === 0 && (e.asks || !text.includes("?"));
     });
   }
 
@@ -655,7 +675,7 @@ export class CallSession {
       // A start that sounds like an echo is held, not dropped: the speaker may go on to say something new,
       // and the line is judged again as it grows and once more when it ends.
       if (listener === "stylist") {
-        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText)) {
+        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText, line.startedMs)) {
           line.checked = true;
         }
         if (line.checked) {
@@ -670,7 +690,7 @@ export class CallSession {
     if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
     const stopped = line.voiceGen !== this.voiceGen;
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
-    if (this.isLiveEcho(direction, sourceText)) {
+    if (this.isLiveEcho(direction, sourceText, line.startedMs)) {
       // Close whatever of it was queued, and say nothing more.
       if (!stopped) line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
       line.done();
@@ -704,9 +724,10 @@ export class CallSession {
       this.emitState();
       return;
     }
-    const at = this.now();
-    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at });
-    this.liveHeard.push({ who: listener, kind: "played", words: wordsOf(translatedText), at });
+    const voiceMs = (line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0) / sampleRate) * 1000;
+    this.rememberLine(direction, "said", sourceText);
+    // The owner's voice has been playing since the line began; the customer's starts now.
+    this.rememberLine(listener, "played", translatedText, voiceMs, listener === "stylist" ? line.startedMs : undefined);
     // The engine cannot lock numbers, so compare what was heard with what was said.
     const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
     // A line for the customer that has no transcript can't be checked.
@@ -1389,7 +1410,7 @@ export class CallSession {
       direction === "shopper" ? this.stylistGender : this.shopperGender;
 
     // 1. Loop guard check on both directions (SPEC 6.4).
-    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText)) {
+    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText, turnStartMs)) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
@@ -1638,8 +1659,10 @@ export class CallSession {
       ts: this.now(),
     });
 
-    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at: this.now() });
-    this.liveHeard.push({ who: direction === "stylist" ? "shopper" : "stylist", kind: "played", words: wordsOf(result.translatedText), at: this.now() });
+    this.rememberLine(direction, "said", sourceText);
+    // The voice isn't made yet: the same estimate as the loop guard's.
+    this.rememberLine(direction === "stylist" ? "shopper" : "stylist", "played", result.translatedText,
+      Math.max(1500, result.translatedText.length * 70));
 
     // 5. Output audio direction: each line plays to the other side, in that side's language.
     const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";
