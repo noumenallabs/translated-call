@@ -70,7 +70,7 @@ describe("Sarvam as the chosen model", () => {
   it("translates both ways with Sarvam only, even with a Gemini key set", async () => {
     const c = await call({ SARVAM_API_KEY: "sarvam-key", GEMINI_API_KEY: "gemini-key" }, "sarvam");
     assert.ok(c.ready.type === "session.ready" && !c.ready.noKey && !c.ready.unavailable);
-    const owner = await until(() => fake!.stream("en-IN"), "the owner's speech stream");
+    const owner = await until(() => fake!.stream("auto"), "the owner's speech stream");
     const customer = await until(() => fake!.stream("hi-IN"), "the customer's speech stream");
     assert.deepEqual(owner.protocols, ["api-subscription-key.sarvam-key"]);
 
@@ -93,11 +93,11 @@ describe("Sarvam as the chosen model", () => {
   it("uses Mayura when the chat model is down", async () => {
     const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
     fake!.state.chatDown = true;
-    (await until(() => fake!.stream("en-IN"), "stream")).hear(PRICE);
+    (await until(() => fake!.stream("auto"), "stream")).hear(PRICE);
     await until(() => c.turns()[0], "the line");
     assert.equal(c.turns()[0]!.translatedText, PRICE_HI);
     const mayura = fake!.requests.find((r) => r.path === "/translate")!.body;
-    assert.deepEqual([mayura.model, mayura.mode, mayura.source_language_code, mayura.target_language_code], ["mayura:v1", "modern-colloquial", "en-IN", "hi-IN"]);
+    assert.deepEqual([mayura.model, mayura.mode, mayura.source_language_code, mayura.target_language_code], ["mayura:v1", "classic-colloquial", "en-IN", "hi-IN"]);
   });
 
   for (const [status, code] of [[402, "no_credit"], [403, "bad_key"]] as const) {
@@ -106,7 +106,7 @@ describe("Sarvam as the chosen model", () => {
         const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
         const paths = path === "/translation" ? ["/v2/chat/completions", "/translate"] : [path];
         for (const p of paths) fake!.state.refused[p] = status;
-        (await until(() => fake!.stream("en-IN"), "stream")).hear(PRICE);
+        (await until(() => fake!.stream("auto"), "stream")).hear(PRICE);
         await until(() => c.notices().includes(code), "the notice");
         assert.equal(c.spoken("shopper").length, 0);
       });
@@ -117,15 +117,31 @@ describe("Sarvam as the chosen model", () => {
     const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
     fake!.state.refused["/v2/chat/completions"] = 403;
     fake!.state.chatDown = false;
-    (await until(() => fake!.stream("en-IN"), "stream")).hear("Something the stand-in cannot translate.");
+    (await until(() => fake!.stream("auto"), "stream")).hear("Something the stand-in cannot translate.");
     await until(() => c.notices().includes("translation_failed"), "the failure");
     await new Promise((r) => setTimeout(r, 50));
     assert.ok(!c.notices().includes("bad_key"));
   });
 
+  it("translates from the language the owner is heard speaking, not the one set", async () => {
+    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam", {}, { "ధర ఎంత": "कीमत कितनी है?" });
+    (await until(() => fake!.stream("auto"), "stream")).hear("ధర ఎంత?", "te-IN");
+    await until(() => c.turns()[0], "the line");
+    assert.match(fake!.requests[0]!.body.messages[0].content, /from Telugu into Hindi/);
+    assert.equal(c.turns()[0]!.srcLang, "te");
+  });
+
+  it("says a line in the customer's own language as it was heard", async () => {
+    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    (await until(() => fake!.stream("auto"), "stream")).hear(PRICE_HI, "hi-IN");
+    await until(() => c.spoken("shopper").some((e) => e.type === "tts.audio" && e.isFinal), "a voice");
+    assert.equal(c.turns()[0]!.translatedText, PRICE_HI);
+    assert.deepEqual(fake!.requests.map((r) => r.path), ["/text-to-speech/stream"]);
+  });
+
   it("drops a translation that comes back through the other side's microphone", async () => {
     const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
-    const owner = await until(() => fake!.stream("en-IN"), "owner");
+    const owner = await until(() => fake!.stream("auto"), "owner");
     const customer = await until(() => fake!.stream("hi-IN"), "customer");
     customer.hear("क्या आपको बॉर्डर वाली यह नीली पसंद है?");
     await until(() => c.turns().length === 1, "the line");
@@ -163,7 +179,7 @@ describe("Sarvam in every language the app offers", () => {
           [masked(lines[owner]!)]: masked(lines[customer]!),
           [masked(lines[customer]!)]: masked(lines[owner]!),
         });
-        const mine = await until(() => fake!.stream(sttCode(owner)), "the owner's stream");
+        const mine = await until(() => fake!.stream("auto"), "the owner's stream");
         const theirs = await until(() => fake!.stream(sttCode(customer)), "the customer's stream");
         // The owner's line is in their language; the translator's answer is picked by the line it was given.
         // A different price, or repeating the line just played to them would rightly count as its echo.
@@ -193,7 +209,7 @@ describe("The real-service check", () => {
       [masked(owner[i]!), masked(customer[i]!)],
       [masked(customer[i]!), masked(owner[i]!)],
     ])));
-    const waiting: Record<string, string[]> = { "en-IN": [...owner], "hi-IN": [...customer] };
+    const waiting: Record<string, string[]> = { auto: [...owner], "hi-IN": [...customer] };
     fake.state.hears = (language) => waiting[language]!.shift();
     const outDir = mkdtempSync(join(tmpdir(), "sarvam-check-"));
     const { lines, report } = await runCheck({

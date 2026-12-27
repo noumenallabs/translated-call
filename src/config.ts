@@ -53,7 +53,7 @@ export const EnvSchema = z.object({
   GEMINI_LIVE_MODEL: z.string().optional(),
   GEMINI_TTS_MODEL: z.string().optional(),
   SARVAM_CHAT_MODEL: z.string().optional(),
-  TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(2000),
+  TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(3000),
   /** Set only after checking that no service in use keeps what is said (see .env.example). */
   NOTHING_KEPT_CONFIRMED: z.string().optional(),
 });
