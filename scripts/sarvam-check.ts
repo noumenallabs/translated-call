@@ -124,7 +124,7 @@ function judge(line: string, said: string): string {
   if (!said) return "nothing was spoken";
   const wanted = lockNumbers(line).numbers.map((n) => n.value);
   const got = lockNumbers(said).numbers.map((n) => n.value);
-  return wanted.every((v) => got.includes(v)) ? "ok" : "the price changed or is missing";
+  return wanted.length === got.length && wanted.every((v, i) => v === got[i]) ? "ok" : "the price changed or is missing";
 }
 
 class AccountError extends Error {}
@@ -133,10 +133,9 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
   const { apiKey, outDir, speed = 1, timeoutMs = 20_000, trailingSilenceMs = 2000, settleMs = 1500, log = () => {} } = opts;
   const owners = opts.owners ?? OWNER_LANGS;
   const customers = opts.customers ?? CUSTOMER_LANGS;
+  if (!owners.length || !customers.length) throw new Error("Choose at least one language pair.");
   mkdirSync(outDir, { recursive: true });
 
-  // Sarvam alone, whatever other keys are set. The translation calls read the key from the environment.
-  process.env.SARVAM_API_KEY = apiKey;
   const config = loadConfig({ PORT: "0", METRICS_DIR: "", SARVAM_API_KEY: apiKey, TRANSLATION_ENGINE: "sarvam" });
   const server = createGatewayServer({ config });
   const { port } = await server.start();
@@ -151,7 +150,9 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
       chunks.push(chunk.pcm16);
       rate = chunk.sampleRate;
     }
-    return resample(Buffer.concat(chunks), rate, RATE);
+    const pcm = Buffer.concat(chunks);
+    if (!pcm.length || !pcm.some((byte) => byte !== 0)) throw new Error("source speech was empty or silent");
+    return resample(pcm, rate, RATE);
   };
 
   const lines: CheckLine[] = [];
@@ -204,29 +205,38 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
                 result.said = `${result.said} ${turn.translatedText}`.trim();
                 result.flags.push(...turn.flags);
               }
-              const first = voice()[0];
-              if (first) {
+              const audioEvents = voice();
+              const first = audioEvents[0];
+              const voicedPcm = Buffer.concat(audioEvents.map((e) => Buffer.from(e.pcmBase64, "base64")));
+              const hasAudio = voicedPcm.length > 0 && voicedPcm.some((byte) => byte !== 0);
+              const completed = new Set(audioEvents.filter((e) => e.isFinal).map((e) => e.turnId));
+              const complete = done() && audioEvents.every((e) => completed.has(e.turnId)) &&
+                since().every((e) => e.type !== "turn.final" || e.direction !== direction || completed.has(e.turnId));
+              if (first && hasAudio) {
                 result.delayMs = Math.max(0, first.at - spoken);
-                const pcm = Buffer.concat(voice().map((e) => Buffer.from(e.pcmBase64, "base64")));
-                writeFileSync(join(outDir, `${owner}-${customer}-${speaker}-${index + 1}.wav`), wav(pcm, first.sampleRate));
+                writeFileSync(join(outDir, `${owner}-${customer}-${speaker}-${index + 1}.wav`), wav(voicedPcm, first.sampleRate));
               }
               const account = since().find((e) => e.type === "notice" && (e.code === "no_credit" || e.code === "bad_key"));
               if (account?.type === "notice") throw new AccountError(account.message);
               const notice = problem();
               result.result =
-                notice?.type !== "notice" ? judge(line, first ? result.said : "")
+                notice?.type !== "notice" ? !result.heard.trim() ? "nothing was heard"
+                : result.flags.length ? `turn flagged: ${result.flags.join(" ")}`
+                : !complete || !hasAudio ? "translated audio was incomplete or silent"
+                : judge(line, result.said)
                 : notice.code === "translation_failed" && notice.reason === "number" ? "held back: the price did not come through"
                 : `${notice.code}: ${result.flags.join(" ") || notice.message}`;
               // Its own failure says nothing about the translator's line.
               if (opts.dictate) {
                 result.dictate = await dictate(apiKey, audio, src, dst)
-                  .catch((error: Error) => ({ heard: "", said: "", ms: 0, degraded: error.message }));
+                  .catch((error: Error) => ({ heard: "", said: "", ms: 0, degraded: error.message.replaceAll(apiKey, "[redacted]") }));
               }
             } catch (error) {
-              result.result = error instanceof Error ? error.message : String(error);
+              result.result = (error instanceof Error ? error.message : String(error)).replaceAll(apiKey, "[redacted]");
               // No credit or a refused key: every line would fail.
               if (error instanceof AccountError || /HTTP 40[23]\b/.test(result.result)) throw error;
             }
+            if (result.result !== "ok") result.result = result.result.replaceAll(apiKey, "[redacted]");
             log(`${owner}/${customer} ${speaker} ${index + 1}: ${result.result}${result.delayMs === null ? "" : `, ${result.delayMs} ms`}`);
           }
         }
@@ -246,7 +256,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
 
 function render(lines: CheckLine[]): string {
   const delays = lines.flatMap((l) => (l.delayMs === null ? [] : [l.delayMs])).sort((a, b) => a - b);
-  const at = (share: number) => delays[Math.min(delays.length - 1, Math.floor(delays.length * share))] ?? "-";
+  const at = (share: number) => delays[Math.ceil(delays.length * share) - 1] ?? "-";
   const cell = (text: string) => text.replaceAll("|", "\\|").replaceAll("\n", " ");
   const rows = lines.map((l) => {
     const cells = [`${l.owner}/${l.customer}`, l.speaker, l.line, l.heard, l.said, l.result, l.flags.join(" "), String(l.delayMs ?? "-")];
@@ -258,7 +268,7 @@ function render(lines: CheckLine[]): string {
   return [
     "# Sarvam check",
     "",
-    `${lines.filter((l) => l.result === "ok").length} of ${lines.length} lines ok. Delay from the end of speech to the first translated audio: median ${at(0.5)} ms, 9 in 10 within ${at(0.9)} ms.`,
+    `${lines.filter((l) => l.result === "ok").length} of ${lines.length} lines ok. Of ${lines.length} attempts, ${delays.length} received audio. Median delay to first audio was ${at(0.5)} ms and p95 was ${at(0.95)} ms.`,
     "A person who speaks the language still has to judge the wording and the voices (the .wav files).",
     "",
     `| ${head.join(" | ")} |`,
@@ -297,9 +307,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   console.log(`${count} lines. Rough cost at the 25 December 2026 prices: under ₹${Math.ceil(count * (values.dictate ? 0.45 : 0.35))}.`);
   const { lines, report } = await runCheck({ apiKey, owners, customers, dictate: values.dictate, outDir: values.out, log: console.log })
     .catch((error: Error) => {
-      console.error(`Stopped: ${error.message}. 402 means no Sarvam credit, 403 a refused key.`);
+      console.error(`Stopped: ${error.message.replaceAll(apiKey, "[redacted]")}. 402 means no Sarvam credit, 403 a refused key.`);
       process.exit(1);
     });
   console.log(`\n${report.split("\n")[2]}\nSee ${join(values.out, "results.md")}`);
-  process.exitCode = lines.every((l) => l.result === "ok") ? 0 : 1;
+  process.exitCode = lines.length === count && lines.every((l) => l.result === "ok") ? 0 : 1;
 }

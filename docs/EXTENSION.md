@@ -37,7 +37,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
 3. No spoken greeting (Hemanth, 24 Dec 2026): once switched on, both sides are sent for translation straight away.
    The extension still sends `call.greeting_done` after `call.start` to open the customer's side on the server.
-4. Muted in WhatsApp: the owner's voice is not sent for translation.
+4. Send the owner's voice for translation only when WhatsApp explicitly reports an unmuted microphone. Without the call collection, treat the microphone as muted and use a null call ID. Never restore on/off state across tabs using missing IDs.
 5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.

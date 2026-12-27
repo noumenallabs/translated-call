@@ -404,6 +404,8 @@ it("gives the voice back when the server stays away mid-call", async () => {
 it("picks the call up after Chrome restarts the worker, without greeting again", async () => {
   const server = await startServer();
   const { worker, tab } = await startCall(server);
+  // Opening the server streams can precede delivery of the session ID to the worker.
+  await until(() => worker.storage.session.call?.serverId, "server ID saved before restart");
   worker.kill();
   assert.deepEqual(worker.storage.session, {
     call: { id: "call-1", on: true, serverId: worker.storage.session.call.serverId },
@@ -696,4 +698,82 @@ it("tells the owner when a line is left out as an echo", async () => {
   await until(() => tab.last("state")!.problem === "Skipped an echo", "the note");
   assert.equal(tab.of("voice").some((m) => m.to === "owner"), false);
   await until(() => tab.last("state")!.problem === null, "the note going away");
+});
+
+it("does not forward owner audio when mute is unknown or true", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  for (const muted of [undefined, null, true]) {
+    tab.send({ type: "call", state: "connected", id: "call-1", muted });
+    tab.say("owner");
+  }
+  await sleep(50);
+  assert.equal(worker.chunks("stylist"), 0);
+  assert.match(tab.last("state")!.problem, /muted or unavailable/);
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false });
+  tab.say("owner");
+  await until(() => worker.chunks("stylist"), "unmuted owner audio");
+});
+
+it("does not carry translation between unidentified calls in different tabs", async () => {
+  const server = await startServer();
+  const worker = startWorker(server.port);
+  const first = worker.open();
+  first.call("connected", null);
+  await until(() => first.last("translate")?.on, "first call on");
+  const second = worker.open();
+  second.autoOn = false;
+  second.call("connected", null);
+  first.close();
+  await until(() => second.last("state")?.call, "second call selected");
+  assert.equal(second.last("translate")?.on, false);
+});
+
+it("isolates audio across seeded call lifecycles", async () => {
+  const server = await startServer();
+  const worker = startWorker(server.port);
+  let seed = 0x324abc;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  let checks = 0;
+  for (let cycle = 0; cycle < 12; cycle++) {
+    const active = worker.open();
+    const other = worker.open();
+    active.autoOn = false;
+    other.autoOn = false;
+    active.call("connected", `seed-${cycle}`);
+    other.call("connected", `other-${cycle}`);
+    const on = random() > 0.35;
+    const muted = random() > 0.5;
+    active.send({ type: "call", state: "connected", id: `seed-${cycle}`, muted });
+    if (on) {
+      active.send({ type: "set", on: true });
+      await until(() => active.last("state")?.status === "live", "seeded call live");
+    }
+    if (on) {
+      const start = worker.sent.length;
+      active.say("owner");
+      active.say("customer");
+      await Promise.resolve();
+      const forwarded = worker.sent.slice(start).filter(m => m.type === "audio.chunk").map(m => m.direction);
+      assert.deepEqual(forwarded, muted ? ["shopper"] : ["stylist", "shopper"], "only eligible speakers get through");
+    }
+    const before = worker.sent.length;
+    other.say("owner");
+    other.say("customer");
+    if (!on || muted) active.say("owner");
+    if (!on) active.say("customer");
+    await Promise.resolve(); // fromRelay runs in a promise callback
+    assert.equal(worker.sent.slice(before).filter((m) => m.type === "audio.chunk").length, 0, `cycle ${cycle}: inactive, off or muted audio`);
+    checks++;
+    active.call("none", null);
+    const ended = worker.sent.length;
+    active.say("owner");
+    active.say("customer");
+    await Promise.resolve();
+    assert.equal(worker.sent.slice(ended).filter((m) => m.type === "audio.chunk").length, 0, `cycle ${cycle}: ended call`);
+    checks++;
+    other.close();
+    active.close();
+  }
+  assert.equal(checks, 24);
 });

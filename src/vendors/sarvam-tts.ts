@@ -165,7 +165,8 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
 
       if (!res.body) {
         const arr = new Uint8Array(await res.arrayBuffer());
-        const evenLen = arr.byteLength - (arr.byteLength % 2);
+        if (!arr.byteLength || arr.byteLength % 2) throw new Error("Sarvam TTS returned invalid PCM");
+        const evenLen = arr.byteLength;
         const raw = Buffer.from(arr.buffer, arr.byteOffset, evenLen);
         const norm = int16ToBuffer(normalizePcmLoudness(bufferToInt16(raw), targetLufs));
         yield { pcm16: norm, sampleRate, isFinal: true };
@@ -208,11 +209,8 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
         reader.releaseLock();
       }
 
-      if (pending) {
-        yield { pcm16: pending, sampleRate, isFinal: true };
-      } else {
-        yield { pcm16: Buffer.alloc(0), sampleRate, isFinal: true };
-      }
+      if (carry || !pending) throw new Error("Sarvam TTS returned invalid PCM");
+      yield { pcm16: pending, sampleRate, isFinal: true };
     },
 
     async ping(): Promise<number> {

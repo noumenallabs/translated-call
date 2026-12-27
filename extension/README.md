@@ -10,7 +10,7 @@ You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a S
 1. **Install Node.js** from [nodejs.org](https://nodejs.org), version 22.18 or newer. Download this project and unzip it.
 2. **Add your key.** In the project folder, make a copy of the file `.env.example` and name it `.env`. Open it in a text editor and
    paste your Sarvam key after `SARVAM_API_KEY=`. In the Sarvam dashboard, set data retention to "No retention (0 days)".
-3. **Start the program.** Open a terminal in the project folder. The first time, type `npm install`. Then type `npm start`.
+3. **Start the program.** Open a terminal in the project folder. The first time, type `npm ci`. Then type `npm run start:sarvam`. This mode disables Gemini and refuses mock voices.
    It says "Call translation is running". Leave that window open while you make calls.
 4. **Add the extension.** In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose this
    `extension` folder.
@@ -20,7 +20,7 @@ Each day after that, you only need step 3 (`npm start`).
 
 ### Using Gemini instead of Sarvam
 
-To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
+For this optional setup use `npm start` instead. To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
 leave `SARVAM_API_KEY=` empty. Gemini then translates. Odia is not available. On Google's free tier, Google may use the call audio
 to improve its products, so use it for your own test calls only. Nothing tells the other person, so tell them yourself.
 The customer hears each of your lines after you finish it, once its numbers have been checked.
@@ -69,7 +69,7 @@ about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2
 
 | Message | What to do |
 |---|---|
-| Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
+| Translator isn't running | Restart the program with the same command you used to start it. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
 | Add your Sarvam key, Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
 | Sarvam credit is used up | Add credit in the Sarvam dashboard, then switch on. |

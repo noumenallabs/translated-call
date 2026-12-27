@@ -176,12 +176,12 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       }
 
       // A price that is wrong, missing or invented must never be spoken: such a translation counts as failed.
-      const attempt = async (candidate: Candidate): Promise<Attempt> => {
+      const attempt = async (candidate: Candidate, signal: AbortSignal): Promise<Attempt> => {
         try {
           // A plain translation model rewrites the placeholders, so it gets the digits and they are masked again.
           const plain = candidate.kind === "mt";
           const left = timeoutMs - (Date.now() - startMs);
-          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(masked, numbers) } : input, left, req.signal);
+          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(masked, numbers) } : input, left, signal);
           const output = plain ? maskAgain(reply, numbers) : reply;
           if (!checkNumbers(output, numbers, masked, req.src, req.dst)) return { error: "numbers_changed" };
           return { output, agrees: sameAnswer(masked, output, req.src, req.dst) };
@@ -191,21 +191,30 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       };
 
       const flags: TranslationFlag[] = [];
-      const first = attempt(primary);
+      const firstController = new AbortController();
+      const secondController = new AbortController();
+      const signalFor = (controller: AbortController) => req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal;
+      const first = attempt(primary, signalFor(firstController));
       let result = fallback ? await within(first, hedgeMs) : await first;
       let fallbackUsed = false;
       let errorParts = result && "error" in result ? [`primary:${result.error}`] : [];
-      if (fallback && !isGood(result) && !req.signal?.aborted) {
+      const sameSarvamAccount = primary.name.startsWith("sarvam-") && fallback?.name.startsWith("sarvam-");
+      const exhausted = result && "error" in result && result.error === "http_402";
+      if (fallback && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
         // Slow, failed, or it may have lost a "not": ask the other one too, and take the first good answer.
-        const second = attempt(fallback);
+        const second = attempt(fallback, signalFor(secondController));
         const answers = await firstGood([first, second]);
         result = answers.find(isGood) ?? null;
         fallbackUsed = answers[1] !== null && result === answers[1];
+        if (result) {
+          if (fallbackUsed) firstController.abort();
+          else secondController.abort();
+        }
         if (!result) {
           const [a, b] = answers as Attempt[];
           fallbackUsed = true;
-          // Two translators that agree with each other outweigh our list of words that say no.
-          result = "output" in a && "output" in b ? { ...a, agrees: true } : "output" in a ? a : b;
+          // Neither answer passed the meaning check.
+          result = "output" in a ? a : b;
           errorParts = [`primary:${"error" in a ? a.error : "meaning_changed"}`, `fallback:${"error" in b ? b.error : "meaning_changed"}`];
         }
         if (fallbackUsed) flags.push("fallback");

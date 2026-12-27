@@ -142,7 +142,7 @@ function followCall() {
   const [port, relay] = tabs.sort((a, b) => rank(b) - rank(a))[0] ?? [];
 
   // WhatsApp may report the id a little after the call starts.
-  const sameCall = call && relay && (call.id === relay.call.id || (call.port === port && (!call.id || !relay.call.id)));
+  const sameCall = call && relay && ((call.id && relay.call.id && call.id === relay.call.id) || (call.port === port && (!call.id || !relay.call.id)));
   if (call && !sameCall) {
     hangUp();
     call = null;
@@ -159,7 +159,7 @@ function followCall() {
     call.port = port;
     call.id = id ?? call.id;
     call.connected = state === 'connected';
-    call.muted = muted;
+    call.muted = muted !== false;
     if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
     call.raw = Boolean(raw);
     save();
@@ -226,6 +226,7 @@ function problem() {
   return call.failed
     || (call.raw && "Can't use this microphone")
     || call.offline
+    || (call.muted && 'Your microphone is muted or unavailable')
     || (call.unheard && "Can't hear the customer")
     || (call.micQuiet && "Can't hear your microphone")
     || call.note
@@ -425,6 +426,7 @@ function startSession() {
 }
 
 function sendAudio({ from, pcm }) {
+  if (!call?.on || !call.connected || (from !== 'owner' && from !== 'customer') || (from === 'owner' && call.muted !== false)) return;
   if (from === 'customer') {
     call.customerAt = Date.now();
     if (call.unheard) {

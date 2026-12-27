@@ -969,3 +969,80 @@ describe("whole lines and unclear prices", () => {
     await session.dispose();
   });
 });
+
+describe("call failure simulations", () => {
+  const identity: TranslatorService = {
+    async translate({ text }) {
+      return { sourceText: text, translatedText: text, displayText: text, numbers: [], flags: [], durationMs: 0, fallbackUsed: false };
+    },
+  };
+  const audio = (events: ServerEvent[]) => events.flatMap(e => e.type === "tts.audio" ? [e.text] : []);
+
+  it("retries a corrected quote after a voice failure without replaying the previous price", async () => {
+    const requests: string[] = [];
+    const { session, events } = makeSession({ translator: identity, tts: {
+      async *synthesize({ text }) {
+        requests.push(text);
+        if (requests.length === 2) throw new Error("HTTP 503");
+        yield { pcm16: Buffer.from([1, 2]), sampleRate: 24000, isFinal: true };
+      },
+    } });
+    try {
+      await session.handleMessage({ type: "call.start" });
+      await session.handleMessage({ type: "call.greeting_done" });
+      for (const text of ["Price is 500", "Correction, price is 700"]) {
+        await session.handleMessage({ type: "demo.inject", direction: "stylist", text });
+      }
+      assert.deepEqual(audio(events), ["Price is 500"]);
+      events.length = 0;
+      await Promise.all(Array.from({ length: 3 }, () => session.handleMessage({ type: "call.repeat" })));
+      assert.deepEqual(audio(events), Array(3).fill("Correction, price is 700"));
+      assert.equal(requests.length, 3, "reuse the successful retry on subsequent repeats");
+      await session.handleMessage({ type: "call.pause", paused: true });
+      await session.handleMessage({ type: "call.repeat" });
+      assert.equal(audio(events).length, 3, "no playback while paused");
+    } finally { await session.dispose(); }
+  });
+
+  it("isolates 1,000 overlapping call transitions from late text and voice completions", async () => {
+    let enter!: () => void;
+    let barrier: Promise<void>;
+    let atTts = false;
+    let syntheses = 0;
+    const { session, events } = makeSession({
+      translator: { async translate(req) {
+        if (!atTts) { enter(); await barrier; }
+        return identity.translate(req);
+      } },
+      tts: { async *synthesize() {
+        syntheses++;
+        enter();
+        await barrier;
+        yield { pcm16: Buffer.from([1, 2]), sampleRate: 24000, isFinal: true };
+      } },
+    });
+    try {
+      for (let i = 0; i < 1000; i++) {
+        const direction = i % 2 ? "stylist" : "shopper";
+        atTts = !!(i & 2);
+        const action = (["call.stop_voice", "call.pause", "call.end", "call.start"] as const)[(i >> 2) % 4];
+        let release!: () => void;
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        barrier = new Promise<void>(resolve => { release = resolve; });
+        const before = syntheses;
+        await session.handleMessage({ type: "call.start" });
+        await session.handleMessage({ type: "call.greeting_done" });
+        const pending = session.handleMessage({ type: "demo.inject", text: "Previous call", direction });
+        await entered;
+        await session.handleMessage({ type: action });
+        events.length = 0;
+        release();
+        await pending;
+        assert.equal(syntheses - before, Number(atTts), "cancelled text must not trigger synthesis");
+        assert.deepEqual(audio(events), [], "late audio after " + action);
+        assert.ok(!events.some(e => e.type === "turn.final" || e.type === "notice"), "stale result after " + action);
+      }
+      assert.equal(syntheses, 500);
+    } finally { await session.dispose(); }
+  });
+});

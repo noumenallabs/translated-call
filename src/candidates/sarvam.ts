@@ -6,18 +6,17 @@ import { LANG_NAME, SARVAM_CODE, parseReply, type Lang, type TranslateInput } fr
 import { httpJson, type Candidate } from "./types.ts";
 
 const key = () => process.env.SARVAM_API_KEY ?? "";
-const needKey = () => (key() ? null : "SARVAM_API_KEY not set");
-const headers = () => ({ "content-type": "application/json", "api-subscription-key": key() });
+const headers = (key: () => string) => ({ "content-type": "application/json", "api-subscription-key": key() });
 
-function translateApi(name: string, model: string, mode: string): Candidate {
+function translateApi(name: string, model: string, mode: string, getKey = key): Candidate {
   return {
     name,
     kind: "mt",
-    unavailable: needKey,
+    unavailable: () => getKey() ? null : "SARVAM_API_KEY not set",
     async translate(x, signal) {
       const r = await httpJson("https://api.sarvam.ai/translate", {
         method: "POST",
-        headers: headers(),
+        headers: headers(getKey),
         body: JSON.stringify({
           input: x.text,
           source_language_code: SARVAM_CODE[x.src],
@@ -73,6 +72,7 @@ export function chatReply(raw: string, line: string, dst: Lang): string {
 
 /** A mixed Hindi and English line can come back into English as it went in: then it was not translated. */
 function translated(reply: string, dst: Lang): string {
+  if (!reply.trim()) throw new Error("empty translation");
   const words = reply.split(/\s+/);
   if (dst === "en" && words.filter((w) => /[\u0900-\u0D7F]/.test(w)).length > words.length / 4) {
     throw new Error("not translated");
@@ -85,25 +85,38 @@ function translated(reply: string, dst: Lang): string {
   return reply;
 }
 
-export const sarvamChat: Candidate = {
-  name: "sarvam-chat",
-  kind: "llm",
-  unavailable: needKey,
-  async translate(x, signal) {
-    const r = await httpJson("https://api.sarvam.ai/v2/chat/completions", {
-      method: "POST",
-      headers: headers(),
-      body: JSON.stringify({
-        model: process.env.SARVAM_CHAT_MODEL || "sarvam-105b-conversations",
-        messages: [
-          { role: "system", content: translateOnly(x) },
-          { role: "user", content: x.text },
-        ],
-        max_tokens: 1024,
-        temperature: 0,
-        reasoning_effort: null,
-      }),
-    }, signal);
-    return chatReply(String(r.choices?.[0]?.message?.content ?? ""), x.text, x.dst);
-  },
-};
+function chat(getKey = key): Candidate {
+  return {
+    name: "sarvam-chat",
+    kind: "llm",
+    unavailable: () => getKey() ? null : "SARVAM_API_KEY not set",
+    async translate(x, signal) {
+      const r = await httpJson("https://api.sarvam.ai/v2/chat/completions", {
+        method: "POST",
+        headers: headers(getKey),
+        body: JSON.stringify({
+          model: process.env.SARVAM_CHAT_MODEL || "sarvam-105b-conversations",
+          messages: [
+            { role: "system", content: translateOnly(x) },
+            { role: "user", content: x.text },
+          ],
+          max_tokens: 1024,
+          temperature: 0,
+          reasoning_effort: null,
+        }),
+      }, signal);
+      return chatReply(String(r.choices?.[0]?.message?.content ?? ""), x.text, x.dst);
+    },
+  };
+}
+
+export const sarvamChat = chat();
+
+/** All three stages of a call use the same configured account. */
+export function sarvamTranslators(apiKey: string) {
+  const getKey = () => apiKey;
+  return {
+    primary: chat(getKey),
+    fallback: translateApi("sarvam-mayura", "mayura:v1", "classic-colloquial", getKey),
+  };
+}

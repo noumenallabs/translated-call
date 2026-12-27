@@ -194,3 +194,12 @@ test("a half saree is a garment, and half past five is a time", () => {
   assert.equal(said("साढ़े पाँच मीटर", "hi", "⟦N1⟧ metres"), "5.5 metres");
   assert.equal(said("साढ़े पाँच घंटे", "hi", "⟦N1⟧ hours"), "5.5 hours");
 });
+
+test("a preserved marker cannot gain a new quantity or lose its percent unit", () => {
+  const { numbers, masked } = lockNumbers("5% discount", "en");
+  const accepts = (output: string) => checkNumbers(output, numbers, masked, "en", "hi");
+  assert.ok(accepts("⟦N1⟧ प्रतिशत छूट"));
+  assert.ok(accepts("⟦N1⟧% छूट"));
+  assert.equal(accepts("⟦N1⟧ रुपये की छूट"), false);
+  assert.equal(accepts("⟦N1⟧% छूट ३ दिन"), false);
+});

@@ -267,3 +267,9 @@ test("prices said in English words, in any letters, and the ones that stay uncle
     assert.deepEqual([numbers.map((n) => n.value), doubts?.[0]?.options], [values, options], line);
   }
 });
+
+test("a translated discount stays attached to the same locked amount", () => {
+  const { numbers, masked } = lockNumbers("5% off 500 rupees", "en");
+  assert.equal(checkNumbers("⟦N1⟧ पर ⟦N2⟧% छूट", numbers, masked, "en", "hi"), false);
+  assert.equal(checkNumbers("⟦N2⟧ पर ⟦N1⟧% छूट", numbers, masked, "en", "hi"), true);
+});

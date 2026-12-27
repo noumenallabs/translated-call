@@ -15,6 +15,7 @@
     "test": "node --test test/*.test.ts",
     "test:extension": "node --test test/extension/*/*.test.mjs",
     "typecheck": "tsc --noEmit",
+    "start:sarvam": "node --env-file-if-exists=.env src/server.ts --sarvam-only",
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev:mock": "MOCK_MODE=1 node src/server.ts",
     "measure": "node --env-file-if-exists=.env scripts/measure.ts",

@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
-import { sarvamChat, sarvamMayura } from "./candidates/sarvam.ts";
-import { loadConfig, renderTemplate, type AppConfig } from "./config.ts";
+import { sarvamTranslators } from "./candidates/sarvam.ts";
+import { loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
 import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
 import {
   CallSession,
@@ -216,8 +216,7 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
     live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],
     translator: createTranslator({
-      primary: sarvamChat,
-      fallback: sarvamMayura,
+      ...sarvamTranslators(config.sarvamApiKey),
       timeoutMs: config.translatorTimeoutMs,
       storeWords: config.store.storeWords,
     }),
@@ -381,13 +380,15 @@ export function createGatewayServer(
 }
 
 async function main(): Promise<void> {
-  const gateway = createGatewayServer();
+  const sarvamOnly = process.argv.includes("--sarvam-only");
+  const gateway = createGatewayServer({ config: sarvamOnly ? loadSarvamConfig() : loadConfig() });
   const { port } = await gateway.start();
 
   // Privacy: never log keys, transcripts or names.
   console.log(
     JSON.stringify({
       event: "server_started",
+      sarvamOnly,
       port,
       storeId: gateway.config.store.storeId,
       mockMode: gateway.config.mockMode,

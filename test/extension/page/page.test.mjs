@@ -7,7 +7,8 @@ let standIn;
 before(async () => { standIn = await start(); });
 after(() => standIn.close());
 
-describe('page.js', { concurrency: 3 }, () => {
+// Each case measures real-time audio. Concurrent contexts can starve one another.
+describe('page.js', { concurrency: 1 }, () => {
   const near = (value, wanted, what) => assert.ok(Math.abs(value - wanted) < wanted * 0.2, `${what}: ${value.toFixed(4)}, wanted ${wanted}`);
   const silent = (value, what) => assert.ok(value < 0.0003, `${what}: ${value.toFixed(5)}, wanted silence`);
 
@@ -176,6 +177,12 @@ describe('page.js', { concurrency: 3 }, () => {
     await wa.forget();
     await wait(300);
     assert.deepEqual([...new Set((await wa.said('audio')).map((m) => m.from))], ['customer'], 'muted');
+
+    await wa.run(() => wa.mute(undefined));
+    await wait(100);
+    await wa.forget();
+    await wait(300);
+    assert.deepEqual([...new Set((await wa.said('audio')).map((m) => m.from))], ['customer'], 'unknown mute');
 
     await wa.tell('translate', { on: false });
     await wait(100);
@@ -358,7 +365,9 @@ describe('page.js', { concurrency: 3 }, () => {
     await wait(100);
     const [connected, over] = await wa.said('call');
     assert.deepEqual([connected.state, over.state, over.id], ['connected', 'none', null]);
-    assert.match(connected.id, /^guess-/);
+    assert.equal(connected.id, null);
+    assert.equal(connected.muted, true);
+    assert.equal((await wa.said('audio')).some((m) => m.from === 'owner'), false);
   });
 
   check('says so when WhatsApp ends up with the real microphone', {}, async (wa) => {
@@ -380,9 +389,26 @@ describe('page.js', { concurrency: 3 }, () => {
   check('a voice note recorded while it rings keeps the voice, a call microphone does not', {}, async (wa) => {
     await wa.run(() => wa.setCall('A', 3));
     await wa.tell('translate', { on: true });
-    await wa.run(() => wa.capture(navigator.mediaDevices, { audio: true }));
+    // Plain audio uses Chrome's automatic gain control. Compare with the actual microphone
+    // in the same time window, since its gain can differ from the test file's amplitude.
+    await wa.run(async () => {
+      await wa.capture(navigator.mediaDevices, { audio: true });
+      wa.reference = [];
+      wa.referenceNode = new AudioWorkletNode(wa.captureContext, 'recorder', { numberOfOutputs: 0 });
+      wa.referenceNode.port.onmessage = (e) => wa.reference.push(e.data);
+      wa.referenceSource = wa.captureContext.createMediaStreamSource(new MediaStream([wa.real[0]]));
+      wa.referenceSource.connect(wa.referenceNode);
+    });
     await wait(200);
-    near(steady(await wa.hear('customer'), MIC), 0.3, 'owner in a voice note');
+    await wa.run(() => { wa.reference.length = wa.customer.length = 0; });
+    await wait(400);
+    const [raw, note] = await wa.run(() => {
+      wa.referenceSource.disconnect();
+      return [wa.reference.flat(), wa.customer.flat()];
+    });
+    const input = steady(raw, MIC);
+    assert.ok(input > 0.1, 'the test microphone must be audible');
+    near(steady(note, MIC), input, 'owner in a voice note');
     await wa.run(() => wa.capture());
     await wait(200);
     silent(loudness(await wa.hear('customer'), MIC), 'owner in the call');

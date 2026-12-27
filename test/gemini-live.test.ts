@@ -176,6 +176,16 @@ describe("CallSession with a live engine", () => {
     assert.deepEqual(right.map((e) => e.isFinal), [false, true]);
     assert.equal(right[0]!.turnId, right[1]!.turnId);
 
+    // A lost negation must not reach the customer, even when the price is correct.
+    events.length = 0;
+    g.say(ws, { inputTranscription: { text: "Do not pay 500" } });
+    g.say(ws, { outputTranscription: { text: "500 रुपये दीजिए" } });
+    g.say(ws, g.audio(loud));
+    await until(() => events.some((e) => e.type === "turn.final"));
+    assert.deepEqual(events.filter((e) => e.type === "tts.audio").map((e) => e.isFinal), [true]);
+    assert.ok(events.some((e) => e.type === "notice" && e.reason === "meaning"));
+    assert.ok(!events.some((e) => e.type === "notice" && e.reason === "number"));
+
     // Pausing closes both Gemini sessions; resuming opens new ones.
     await session.handleMessage({ type: "call.pause", paused: true });
     await until(() => g.sockets.every((x) => x.ws.readyState === x.ws.CLOSED));
