@@ -37,7 +37,7 @@ import type {
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
-import { isOpen, join } from "./line.ts";
+import { cutPrice, isOpen, join } from "./line.ts";
 import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
@@ -356,7 +356,17 @@ const HOLD_SPEAKING_MS = 6_000;
 /** Pieces of one line, at most. */
 const MAX_PIECES = 4;
 
-type HeldLine = { text: string; lang: Lang; pieces: number; timer?: NodeJS.Timeout };
+type HeldLine = { text: string; lang: Lang; pieces: number; unclear: boolean; timer?: NodeJS.Timeout };
+
+/** A whole line waiting to be translated. `unclear`: a pause cut a price in it, and it is not to be guessed. */
+type WaitingLine = { text: string; unclear: boolean };
+
+/** Speech this loud (16-bit RMS), this much of it, should come back as words. */
+const LOUD_RMS = 650;
+const SPOKE_MS = 1_200;
+/** Words are expected by this long after the voice stops, or after it starts when it doesn't stop. */
+const WORDS_AFTER_QUIET_MS = 5_000;
+const WORDS_AFTER_START_MS = 16_000;
 
 export class CallSession {
   private readonly store: StoreConfig;
@@ -436,7 +446,9 @@ export class CallSession {
     startedWaitingAt: number;
   } | null = null;
 
-  private pendingQueue: Record<Direction, string[]> = {
+  /** The owner's speech that no words have come back for yet. */
+  private unworded = { loudMs: 0, since: 0, last: 0 };
+  private pendingQueue: Record<Direction, WaitingLine[]> = {
     shopper: [],
     stylist: [],
   };
@@ -994,6 +1006,7 @@ export class CallSession {
         this.lastCustomerText = null;
         this.shopperSpeaking = false;
         this.liveFailed.clear();
+        this.wordsCame();
 
         this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
         this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
@@ -1103,6 +1116,7 @@ export class CallSession {
         if (!this.callActive) return;
         this.paused = typeof msg.paused === "boolean" ? msg.paused : !this.paused;
         if (this.paused) {
+          this.wordsCame();
           this.dropLines();
           this.shopperSpeaking = false;
           this.closeLiveStreams();
@@ -1150,6 +1164,8 @@ export class CallSession {
         if (!msg.pcmBase64) return;
         const pcmBuf = Buffer.from(msg.pcmBase64, "base64");
         if (pcmBuf.length === 0) return;
+
+        if (msg.direction === "stylist" && this.stylistStream) this.expectWords(pcmBuf, msg.sampleRate);
 
         const stream =
           this.liveStreams[msg.direction] ??
@@ -1349,7 +1365,33 @@ export class CallSession {
     });
   }
 
+  private wordsCame(): void {
+    this.unworded = { loudMs: 0, since: 0, last: 0 };
+  }
+
+  /** The speech service can hear a whole sentence and give nothing back. The owner has to be told. */
+  private expectWords(pcm: Buffer, sampleRate: number): void {
+    const now = this.now();
+    const samples = Math.floor(pcm.length / 2);
+    let sum = 0;
+    for (let i = 0; i < samples; i++) sum += pcm.readInt16LE(i * 2) ** 2;
+    const heard = this.unworded;
+    // A cough or a knock is not speech, and doesn't add up to it over a long while.
+    if (heard.loudMs < SPOKE_MS && now - heard.last > WORDS_AFTER_QUIET_MS) this.wordsCame();
+    if (Math.sqrt(sum / samples) >= LOUD_RMS) {
+      this.unworded.loudMs += (samples / sampleRate) * 1000;
+      this.unworded.since ||= now;
+      this.unworded.last = now;
+    }
+    const { loudMs, since, last } = this.unworded;
+    if (loudMs < SPOKE_MS || (now - last < WORDS_AFTER_QUIET_MS && now - since < WORDS_AFTER_START_MS)) return;
+    this.wordsCame();
+    this.emit({ type: "tick", kind: "alert" });
+    this.emit({ type: "notice", level: "warn", code: "not_heard", message: "No words came back for that speech.", direction: "stylist" });
+  }
+
   private async handleSttEvent(ev: SttEvent): Promise<void> {
+    if (ev.direction === "stylist" && (ev.type === "partial" || ev.type === "final")) this.wordsCame();
     if (this.disposed || !this.callActive || this.paused) return;
 
     // Greeting gate: drop/block shopper events until greeting finishes!
@@ -1447,7 +1489,12 @@ export class CallSession {
         const lang = (ev.language && langOfCode(ev.language)) || (ev.direction === "shopper" ? this.shopperLang : this.stylistLang);
         const held = this.held[ev.direction];
         clearTimeout(held?.timer);
-        const line: HeldLine = { text: held ? join(held.text, text, lang) : text, lang, pieces: (held?.pieces ?? 0) + 1 };
+        const line: HeldLine = {
+          text: held ? join(held.text, text, lang) : text,
+          lang,
+          pieces: (held?.pieces ?? 0) + 1,
+          unclear: held ? held.unclear || cutPrice(held.text, text, lang) : false,
+        };
         this.held[ev.direction] = line;
         if (this.holdMs > 0 && line.pieces < MAX_PIECES && isOpen(line.text, lang)) {
           this.hold(ev.direction, this.holdMs);
@@ -1484,9 +1531,9 @@ export class CallSession {
       this.customerHeardAt = this.now();
     }
 
-    // Queue lines in the same direction and merge if another arrives while processing.
+    // Lines of one direction queue while one is processed.
     const waiting = this.pendingQueue[direction];
-    waiting.push(held.text);
+    waiting.push({ text: held.text, unclear: held.unclear });
     if (waiting.length > MAX_WAITING_LINES) {
       waiting.shift();
       this.emitFailure("translation_failed", direction);
@@ -1508,14 +1555,34 @@ export class CallSession {
         this.callGen === gen &&
         this.flushingDirection === flushing
       ) {
-        // Merge any queued lines in the same direction (SPEC 7.5).
-        const mergedText = this.pendingQueue[direction].splice(0).join(" ").trim();
-        if (!mergedText) continue;
-        await this.processFinalTurn(direction, mergedText, gen);
+        const line = this.takeLines(direction);
+        if (!line.text) continue;
+        await this.processFinalTurn(direction, line.text, gen, line.unclear);
       }
     } finally {
       flushing[direction] = false;
     }
+  }
+
+  /**
+   * The next of the waiting lines, merged with those after it (SPEC 7.5). A price that isn't clear drops its whole
+   * line, so a line that has one, or would get one by the merge, goes alone and doesn't take the others with it.
+   */
+  private takeLines(direction: Direction): WaitingLine {
+    const lang: Lang = direction === "shopper" ? this.shopperLang : (this.ownerSpoke ?? this.stylistLang);
+    const clear = (text: string) => !lockNumbers(text, lang).doubts?.length;
+    const waiting = this.pendingQueue[direction];
+    const line = { ...waiting.shift()! };
+    while (!line.unclear && clear(line.text) && waiting.length && !waiting[0].unclear && clear(waiting[0].text)) {
+      const both = `${line.text} ${waiting[0].text}`;
+      if (!clear(both)) {
+        if (!cutPrice(line.text, waiting[0].text, lang)) break;
+        line.unclear = true;
+      }
+      line.text = both;
+      waiting.shift();
+    }
+    return { text: line.text.trim(), unclear: line.unclear };
   }
 
   /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
@@ -1552,6 +1619,7 @@ export class CallSession {
     direction: Direction,
     sourceText: string,
     gen = this.callGen,
+    unclear = false,
   ): Promise<void> {
     if (this.disposed || !this.callActive || this.callGen !== gen) return;
     const voiceGen = this.voiceGen;
@@ -1646,7 +1714,7 @@ export class CallSession {
     }
 
     // A price that can be read in two ways, like "four five", is not spoken: the owner is told to have it said again.
-    if (lockNumbers(sourceText, srcLang).doubts?.length) {
+    if (unclear || lockNumbers(sourceText, srcLang).doubts?.length) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,

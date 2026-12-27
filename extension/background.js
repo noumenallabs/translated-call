@@ -574,6 +574,9 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
     case 'live_unavailable':
       note('Gemini failed. Using Sarvam');
       break;
+    case 'not_heard':
+      note("Didn't catch that. Say it again");
+      break;
     case 'price_unclear':
       note(direction === 'shopper' ? 'Price not clear. Ask them again' : 'Not said. Say the price again');
       break;

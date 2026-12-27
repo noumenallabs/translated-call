@@ -16,6 +16,10 @@ const DEFAULT_REPLAY_BUFFER_MS = 3000;
 const DEFAULT_KEEPALIVE_MS = 25000;
 const DEFAULT_SILENCE_RMS_THRESHOLD = 300;
 const DEFAULT_SILENCE_MS = 600;
+/** Without a connection for this long, the service is out of reach and the owner gets their own voice back. */
+const DEFAULT_GIVE_UP_MS = 6000;
+/** Audio that stops this long in the middle of speech, as on muting, will not bring the pause that ends the line. */
+const AUDIO_GAP_MS = 700;
 const FATAL_CLOSE_CODES = new Set([4000]);
 // Sent after 60 s without audio, e.g. while the owner is muted. Connecting again waits for audio.
 const IDLE = 1008;
@@ -51,6 +55,8 @@ export type CreateSarvamSttOptions = {
   refusedDelaysMs?: number[];
   replayBufferMs?: number;
   keepaliveMs?: number;
+  /** How long to go on trying to connect. */
+  giveUpMs?: number;
   silenceRmsThreshold?: number;
   now?: () => number;
   createWebSocket?: (url: string, protocols: string[]) => WebSocketLike;
@@ -115,6 +121,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
     replayBufferMs = DEFAULT_REPLAY_BUFFER_MS,
     keepaliveMs = DEFAULT_KEEPALIVE_MS,
     silenceRmsThreshold = DEFAULT_SILENCE_RMS_THRESHOLD,
+    giveUpMs = DEFAULT_GIVE_UP_MS,
     now = () => Date.now(),
     createWebSocket = (url, protocols) => new WebSocket(url, protocols) as unknown as WebSocketLike,
   } = opts;
@@ -145,6 +152,8 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let speechActive = false;
       let speechStartMs: number | null = null;
       let shortPause = false;
+      let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
+      let gapTimer: ReturnType<typeof setTimeout> | null = null;
 
       const emit = (event: SttEvent) => {
         if (!closed) onEvent(event);
@@ -269,8 +278,47 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         }
       };
 
+      const stopGivingUp = () => {
+        if (giveUpTimer) clearTimeout(giveUpTimer);
+        giveUpTimer = null;
+      };
+
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        clearKeepalive();
+        clearHardCapTimer();
+        stopGivingUp();
+        if (gapTimer) clearTimeout(gapTimer);
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        replayBuffer.length = 0;
+        replayBytes = 0;
+        resetTurnState();
+        const socket = ws;
+        ws = null;
+        if (socket) {
+          try {
+            if (socket.readyState === 1) {
+              socket.send(JSON.stringify({ event: "end" }));
+            }
+            socket.close(1000, "client_close");
+          } catch {
+            // ignore close errors
+          }
+        }
+      };
+
       const connect = () => {
         if (closed) return;
+        // Runs over every try until one opens: a try may also just hang.
+        giveUpTimer ??= setTimeout(() => {
+          emit({ type: "error", direction, error: "ws_closed_unreachable" });
+          close();
+        }, giveUpMs);
+        giveUpTimer.unref?.();
         // The owner's words are taken as said, because the owner names the prices: otherwise "eighteen five" arrives
         // as 185. The customer's are not, because that drops the question marks, and their questions come without
         // the words that would still mark them.
@@ -293,6 +341,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         socket.addEventListener("open", () => {
           if (closed || ws !== socket) return;
           openedAt = now();
+          stopGivingUp();
           // What was said while connecting: the first words of the call, or those during a drop.
           pruneReplayBuffer(openedAt);
           for (const frame of replayBuffer) {
@@ -326,6 +375,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           if (openedAt !== null && now() - openedAt >= WORKED_AFTER_MS) refusals = 0;
           if (code === IDLE) {
             idle = true;
+            stopGivingUp();
             resetTurnState();
             return;
           }
@@ -346,6 +396,11 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           if (closed) return;
           let buf = toPcmBuffer(pcm16);
           if (buf.length === 0) return;
+          if (gapTimer) clearTimeout(gapTimer);
+          gapTimer = setTimeout(() => {
+            if (!closed && speechActive) endTurn();
+          }, AUDIO_GAP_MS);
+          gapTimer.unref?.();
           const allZero = buf.length <= ZERO_FRAME.length
             ? buf.equals(ZERO_FRAME.subarray(0, buf.length))
             : buf.every((byte) => byte === 0);
@@ -389,31 +444,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           endTurn();
         },
 
-        close(): void {
-          if (closed) return;
-          closed = true;
-          clearKeepalive();
-          clearHardCapTimer();
-          if (reconnectTimer) {
-            clearTimeout(reconnectTimer);
-            reconnectTimer = null;
-          }
-          replayBuffer.length = 0;
-          replayBytes = 0;
-          resetTurnState();
-          const socket = ws;
-          ws = null;
-          if (socket) {
-            try {
-              if (socket.readyState === 1) {
-                socket.send(JSON.stringify({ event: "end" }));
-              }
-              socket.close(1000, "client_close");
-            } catch {
-              // ignore close errors
-            }
-          }
-        },
+        close,
       };
     },
   };
