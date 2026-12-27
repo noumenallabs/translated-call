@@ -6,6 +6,7 @@ const SERVER = 'ws://127.0.0.1:8080/ws';
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
+const VOICES = ['female', 'male'];
 const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate', 'sarvam'];
 
 const SECOND = 1000;
@@ -23,7 +24,7 @@ const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en', model: MODELS[0] }; // everything chosen in the popup
+const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0] }; // everything chosen in the popup
 let unavailable = []; // customer languages the translator says it can't do
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
@@ -38,7 +39,7 @@ let attempts = 0;
 let retryTimer, patienceTimer, noteTimer;
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'model']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
@@ -116,11 +117,12 @@ function fromRelay(port, m) {
   }
 }
 
-function setLangs({ customerLang, ownerLang, model }) {
+function setLangs({ customerLang, ownerLang, voice, model }) {
   const before = Object.values(langs).join();
   if (MODELS.includes(model)) langs.model = model;
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
+  if (VOICES.includes(voice)) langs.voice = voice;
   return before !== Object.values(langs).join();
 }
 
@@ -393,10 +395,10 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
-  const { customerLang, ownerLang } = langs;
+  const { customerLang, ownerLang, voice } = langs;
   const chosen = model();
   if (pair?.customerLang === customerLang) {
-    if (pair.ownerLang === ownerLang && pair.model === chosen) return;
+    if (pair.ownerLang === ownerLang && pair.voice === voice && pair.model === chosen) return;
   }
   if (pair) {
     send({ type: 'call.end' });
@@ -405,13 +407,14 @@ function startSession() {
     else toPage({ type: 'stop' });
     link.voices.clear();
   }
-  link.pair = { customerLang, ownerLang, model: chosen };
+  link.pair = { customerLang, ownerLang, voice, model: chosen };
   link.open = false;
   link.quiet = false;
   call.customerAt = Date.now();
   send({
     type: 'call.start',
     pair: { shopper: customerLang, stylist: ownerLang },
+    stylistGender: voice,
     model: chosen,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
