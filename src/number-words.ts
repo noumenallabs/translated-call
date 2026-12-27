@@ -211,7 +211,7 @@ const READY = new Map<NativeLang, Ready>();
  * scripts have the same letters at the same places of their Unicode blocks.
  */
 export function sounds(word: string): string {
-  const letters = [...word.normalize("NFC").replace(/[\u200C\u200D]/g, "")]
+  const letters = [...word.normalize("NFC").replace(/[\u200C\u200D'’]/g, "")]
     .map((c) => ({ c, code: c.codePointAt(0)!, at: c.codePointAt(0)! & 0x7f }))
     // Marks that are often left out: nasal dot, nukta, Punjabi addak.
     .filter((x) => !isIndic(x.code) || !(x.at === 0x01 || x.at === 0x3c || (x.at === 0x71 && x.code < 0xa80)));
