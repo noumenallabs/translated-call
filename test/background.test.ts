@@ -679,6 +679,7 @@ it("asks which price was meant, and says nothing before the answer", async () =>
 
   server.hears("stylist", "I can give it for eighteen five.");
   const again = await asked();
+  tab.say("customer"); // still there
   tab.send({ type: "price", id: again.id, value: null });
   await until(() => tab.last("state")!.problem === "Not said. Say the price again", "what to do");
   assert.equal(tab.last("state")!.lines.at(-1).lost, true);
