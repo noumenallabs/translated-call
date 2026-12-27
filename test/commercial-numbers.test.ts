@@ -1,3 +1,4 @@
+import { sameAnswer } from "../src/meaning.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { sameNumbers } from "../src/session.ts";
@@ -74,4 +75,10 @@ test("winning hedge cancels the outstanding request", async () => {
   const result = await createTranslator({ primary, fallback, hedgeMs: 1 }).translate({ text: "hello", src: "en", dst: "hi", direction: "stylist", speakerGender: "female", listenerGender: "female", context: [] });
   assert.equal(result.translatedText, "नमस्ते");
   assert.equal(aborted, true);
+});
+
+test("an ordinary line is not held as if it had lost a \"not\"", () => {
+  assert.ok(sameAnswer("मैं ₹3,500 दे सकती हूँ।", "నేను ₹3,500 ఇవ్వగలను.", "hi", "te"));
+  assert.ok(sameAnswer("इसमें कोई दाग तो नहीं है?", "ఇందులో ఏమైనా మచ్చ ఉందా?", "hi", "te"));
+  assert.ok(!sameAnswer("मैं ₹3,500 नहीं दे सकती।", "నేను ₹3,500 ఇవ్వగలను.", "hi", "te"));
 });
