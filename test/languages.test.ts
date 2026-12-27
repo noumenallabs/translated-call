@@ -48,7 +48,7 @@ test("every owner and customer pair works both ways, each side in its own langua
       await say("stylist", DEMO_LINES[owner].price);
 
       const label = `${owner}/${customer}`;
-      assert.deepEqual(sttCodes, { stylist: "auto", shopper: sttCode(customer) }, label);
+      assert.deepEqual(sttCodes, { stylist: owner === "te" ? "te-IN" : "auto", shopper: sttCode(customer) }, label);
       const turns = events.filter((e) => e.type === "turn.final");
       assert.deepEqual(
         turns.map((t) => t.displayText),

@@ -1,3 +1,4 @@
+import { isOpen, join } from "../src/line.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Lang } from "../src/languages.ts";
@@ -266,4 +267,75 @@ test("prices said in English words, in any letters, and the ones that stay uncle
     const { numbers, doubts } = lockNumbers(line, lang);
     assert.deepEqual([numbers.map((n) => n.value), doubts?.[0]?.options], [values, options], line);
   }
+});
+
+test("a price the speech service wrote down wrongly is not spoken", () => {
+  const held: Array<[string, Lang]> = [
+    ["4-5 में पक्का कर दीजिए।", "hi"],
+    ["Give it for 4-5.", "en"],
+    ["దీని చివరి ధర 45.", "te"],
+    ["The last price is 45.", "en"],
+    ["क्या आप इसे 2000? ₹800 में देंगे?", "hi"],
+    ["क्या आप इसे 185 में देंगे?", "hi"],
+    ["मेरा budget 125 है।", "hi"],
+    ["68 में दे दीजिए।", "hi"],
+    ["दूसरी दुकान पर 22-5 की price है।", "hi"],
+  ];
+  for (const [line, lang] of held) assert.ok(lockNumbers(line, lang).doubts?.length, line);
+  const spokenLines: Array<[string, Lang]> = [
+    ["4-5 दिन लगेंगे।", "hi"],
+    ["The price of these 25 pieces is fine.", "en"],
+    ["Price is the same for size 38.", "en"],
+    ["दाम पर 10% कम है।", "hi"],
+    ["The price is ₹45.", "en"],
+    ["The price is 450.", "en"],
+    ["मेरा budget 650 तक है।", "hi"],
+    ["मैं 950 से ज़्यादा नहीं दे सकती।", "hi"],
+    ["मुझे 25 पीस चाहिए, दाम बताइए।", "hi"],
+    ["क्या आप इसे ₹2,800 में देंगे?", "hi"],
+    ["500-600 वाली दिखाइए, दाम बताइए।", "hi"],
+  ];
+  for (const [line, lang] of spokenLines) assert.equal(lockNumbers(line, lang).doubts, undefined, line);
+});
+
+test("a price the speech service wrote down wrongly is not spoken", () => {
+  const held: Array<[string, Lang]> = [
+    ["4-5 में पक्का कर दीजिए।", "hi"],
+    ["Give it for 4-5.", "en"],
+    ["దీని చివరి ధర 45.", "te"],
+    ["The last price is 45.", "en"],
+    ["क्या आप इसे 2000? ₹800 में देंगे?", "hi"],
+    ["क्या आप इसे 185 में देंगे?", "hi"],
+    ["मेरा budget 125 है।", "hi"],
+    ["68 में दे दीजिए।", "hi"],
+    ["दूसरी दुकान पर 22-5 की price है।", "hi"],
+  ];
+  for (const [line, lang] of held) assert.ok(lockNumbers(line, lang).doubts?.length, line);
+  const spokenLines: Array<[string, Lang]> = [
+    ["4-5 दिन लगेंगे।", "hi"],
+    ["The price of these 25 pieces is fine.", "en"],
+    ["Price is the same for size 38.", "en"],
+    ["दाम पर 10% कम है।", "hi"],
+    ["The price is ₹45.", "en"],
+    ["The price is 450.", "en"],
+    ["मेरा budget 650 तक है।", "hi"],
+    ["मैं 950 से ज़्यादा नहीं दे सकती।", "hi"],
+    ["मुझे 25 पीस चाहिए, दाम बताइए।", "hi"],
+    ["क्या आप इसे ₹2,800 में देंगे?", "hi"],
+    ["500-600 वाली दिखाइए, दाम बताइए।", "hi"],
+  ];
+  for (const [line, lang] of spokenLines) assert.equal(lockNumbers(line, lang).doubts, undefined, line);
+});
+
+test("a price cut by a pause that was taken for a question", () => {
+  assert.equal(isOpen("क्या आप इसे 2000?", "hi"), true);
+  assert.equal(join("It's 2000.", "800 rupees.", "en"), "It's ₹2,800.");
+  assert.equal(isOpen("क्या आप इसे देंगे?", "hi"), false);
+  assert.equal(isOpen("Is it 2500?", "en"), false);
+  assert.equal(join("क्या आप इसे 2000?", "₹800 में देंगे?", "hi"), "क्या आप इसे ₹2,800 में देंगे?");
+  assert.equal(join("Is it 2000?", "800 is too little.", "en"), "Is it 2000? 800 is too little.");
+});
+
+test("thousand as the speech service spells it in Telugu", () => {
+  assert.deepEqual(values("సెవెన్ థౌసండ్ ఫైవ్ హండ్రెడ్"), [7500]);
 });

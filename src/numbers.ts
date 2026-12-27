@@ -46,6 +46,7 @@ export function normKey(s: string): string {
     .normalize("NFD")
     .replace(/\u093C/g, "")
     .replace(/\u0901/g, "\u0902")
+    .replace(/(?<=[\u0980-\u09FF])['’]/g, "") // Bengali দু'হাজার is দুহাজার
     .normalize("NFC")
     .toLowerCase();
 }
@@ -155,7 +156,7 @@ const EN_IN_SCRIPT: [string, number, boolean?][] = [
 for (const [w, v, a] of EN_IN_SCRIPT) unit(w, v, a ?? false);
 const ENGLISH = new Set([...EN, ...EN_IN_SCRIPT.flatMap(([w]) => w.split("|"))].map(normKey));
 scale("हंड्रेड|हण्ड्रेड|హండ్రెడ్", 100);
-scale("थाउजेंड|थाउज़ेंड|थाउज़ंड|థౌజండ్|థౌజెండ్|థౌజండ్స్", 1000);
+scale("थाउजेंड|थाउज़ेंड|थाउज़ंड|థౌజండ్|థౌజెండ్|థౌసండ్|థౌసెండ్|థౌజండ్స్", 1000);
 scale("లక్షా", 100000); // "లక్షా ఇరవై వేలు" is 1,20,000
 
 // Case and other endings that fuse onto Telugu number words: వేలకి, రోజుల్లో, వందలో.
@@ -288,7 +289,7 @@ const toAsciiDigits = (s: string) =>
   });
 
 function tokenize(text: string): Token[] {
-  const re = /(?:₹\s?|\bRs\.?\s?)?\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?|[\p{L}\p{M}\u200C\u200D]+|-/gu;
+  const re = /(?:₹\s?|\bRs\.?\s?)?\p{Nd}[\p{Nd},]*(?:\.\p{Nd}+)?|(?:[\p{L}\p{M}\u200C\u200D]|(?<=[\u0980-\u09FF])['’](?=[\u0980-\u09FF]))+|-/gu;
   const out: Token[] = [];
   for (const m of text.matchAll(re)) {
     const t = m[0];
@@ -549,7 +550,7 @@ export function lockNumbers(text: string, lang?: Lang): LockResult {
     cursor = end;
   }
   masked += text.slice(cursor);
-  const doubts = findDoubts(groups, toks, text);
+  const doubts = [...findDoubts(groups, toks, text), ...misheardPrices(groups, toks, text)];
   return { masked, numbers, ...(doubts.length ? { doubts } : {}), ...(unsure || range ? { unsure: true } : {}), ...(range && !unsure ? { rangeOnly: true } : {}) };
 }
 
@@ -593,6 +594,46 @@ function findDoubts(groups: Group[], toks: Token[], text: string): Doubt[] {
     const after = toks[last.to];
     if (isUnitNoun(after) && !MONEY.test(after.text) && near(last, { from: last.to } as Group)) continue; // "size 38 two pieces"
     doubts.push({ start: toks[run[0].from].start, end: toks[last.to - 1].end, options: asOnePrice(values) });
+  }
+  return doubts;
+}
+
+// Words that say a price is being talked about, and words that make a small number something else.
+const PRICE_WORDS = "price rate cost final last budget बजट బడ్జెట్ रेट दाम कीमत क़ीमत भाव प्राइस फाइनल लास्ट आखिरी ధర రేట్ ప్రైస్ ఫైనల్ లాస్ట్ किंमत விலை ரேட் ಬೆಲೆ ರೇಟ್ വില റേറ്റ് দাম রেট ભાવ કિંમત ਕੀਮਤ ਰੇਟ ਭਾਅ ଦାମ ଦର".split(" ").map(normKey);
+const SIZE_NAMES = "size number साइज़ साइज नंबर సైజు సైజ్ నంబర్ அளவு சைஸ் ಸೈಜ್ സൈസ് সাইজ સાઇઝ ਸਾਈਜ਼ ସାଇଜ୍".split(" ").map(normKey);
+/** "68 में दे दीजिए": the number is what is to be paid. */
+const ASKED_FOR = /^\s*(में|पर)\s+(\S+\s+)?(दे|दी|दो|दूँ|दूं)/;
+const startsAny = (t: Token, words: string[]) => !t.digit && words.some((w) => normKey(t.text).startsWith(w));
+
+/** Where in the line a price was probably written down wrongly, or cut in two by the speech service. */
+function misheardPrices(groups: Group[], toks: Token[], text: string): Doubt[] {
+  const doubts: Doubt[] = [];
+  const sized = (at: number) => toks.filter((t) => t.end <= at).slice(-3).some((t) => startsAny(t, SIZE_NAMES));
+  // "Four five" is written "4-5". With nothing counted after it, it is as likely 4,500.
+  for (const m of text.matchAll(/(?<![\p{Nd}.,₹])([2-9])\s?[-–]\s?([2-9])(?![\p{Nd},%]|\.\p{Nd})/gu)) {
+    const next = toks.find((t) => t.start >= m.index + m[0].length);
+    if (isUnitNoun(next) || sized(m.index)) continue;
+    doubts.push({ start: m.index, end: m.index + m[0].length, options: asOnePrice([Number(m[1]), Number(m[2])]) });
+  }
+  // "22-5" is "twenty two five" written down.
+  for (const m of text.matchAll(/(?<![\p{Nd}.,₹])\p{Nd}{2}[-–:]0?[2-9](?![\p{Nd},%]|\.\p{Nd})/gu)) {
+    const next = toks.find((t) => t.start >= m.index + m[0].length);
+    if (!isUnitNoun(next) && !sized(m.index)) doubts.push({ start: m.index, end: m.index + m[0].length, options: [] });
+  }
+  // The speech service writes "six eight" as 68 and "one eighty five" or "eighteen five" as 185. Where a price is
+  // meant, a small or uneven number with no "rupees" may be either, so it is said again.
+  for (const g of groups) {
+    const start = toks[g.from].start, end = toks[g.to - 1].end, next = toks[g.to], n = g.value;
+    if (!toks[g.from].digit || g.to !== g.from + 1 || g.currency || !Number.isInteger(n) || !(n >= 10 && (n < 100 || (n < 1000 && n % 50 !== 0)))) continue;
+    if (isUnitNoun(next) || /^\s*%/.test(text.slice(end)) || sized(start)) continue;
+    if (toks.some((t) => startsAny(t, PRICE_WORDS)) || ASKED_FOR.test(text.slice(end))) doubts.push({ start, end, options: [] });
+  }
+  // "2000? ₹800": one price with a pause the speech service took for a question. It may also be two, so say neither.
+  for (let k = 0; k + 1 < groups.length; k++) {
+    const [a, b] = [groups[k], groups[k + 1]];
+    if (a.value % 1000 !== 0 || a.value === 0 || b.value < 100 || b.value > 999) continue;
+    if (!/^\s*[?？]\s*(?:₹|Rs\.?)?\s*$/.test(text.slice(toks[a.to - 1].end, toks[b.from].start))) continue;
+    doubts.push({ start: toks[a.from].start, end: toks[b.to - 1].end, options: [a.value + b.value] });
   }
   return doubts;
 }

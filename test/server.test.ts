@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import WebSocket from "ws";
 import { loadConfig } from "../src/config.ts";
+import { createMockVendors } from "../src/vendors/mock.ts";
+import { createTranslator } from "../src/vendors/translator.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
 import type { ServerEvent } from "../src/session.ts";
 
@@ -138,6 +140,40 @@ describe("server on the owner's computer", () => {
       assert.equal(/சுனிதா|18,500/.test(stats), false);
     } finally {
       ws.close();
+    }
+  });
+
+  it("logs what was heard and spoken as counts, without the words", async () => {
+    const mock = createMockVendors();
+    const own = createGatewayServer({
+      config: loadConfig({ PORT: "0", MOCK_MODE: "1", METRICS_DIR: metricsDir }),
+      vendors: { stt: mock.stt, tts: mock.tts, translator: createTranslator({ primary: mock.primaryTranslator }) },
+    });
+    const shared = port;
+    ({ port } = await own.start());
+    const { ws, events } = await openWs();
+    const send = (m: object) => ws.send(JSON.stringify(m));
+    try {
+      send({ type: "call.start", pair: { shopper: "ta", stylist: "te" } });
+      send({ type: "call.greeting_done" });
+      send({ type: "ping" }); // the call is under way once this is answered
+      await waitForEvent(events, (e) => e.type === "pong", "pong");
+      mock.inject("stylist", "దీని ధర ₹18,500 మాత్రమే అండి");
+      await waitForEvent(events, (e) => e.type === "tts.audio" && e.direction === "shopper" && e.isFinal, "voice");
+      send({ type: "client.debug", stats: {} });
+      let line = "";
+      for (let i = 0; i < 100 && !line; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        line = existsSync(join(metricsDir, "debug.jsonl")) ? readFileSync(join(metricsDir, "debug.jsonl"), "utf8") : "";
+      }
+      const { stylist } = JSON.parse(line.trim().split("\n").at(-1)!).server.heard;
+      assert.equal(stylist.finals, 1);
+      assert.ok(stylist.chars > 0 && stylist.saidChars > 0 && stylist.voiceMs > 0, JSON.stringify(stylist));
+      assert.equal(/ధర|18,500/.test(line), false);
+    } finally {
+      ws.close();
+      await own.close();
+      port = shared;
     }
   });
 });

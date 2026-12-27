@@ -404,11 +404,12 @@ it("gives the voice back when the server stays away mid-call", async () => {
 it("picks the call up after Chrome restarts the worker, without greeting again", async () => {
   const server = await startServer();
   const { worker, tab } = await startCall(server);
+  // The server's id arrives in a message of its own, which may still be on its way.
+  await until(() => worker.storage.session.call?.serverId, "the server's id for the call");
   worker.kill();
   assert.deepEqual(worker.storage.session, {
     call: { id: "call-1", on: true, serverId: worker.storage.session.call.serverId },
   });
-  assert.ok(worker.storage.session.call.serverId);
 
   const next = startWorker(server.port, worker.storage);
   const again = next.open();

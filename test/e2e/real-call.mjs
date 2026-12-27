@@ -51,6 +51,11 @@ const LINES = [
   { from: 'owner', name: 'hello-Puck', text: 'Hello.', dir: OPENERS },
   { from: 'owner', name: 'intro2-asha-en', text: "Good morning ma'am, I'm Asha from the shop." },
 ];
+// MIC_NOISE and LINE_NOISE add room noise to the laptop microphone and to the customer's phone. ECHO plays the owner's
+// words into the customer's phone too, this much as loud, as when the two phones are in one room.
+const MIC_NOISE = Number(process.env.MIC_NOISE ?? 0.01);
+const LINE_NOISE = Number(process.env.LINE_NOISE ?? 0.002);
+const ECHO = Number(process.env.ECHO ?? 0);
 const only = process.env.LINES?.split(',').map(Number);
 const lines = LINES.map((l, i) => ({ ...l, n: i + 1 })).filter((l) => !only || only.includes(l.n));
 
@@ -108,7 +113,7 @@ async function clip(line) {
 }
 
 /** Runs in the page before the stand-in: a microphone that plays what it is given, and a phone line that does too. */
-function speakers() {
+function speakers(micNoise) {
   if (window.opener) return;
   const code = `
     class Feed extends AudioWorkletProcessor {
@@ -136,7 +141,7 @@ function speakers() {
   const mic = (async () => {
     const ctx = new AudioContext({ sampleRate: 16000 });
     await ctx.audioWorklet.addModule(url);
-    const node = new AudioWorkletNode(ctx, 'mic-feed', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: { noise: 0.01 } });
+    const node = new AudioWorkletNode(ctx, 'mic-feed', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: { noise: micNoise } });
     const out = ctx.createMediaStreamDestination();
     node.connect(out);
     window.micSay = feed(node);
@@ -148,17 +153,17 @@ function speakers() {
 }
 
 /** What the customer's phone plays through WhatsApp: a voip-*playback node, recorded where the owner hears it. */
-const openLine = () => page.evaluate(async () => {
+const openLine = () => page.evaluate(async (lineNoise) => {
   const ctx = new AudioContext({ sampleRate: 16000 });
   await ctx.audioWorklet.addModule(wa.moduleUrl);
   await ctx.audioWorklet.addModule(window.feedUrl);
   const speaker = new AudioWorkletNode(ctx, 'recorder', { numberOfOutputs: 0 });
   speaker.port.onmessage = (e) => wa.owner.push(e.data);
-  const node = new AudioWorkletNode(ctx, 'voip-feed-playback-processor', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: { noise: 0.002 } });
+  const node = new AudioWorkletNode(ctx, 'voip-feed-playback-processor', { numberOfInputs: 0, outputChannelCount: [1], processorOptions: { noise: lineNoise } });
   wa.playback = { ctx, node, speaker };
   window.customerSay = window.feed(node);
   await wa.route('direct');
-});
+}, LINE_NOISE);
 
 const events = [];
 let server, port, dir, context, page;
@@ -201,7 +206,7 @@ context = await chromium.launchPersistentContext('', {
 });
 const headers = { 'content-type': 'text/html', 'content-security-policy': "default-src 'self' blob:;script-src 'self' blob:;style-src 'self' 'unsafe-inline'" };
 await context.route(`${ORIGIN}/**`, (route) => route.fulfill({ headers, body: CALL_PAGE }));
-await context.addInitScript(speakers);
+await context.addInitScript(speakers, MIC_NOISE);
 await context.addInitScript(whatsApp, { module: true, CUSTOMER: 900 });
 page = await context.newPage();
 const pageErrors = [];
@@ -248,7 +253,11 @@ for (const line of lines) {
   const said = line.from === 'owner' ? 'micSay' : 'customerSay';
   events.push({ at: Date.now(), type: 'harness.line', n: line.n });
   const start = Date.now();
-  await page.evaluate(([f, s]) => window[f](new Float32Array(s)), [said, Array.from(line.samples)]);
+  const echo = ECHO && line.from === 'owner' ? ECHO : 0;
+  await page.evaluate(([f, s, g]) => Promise.all([
+    window[f](new Float32Array(s)),
+    g && new Promise((r) => setTimeout(r, 200)).then(() => window.customerSay(new Float32Array(s.map((x) => Math.max(-1, Math.min(1, x * g)))))),
+  ]), [said, Array.from(line.samples), echo]);
   const spoke = Date.now();
   if (DRY) mock.inject(line.from === 'owner' ? 'stylist' : 'shopper', line.text);
   const heard = await take(to); // during the speech: on the owner's side this holds the customer's own voice

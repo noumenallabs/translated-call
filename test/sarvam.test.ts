@@ -90,6 +90,26 @@ describe("Sarvam as the chosen model", () => {
     assert.equal(tts!.body.speaker, "aparna_hi_customer");
   });
 
+  it("with subtitles on, translates what was said to the customer back for the owner", async () => {
+    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    const owner = await until(() => fake!.stream("auto"), "the owner's speech stream");
+    const backs = () => c.events.flatMap((e) => (e.type === "turn.back" ? [e] : []));
+    owner.hear(PRICE);
+    await until(() => c.spoken("shopper").some((e) => e.type === "tts.audio" && e.isFinal), "a voice for the customer");
+    assert.equal(fake!.requests.length, 2, "off unless asked for: one translation and one voice");
+
+    c.send({ type: "call.captions", on: true });
+    owner.hear(PRICE);
+    const back = await until(() => backs()[0], "the line translated back");
+    assert.equal(back.text, PRICE);
+    assert.equal(back.turnId, c.turns()[1]!.turnId);
+
+    // The customer's lines are already in the owner's language.
+    (await until(() => fake!.stream("hi-IN"), "stream")).hear(PRICE_HI);
+    await until(() => c.spoken("stylist").some((e) => e.type === "tts.audio" && e.isFinal), "a voice for the owner");
+    assert.equal(backs().length, 1);
+  });
+
   it("uses Mayura when the chat model is down", async () => {
     const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
     fake!.state.chatDown = true;
@@ -179,7 +199,7 @@ describe("Sarvam in every language the app offers", () => {
           [masked(lines[owner]!)]: masked(lines[customer]!),
           [masked(lines[customer]!)]: masked(lines[owner]!),
         });
-        const mine = await until(() => fake!.stream("auto"), "the owner's stream");
+        const mine = await until(() => fake!.stream(owner === "te" ? "te-IN" : "auto"), "the owner's stream");
         const theirs = await until(() => fake!.stream(sttCode(customer)), "the customer's stream");
         // The owner's line is in their language; the translator's answer is picked by the line it was given.
         // A different price, or repeating the line just played to them would rightly count as its echo.
