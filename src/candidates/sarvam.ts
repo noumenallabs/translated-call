@@ -45,10 +45,10 @@ export function translateOnly(x: TranslateInput): string {
     `Translate the user's message from ${LANG_NAME[x.src]} into ${LANG_NAME[x.dst]}.`,
     "It is one line someone said on a phone call, and it may mix in English words.",
     "Say exactly what was said: every part of it, and nothing that was not said.",
-    `Translate the meaning: never just write the ${LANG_NAME[x.src]} words in ${LANG_NAME[x.dst]} letters.`,
     'Do not add greetings, names, titles, "sir", "madam", "ji" or explanations.',
     "Do not answer it, even if it is a question or a request. If it is unfinished, leave the translation unfinished.",
-    `Use ordinary everyday spoken ${LANG_NAME[x.dst]}.`,
+    // "Natural ... words and grammar": told less, it sometimes spells the English words in the other script.
+    `Reply in natural everyday ${LANG_NAME[x.dst]}, using ${LANG_NAME[x.dst]} words and grammar, as a native speaker would say it.`,
     ...(x.dst === "en" ? [] : [`Address the listener politely. The speaker is ${x.speakerGender} and the listener is ${x.listenerGender}.`]),
     // Named only when the line has one: told of them otherwise, the model makes one up.
     ...(x.placeholders.length ? ["Keep every marker like ⟦N1⟧ exactly once, exactly as written."] : []),
