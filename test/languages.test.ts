@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadStoreConfig, renderTemplate, StoreConfigSchema } from "../src/config.ts";
+import { loadStoreConfig, StoreConfigSchema } from "../src/config.ts";
 import {
   CUSTOMER_LANGS,
-  CUSTOMER_LINES,
   DEMO_LINES,
   LANGS,
   OWNER_LANGS,
@@ -11,7 +10,6 @@ import {
   sttCode,
 } from "../src/languages.ts";
 import { systemPrompt } from "../src/prompt.ts";
-import { isSayAgain } from "../src/say-again.ts";
 import { CallSession, type ServerEvent } from "../src/session.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
@@ -41,14 +39,14 @@ test("every owner and customer pair works both ways, each side in its own langua
         session.handleMessage({ type: "demo.inject", direction, text });
 
       await session.handleMessage({ type: "call.start", pair: { shopper: customer, stylist: owner } });
-      await session.handleMessage({ type: "call.greet" });
-      await session.handleMessage({ type: "call.greeting_done" });
       await say("shopper", DEMO_LINES[customer].askPrice);
       await say("stylist", DEMO_LINES[owner].price);
 
+      for (let i = 0; i < 200 && events.filter((e) => e.type === "tts.audio" && e.isFinal).length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+
       const label = `${owner}/${customer}`;
       assert.deepEqual(sttCodes, { stylist: "auto", shopper: sttCode(customer) }, label);
-      const turns = events.filter((e) => e.type === "turn.final");
+      const turns = events.filter((e) => e.type === "turn.final").sort((a, b) => a.seq - b.seq);
       assert.deepEqual(
         turns.map((t) => t.displayText),
         [DEMO_LINES[owner].askPrice, DEMO_LINES[customer].price],
@@ -61,23 +59,6 @@ test("every owner and customer pair works both ways, each side in its own langua
         assert.equal(a.languageCode, SARVAM_CODE[a.direction === "shopper" ? customer : owner], label);
       }
       await session.dispose();
-    }
-  }
-});
-
-test("each greeting teaches a phrase that the say-again matcher accepts", () => {
-  for (const lang of CUSTOMER_LANGS) {
-    const phrase = /'([^']+)'/.exec(CUSTOMER_LINES[lang].greeting)?.[1];
-    assert.ok(phrase, lang);
-    assert.equal(isSayAgain(phrase).matched, true, lang);
-  }
-});
-
-test("fixed lines read cleanly with and without a name", () => {
-  for (const lang of CUSTOMER_LANGS) {
-    for (const template of Object.values(CUSTOMER_LINES[lang])) {
-      assert.ok(renderTemplate(template, { name: "Asha" }).includes(" Asha"), lang);
-      assert.doesNotMatch(renderTemplate(template, {}), /[{}]|\s[.।]|\s{2}/, lang);
     }
   }
 });
@@ -102,26 +83,4 @@ test("the prompt names the right languages for every pair", () => {
 test("config rejects a customer language on the owner's side", () => {
   const bad = { ...store, pair: { ...store.pair, stylist: { language: "ta", gender: "female" } } };
   assert.equal(StoreConfigSchema.safeParse(bad).success, false);
-});
-
-test("the greeting promises nothing is saved only when that is confirmed", async () => {
-  const { greetingFor, CUSTOMER_LANGS, CUSTOMER_LINES } = await import("../src/languages.ts");
-  for (const lang of CUSTOMER_LANGS) {
-    assert.equal(greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: true }), CUSTOMER_LINES[lang].greeting);
-    const without = greetingFor(lang, { sharesWithGoogle: false, promiseNothingKept: false });
-    const google = greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: true });
-    assert.notEqual(google, CUSTOMER_LINES[lang].greeting, `${lang}: Google wins over the promise`);
-    assert.ok(without.length < CUSTOMER_LINES[lang].greeting.length, `${lang}: promise left out`);
-    assert.ok(!/\s{2,}/.test(without), `${lang}: no double spaces`);
-    assert.ok(/'[^']+'/.test(without), `${lang}: still teaches the say-again phrase`);
-  }
-});
-
-test("the promise needs NOTHING_KEPT_CONFIRMED, and never holds with a Gemini API key", async () => {
-  const { loadConfig } = await import("../src/config.ts");
-  const base = { SARVAM_API_KEY: "test", METRICS_DIR: "" };
-  assert.equal(loadConfig(base).promiseNothingKept, false);
-  assert.equal(loadConfig({ ...base, NOTHING_KEPT_CONFIRMED: "1" }).promiseNothingKept, true);
-  assert.equal(loadConfig({ ...base, NOTHING_KEPT_CONFIRMED: "1", GEMINI_API_KEY: "x" }).promiseNothingKept, false);
-  assert.equal(loadConfig({ MOCK_MODE: "1", METRICS_DIR: "" }).promiseNothingKept, true);
 });

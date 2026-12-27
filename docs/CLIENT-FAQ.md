@@ -1,4 +1,4 @@
-# Client questions and answers (updated Dec 22, 2026)
+# Client questions and answers (updated Dec 27, 2026)
 
 Open = no firm answer yet; it gets settled in the week-0 to week-3 tests.
 
@@ -9,14 +9,14 @@ Open = no firm answer yet; it gets settled in the week-0 to week-3 tests.
 5. **Which languages?** The owner speaks English or Telugu. The customer speaks Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi or Odia. Both are picked in the popup on the call, which remembers the last choice.
 6. **How long is the pause?** Target about 2 seconds per sentence (half the lines under 2 s, nearly all under 3 s), measured in week 1.
 7. **How accurate is it?** Open until tested. The best published speech recognition still gets about 1 Telugu word in 5 wrong, so prices are locked, and the customer can ask to hear a line again in their own language.
-8. **What if a price comes out wrong?** Prices said by the owner, or by a Hindi customer, are swapped out before translation and put back as digits. In the other languages that covers digits; amounts in words are checked afterwards. If a number is missing, changed or added, the line isn't spoken and the owner is asked to say it again.
-9. **Is the call recorded?** No audio or text is kept, only call stats such as duration and delay. Before the pilot, Sarvam's retention is set to 0 days and the translator must offer zero data retention in writing.
+8. **What if a price comes out wrong?** Prices said by the owner, or by a Hindi customer, are swapped out before translation and put back as digits. In the other languages that covers digits; amounts in words are checked afterwards. If a number is missing, changed or added, the line isn't spoken and the owner is asked to say it again. If a price can be heard in two ways ("eighteen five"), the popup asks the owner which one before anything is said.
+9. **Is the call recorded?** No audio or text is kept, only call stats such as duration and delay. The last lines show on the owner's screen during the call and are gone after it. Before the pilot, Sarvam's retention is set to 0 days.
 10. **What about the DPDP Act?** The store is the data fiduciary and we are the processor. Nothing on the call tells the shopper that a computer voice translates or where the audio goes (the spoken greeting was removed on Dec 24, 2026), so the owner must tell them; the pilot pack includes a one-page processing note.
 11. **Will the shopper know it's a machine?** Only if the owner says so. The call used to open with a greeting in the customer's language saying a computer voice translates; it was removed on Dec 24, 2026 at the owner's request. Stylists should say it themselves and never present the voice as a person.
 12. **What does it cost to run?** About ₹20–25 per 10-minute call plus the translator and GST. Our price to the store is yours to set.
-13. **What hardware is needed?** A computer with Google Chrome, a headset for the owner, and a steady connection. A headset matters: without one, the customer's voice can get back into the microphone.
+13. **What hardware is needed?** A computer with Google Chrome, a headset for the owner, and a steady connection. A headset matters: without one, the microphone hears the loudspeaker. The program blocks that and says so, but it can cost some of the owner's words.
 14. **Can the stylist still show sarees on video?** Yes. Video goes as normal; only the audio is changed.
-15. **What if the internet drops?** If the translator stops working, the owner's own voice comes back within about 4 to 6 seconds and the popup says so. If one line fails, the owner is asked to say it again.
+15. **What if the internet drops?** If the translator stops working, the owner's own voice comes back within about 4 to 6 seconds and the popup says so. If one line fails, the owner sees which one, and is asked to say it again. A line that takes longer than about 4 seconds to translate is given up.
 16. **What about a TV or noise at her home?** Tested with a TV on in week 2. A translated line plays within 1.5 seconds even if noise keeps going.
 17. **Can the shopper interrupt?** A translated line plays to the end; the customer can ask to hear it again. The owner can switch translation off at any time.
 18. **Can several stylists take calls at once?** One laptop handles one call. More calls need more laptops.

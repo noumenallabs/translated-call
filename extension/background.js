@@ -1,13 +1,12 @@
 // Decides what happens on a call: when to connect to the translator on this computer,
-// and which voice the customer hears. Keeps no words and no audio, except the last 3 lines of the
-// call in memory for reconnecting. The messages are described in docs/EXTENSION.md.
+// and which voice the customer hears. Keeps no audio, and only the last few lines of the
+// call, in memory, to show them to the owner. The messages are described in docs/EXTENSION.md.
 
 const SERVER = 'ws://127.0.0.1:8080/ws';
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
 const VOICES = ['female', 'male'];
-const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate', 'sarvam'];
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -19,14 +18,13 @@ const RETRY_DELAYS = [500, 1000, 2000];
 const PATIENCE = 4 * SECOND;
 const CUSTOMER_UNHEARD = 15 * SECOND;
 const NOTE_SHOWN = 6 * SECOND;
+const LINES_SHOWN = 4;
 const RECONNECT_WHEN_QUIET = 50 * MINUTE;
 const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0] }; // everything chosen in the popup
-let unavailable = []; // customer languages the translator says it can't do
-let noKey = []; // models it has no key for
+const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', words: true }; // everything chosen in the popup
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
 
 // One call at a time: { port, id, connected, on, context, failed, offline, ... }.
@@ -39,7 +37,7 @@ let attempts = 0;
 let retryTimer, patienceTimer, noteTimer;
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'words']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
@@ -90,6 +88,20 @@ function fromRelay(port, m) {
         show();
       }
       break;
+    case 'mic-echo':
+      if (isCall && call.micEcho !== m.echo) {
+        call.micEcho = m.echo;
+        show();
+      }
+      break;
+    case 'price':
+      // Asked on the call's own tab or in its pop-out window.
+      if (call?.ask && call.ask.id === m.id && (m.value === null || call.ask.options.includes(m.value)) && (isCall || relay.kind === 'popout')) {
+        send({ type: 'price.answer', id: m.id, value: m.value });
+        call.ask = null;
+        show();
+      }
+      break;
     case 'debug':
       if (isCall && link?.ws) {
         send({ type: 'client.debug', stats: { ...m.stats, bg: {
@@ -107,7 +119,7 @@ function fromRelay(port, m) {
       if (call && typeof m.on === 'boolean' && (isCall || relay.kind === 'popout')) {
         call.on = m.on;
         call.failed = '';
-        if (!m.on) call.context = [];
+        if (!m.on) Object.assign(call, { lines: [], ask: null });
         save();
       } else if (!call && saved && typeof m.on === 'boolean') {
         saved.on = m.on; // chosen while this worker was being restarted; the tab reports its call next
@@ -117,22 +129,13 @@ function fromRelay(port, m) {
   }
 }
 
-function setLangs({ customerLang, ownerLang, voice, model }) {
+function setLangs({ customerLang, ownerLang, voice, words }) {
   const before = Object.values(langs).join();
-  if (MODELS.includes(model)) langs.model = model;
+  if (typeof words === 'boolean') langs.words = words;
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
   if (VOICES.includes(voice)) langs.voice = voice;
   return before !== Object.values(langs).join();
-}
-
-/**
- * Who translates now: the owner's choice, but Sarvam when Gemini has no key or doesn't do the language. Never the
- * other way round, and the choice itself is kept.
- */
-function model() {
-  const gemini = langs.model !== 'sarvam' && !noKey.includes('sarvam');
-  return gemini && (noKey.includes(langs.model) || langs.customerLang === 'od') ? 'sarvam' : langs.model;
 }
 
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
@@ -153,8 +156,8 @@ function followCall() {
       // A new call starts with translation off: the owner switches it on for a customer. Personal calls are never
       // sent anywhere unless the owner asks.
       const known = id && saved?.id === id ? saved : { on: false, serverId: undefined };
-      call = { port, id, connected: false, on: known.on, context: [],
-        serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, note: '', misses: 0, customerAt: 0 };
+      call = { port, id, connected: false, on: known.on, lines: [], ask: null,
+        serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, note: '', misses: 0, customerAt: 0, micEcho: false };
     }
     call.port = port;
     call.id = id ?? call.id;
@@ -209,9 +212,8 @@ function show() {
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
       problem: mine && (call.on || call.failed) ? problem() : null,
       ...langs,
-      model: model(),
-      ...(unavailable.length && { unavailable }),
-      ...(noKey.length && { noKey }),
+      lines: mine && translating && langs.words ? call.lines : [],
+      ask: mine && translating ? call.ask : null,
       popout,
     };
     const key = JSON.stringify(state);
@@ -229,6 +231,7 @@ function problem() {
     || (call.unheard && "Can't hear the customer")
     || (call.micQuiet && "Can't hear your microphone")
     || call.note
+    || (call.micEcho && 'Use a headset: your mic hears the speaker')
     || null;
 }
 
@@ -375,6 +378,7 @@ function hangUp() {
   call.unheard = false;
   call.note = '';
   call.misses = 0;
+  call.ask = null;
 }
 
 function reconnectIfQuiet() {
@@ -396,9 +400,8 @@ function send(m) {
 function startSession() {
   const { pair } = link;
   const { customerLang, ownerLang, voice } = langs;
-  const chosen = model();
   if (pair?.customerLang === customerLang) {
-    if (pair.ownerLang === ownerLang && pair.voice === voice && pair.model === chosen) return;
+    if (pair.ownerLang === ownerLang && pair.voice === voice) return;
   }
   if (pair) {
     send({ type: 'call.end' });
@@ -407,7 +410,8 @@ function startSession() {
     else toPage({ type: 'stop' });
     link.voices.clear();
   }
-  link.pair = { customerLang, ownerLang, voice, model: chosen };
+  link.pair = { customerLang, ownerLang, voice };
+  call.ask = null;
   link.open = false;
   link.quiet = false;
   call.customerAt = Date.now();
@@ -415,13 +419,9 @@ function startSession() {
     type: 'call.start',
     pair: { shopper: customerLang, stylist: ownerLang },
     stylistGender: voice,
-    model: chosen,
-    context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
-  // No spoken greeting (Hemanth, 24 Dec): both sides are translated from the start.
   link.open = true;
-  send({ type: 'call.greeting_done' });
 }
 
 function sendAudio({ from, pcm }) {
@@ -476,8 +476,6 @@ function fromServer(m) {
   switch (m.type) {
     case 'session.ready':
       link.ready = true;
-      unavailable = m.unavailable ?? [];
-      noKey = m.noKey ?? [];
       link.timers.push(setTimeout(works, PATIENCE));
       update();
       break;
@@ -486,21 +484,31 @@ function fromServer(m) {
         call.serverId = m.callId;
         save();
       }
-      link.quiet = m.status === 'listening' || m.status === 'your_turn';
+      link.quiet = m.status === 'listening';
       reconnectIfQuiet();
       break;
     case 'tts.audio':
       playVoice(m);
       break;
     case 'turn.final':
-      if (!m.flags.includes('loop_dropped')) {
-        call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
-      }
-      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number')) note('');
+      if (m.flags.includes('loop_dropped')) break;
+      call.lines = [...call.lines, {
+        id: m.turnId, who: m.direction === 'stylist' ? 'me' : 'them', heard: m.sourceText.slice(0, 300), said: m.displayText.slice(0, 300),
+        lost: m.flags.includes('failed') || m.flags.includes('price_unclear'),
+      }].slice(-LINES_SHOWN);
+      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'price_unclear')) note('');
+      show();
+      break;
+    case 'price.ask':
+      call.ask = { id: m.id, heard: m.heard.slice(0, 300), options: m.options };
+      show();
+      break;
+    case 'price.done':
+      if (call.ask?.id === m.id) call.ask = null;
+      show();
       break;
     case 'tick':
-      // "your_turn" has no sound of its own in WhatsApp.
-      if (m.kind !== 'your_turn') toPage({ type: 'tick', kind: m.kind });
+      toPage({ type: 'tick', kind: m.kind });
       break;
     case 'notice':
       noticed(m);
@@ -520,30 +528,27 @@ function playVoice(m) {
 
 function noticed({ code, direction, message, reason }) {
   switch (code) {
-    case 'language_unavailable':
-      fail('Language not available');
-      break;
-    case 'engine_failed':
-      fail("Translation isn't working");
-      break;
-    case 'no_key':
-      fail('Add your Sarvam key');
-      break;
     case 'no_credit':
       fail('Sarvam credit is used up');
       break;
     case 'bad_key':
       fail('Check your Sarvam key');
       break;
-    case 'live_unavailable':
-      note('Gemini failed. Using Sarvam');
+    case 'price_unclear':
+      note(direction === 'shopper' ? 'Price not clear. Ask them again' : 'Not said. Say the price again');
+      break;
+    case 'slow':
+      note(direction === 'shopper' ? 'Still translating them' : 'Still translating you');
+      break;
+    case 'loop_dropped':
+      note('Skipped an echo');
       break;
     case 'check_number':
       note('Check the number');
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
-      else if (reason === 'number') note('Not translated. Say it again'); // held back for safety, nothing is broken
+      else if (reason === 'number' || reason === 'meaning') note('Not translated. Say it again'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {

@@ -20,7 +20,8 @@ async function open({ width = 1120, height = 760, state = {}, reducedMotion = 'n
   await page.addScriptTag({ path: POPUP });
   await page.evaluate((next) => {
     window.sets = [];
-    window.popup = TcPopup.mount(document, { onSet: (change) => sets.push(change) });
+    window.prices = [];
+    window.popup = TcPopup.mount(document, { onSet: (change) => sets.push(change), onPrice: (answer) => prices.push(answer) });
     popup.update({ on: true, status: 'live', problem: null, customerLang: 'ta', ownerLang: 'en', ...next });
     popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 });
   }, state);
@@ -36,7 +37,7 @@ test('toggle, language choice and closing by mouse', async () => {
   assert.deepEqual(await sets(page), [{ on: false }]);
   const button = page.getByRole('button', { name: 'Languages: Tamil and English' });
   await button.click();
-  assert.equal(await page.getByRole('menuitemradio').count(), 17);
+  assert.equal(await page.getByRole('menuitemradio').count(), 15);
   assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 4);
   await page.getByRole('menuitemradio', { name: 'Kannada English' }).click();
   assert.deepEqual((await sets(page)).at(-1), { customerLang: 'kn' });
@@ -50,6 +51,10 @@ test('toggle, language choice and closing by mouse', async () => {
   await button.click();
   await page.getByRole('menuitemradio', { name: 'Male', exact: true }).click();
   assert.deepEqual((await sets(page)).at(-1), { voice: 'male' });
+
+  await button.click();
+  await page.getByRole('menuitemradio', { name: 'Hide' }).click();
+  assert.deepEqual((await sets(page)).at(-1), { words: false });
 
   await button.click();
   await page.locator('#mute').click();
@@ -69,7 +74,7 @@ test('keyboard', async () => {
   await page.keyboard.press('ArrowDown');
   assert.match(await focused(page), /^Kannada/);
   await page.keyboard.press('End');
-  assert.match(await focused(page), /^Sarvam/);
+  assert.match(await focused(page), /^Hide/);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('p');
   assert.match(await focused(page), /^Punjabi/);
@@ -105,6 +110,48 @@ test('fits every window size, and the whole list can be reached', async () => {
     assert.ok(await inside('.menu'), `list at ${width}x${height}`);
     await page.getByRole('menuitemradio', { name: 'Telugu' }).click();
     assert.deepEqual(await sets(page), [{ ownerLang: 'te' }]);
+    await page.close();
+  }
+});
+
+const LINES = [
+  { id: '1', who: 'me', heard: 'It is not pure silk.', said: 'यह शुद्ध सिल्क नहीं है।', lost: false },
+  { id: '2', who: 'them', heard: '<b>दाम कम कीजिए</b>', said: '', lost: true },
+];
+const ASK = { id: 'q1', heard: 'The price is eighteen five', options: [18500, 1805] };
+
+test('shows the last lines as text, and which one was not said', async () => {
+  const page = await open();
+  assert.equal(await page.locator('.talk').isVisible(), false);
+  await page.evaluate((lines) => popup.update({ lines }), [{ id: '0', who: 'me', heard: 'old', said: 'पुराना', lost: false }, ...LINES]);
+  assert.deepEqual(await page.locator('.line').evaluateAll((all) => all.map((el) => [...el.children].map((part) => part.textContent))), [
+    ['You', 'It is not pure silk.', 'यह शुद्ध सिल्क नहीं है।'],
+    ['They', '<b>दाम कम कीजिए</b>', 'Not said'],
+  ]);
+  assert.equal(await page.locator('.line.lost').count(), 1);
+  const [talk, pop] = [await page.locator('.talk').boundingBox(), await page.locator('.pop').boundingBox()];
+  assert.equal(Math.round(pop.y - talk.y - talk.height), 8, 'just above the pill');
+  await page.evaluate(() => popup.update({ lines: [] }));
+  assert.equal(await page.locator('.talk').isVisible(), false);
+  assert.equal(await focused(page), 'box');
+  await page.close();
+});
+
+test('asks which price, by mouse and by keyboard', async () => {
+  for (const [width, height] of [[1120, 760], [320, 320], [280, 280]]) {
+    const page = await open({ width, height, state: { lines: LINES, ask: ASK } });
+    assert.equal(await focused(page), 'box', 'the question leaves the focus alone');
+    for (const button of await page.locator('.picks button').all()) {
+      const box = await button.boundingBox();
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, `${await button.textContent()} at ${width}`);
+    }
+    await page.getByRole('button', { name: '₹18,500' }).click();
+    await page.getByRole('button', { name: "I'll say it again" }).focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.evaluate(() => prices), [{ id: 'q1', value: 18500 }, { id: 'q1', value: null }]);
+    assert.deepEqual(await page.evaluate(() => leaked.filter((type) => type !== 'keyup')), []);
+    await page.evaluate(() => popup.update({ ask: null }));
+    assert.equal(await page.locator('.ask').isVisible(), false);
     await page.close();
   }
 });

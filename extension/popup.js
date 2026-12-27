@@ -1,9 +1,8 @@
-// Draws the call popup (voice animation, languages, on/off) into a document. No audio or network here.
+// Draws the call popup (voice animation, languages, on/off, the last lines, a doubtful price) into a document. No audio or network here.
 
 const CUSTOMER_LANGS = [['hi', 'Hindi'], ['ta', 'Tamil'], ['kn', 'Kannada'], ['ml', 'Malayalam'], ['mr', 'Marathi'], ['bn', 'Bengali'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['od', 'Odia']];
 const OWNER_LANGS = [['en', 'English'], ['te', 'Telugu']];
 const VOICES = [['female', 'Female'], ['male', 'Male']]; // the voice the customer hears for the owner
-const MODELS = [['gemini-live-1', 'Gemini Live 1'], ['gemini-3.8-live', 'Gemini 3.8 Live'], ['gemini-4-live-translate', 'Gemini 4 Live Translate'], ['sarvam', 'Sarvam']];
 
 (() => {
   const SWAP = 'M273-160 80-353l193-193 42 42-121 121h316v60H194l121 121-42 42Zm414-254-42-42 121-121H450v-60h316L645-758l42-42 193 193-193 193Z';
@@ -42,11 +41,22 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
 .sw:after{content:'';position:absolute;top:3px;left:19px;width:16px;height:16px;border-radius:50%;background:#0a1014;transition:all .15s}
 .off .sw{background:none;box-shadow:inset 0 0 0 2px #8a9496}
 .off .sw:after{left:4px;top:5px;width:12px;height:12px;background:#8a9496}
+.talk{position:absolute;pointer-events:auto;width:340px;max-width:calc(100vw - 16px);max-height:min(38vh,260px);display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;background:#232828f2;border-radius:14px;padding:4px 14px 10px;box-shadow:0 2px 12px #0006}
+.line{padding-top:8px;overflow-wrap:anywhere}
+.line+.line{margin-top:8px;border-top:1px solid #3a4141}
+.who{color:#9aa4a6;font-size:12px;line-height:16px}
+.heard{color:#9aa4a6;font-size:13px;line-height:18px}
+.said{line-height:20px}
+.lost .said{color:#ffd279}
+.ask{padding-top:8px}
+.ask .q{color:#ffd279}
+.picks{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.picks button{height:36px;border-radius:18px;padding:0 16px;background:#363c3c;font-weight:500}
+.picks button:first-child{background:#21c063;color:#0a1014}
+.picks button:focus-visible{outline:2px solid #e9edef;outline-offset:2px}
 .menu{position:absolute;z-index:1;pointer-events:auto;width:264px;max-width:calc(100vw - 16px);background:#232828;border-radius:14px;padding:8px;box-shadow:0 2px 16px #0008;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#4a5252 transparent}
 .item{width:100%;height:36px;border-radius:8px;display:flex;align-items:center;gap:7px;padding:0 10px}
 .item:focus{background:#363c3c}
-.item[aria-disabled=true]{color:#6f797b;cursor:default}
-.no{margin-left:auto;font-size:12px}
 .short{padding:4px}
 .short .item{height:26px}
 .short hr{margin:4px 10px}
@@ -60,12 +70,12 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
 @media (prefers-reduced-motion:reduce){.busy .wave b{animation:none}.sw,.sw:after{transition:none}}
 `;
 
-  function mount(doc, { onSet }) {
+  function mount(doc, { onSet, onPrice = () => {} }) {
     const win = doc.defaultView;
     const calm = win.matchMedia('(prefers-reduced-motion: reduce)');
     const host = doc.createElement('div');
     const shadow = host.attachShadow({ mode: 'open' });
-    shadow.innerHTML = `<style>${CSS}</style><div class="root"><div class="pop off" role="group" aria-label="Call translation">
+    shadow.innerHTML = `<style>${CSS}</style><div class="root"><div class="talk" role="group" aria-label="What was said" hidden><div class="lines"></div><div class="ask" role="alertdialog" aria-label="Which price?" hidden></div></div><div class="pop off" role="group" aria-label="Call translation">
 <div class="wave" aria-hidden="true">${'<b></b>'.repeat(REST.length)}</div>
 <button class="lang" aria-haspopup="menu" aria-expanded="false"><span class="cust"></span><span class="swap">${icon(SWAP, 18)}</span><span class="own"></span><span class="msg" hidden></span><svg class="tri" aria-hidden="true" width="10" height="5" viewBox="0 0 10 5" fill="currentColor"><path d="M0 0h10L5 5z"/></svg></button>
 <button class="sw" role="switch" aria-checked="false" aria-label="Translate this call"></button>
@@ -77,7 +87,9 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     const toggle = $('.sw');
     const bars = [...shadow.querySelectorAll('.wave b')];
 
-    let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0][0] };
+    let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', voice: 'female', words: true, lines: [], ask: null };
+    const talk = $('.talk');
+    let drawn = '';
     let spot = null; // where the pill's bottom centre goes, or null while it must not show
     let menu = null;
     let focusBefore = null;
@@ -117,7 +129,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
 
     // --- position ---
     function layout() {
-      pop.style.visibility = spot ? '' : 'hidden';
+      pop.style.visibility = talk.style.visibility = spot ? '' : 'hidden';
       if (!spot) return closeMenu();
       const { innerWidth: width, innerHeight: height } = win;
       pop.classList.remove('narrow');
@@ -127,6 +139,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       const popTop = clamp(spot.bottom - pop.offsetHeight, pop.offsetHeight, height);
       pop.style.left = `${clamp(spot.x - popWidth / 2, popWidth, width)}px`;
       pop.style.top = `${popTop}px`;
+      placeTalk(popTop, clamp);
       if (!menu) return;
       menu.style.maxHeight = '';
       menu.classList.remove('short');
@@ -146,26 +159,71 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       menu.style.left = `${clamp(spot.x - menu.offsetWidth / 2, menu.offsetWidth, width)}px`;
     }
 
+    // --- what was said ---
+    /** Above the pill, or under it where there is more room. */
+    function placeTalk(popTop, clamp) {
+      if (talk.hidden) return;
+      const above = popTop - 2 * EDGE;
+      const below = win.innerHeight - popTop - pop.offsetHeight - 2 * EDGE;
+      const up = talk.offsetHeight <= above || above >= below;
+      talk.style.visibility = Math.max(above, below) < 60 && !state.ask ? 'hidden' : '';
+      talk.style.top = `${up ? Math.max(EDGE, popTop - EDGE - talk.offsetHeight) : popTop + pop.offsetHeight + EDGE}px`;
+      talk.style.left = `${clamp(spot.x - talk.offsetWidth / 2, talk.offsetWidth, win.innerWidth)}px`;
+    }
+    const part = (name, text) => {
+      const el = doc.createElement('div');
+      el.className = name;
+      el.textContent = text; // what people say is never markup
+      return el;
+    };
+    function drawTalk() {
+      const { lines, ask } = state;
+      const now = JSON.stringify([lines, ask]);
+      if (now === drawn) return;
+      drawn = now;
+      talk.hidden = !lines.length && !ask;
+      $('.lines').replaceChildren(...lines.slice(-2).map((line) => {
+        const el = doc.createElement('div');
+        el.className = line.lost ? 'line lost' : 'line';
+        el.append(part('who', line.who === 'me' ? 'You' : 'They'), part('heard', line.heard),
+          part('said', line.said || (line.lost ? 'Not said' : '')));
+        return el;
+      }));
+      const box = $('.ask');
+      const hadFocus = box.contains(shadow.activeElement);
+      box.hidden = !ask;
+      if (ask) {
+        const picks = doc.createElement('div');
+        picks.className = 'picks';
+        for (const value of [...ask.options, null]) {
+          const button = doc.createElement('button');
+          button.textContent = value === null ? "I'll say it again" : `₹${value.toLocaleString('en-IN')}`;
+          button.addEventListener('click', () => onPrice({ id: ask.id, value }));
+          picks.append(button);
+        }
+        box.replaceChildren(part('q', 'Which price did you mean?'), part('heard', ask.heard), picks);
+        if (hadFocus) picks.firstChild.focus({ preventScroll: true });
+      } else box.replaceChildren();
+    }
+
     // --- language list ---
     function openMenu() {
       const own = nameOf(OWNER_LANGS, state.ownerLang);
       const item = (key, code, label, current) => {
-        const why = key === 'customerLang' && state.unavailable?.includes(code) ? 'Not available'
-          : key === 'model' && state.noKey?.includes(code) ? 'Not set up' : '';
-        return `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}"${why ? ' aria-disabled="true"' : ''} data-key="${key}" data-code="${code}">${label}${why ? `<span class="no">${why}</span>` : ''}${current ? `<span class="tick">${icon(CHECK, 20)}</span>` : ''}</button>`;
+        return `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}" data-key="${key}" data-code="${code}">${label}${current ? `<span class="tick">${icon(CHECK, 20)}</span>` : ''}</button>`;
       };
       menu = doc.createElement('div');
       menu.className = 'menu';
       menu.setAttribute('role', 'menu');
-      menu.setAttribute('aria-label', 'Languages, voice and model');
+      menu.setAttribute('aria-label', 'Languages, voice and words');
       menu.innerHTML = `<div role="group" aria-label="They speak">${CUSTOMER_LANGS.map(([code, name]) =>
         item('customerLang', code, `${name}<span class="swap">${icon(SWAP, 16)}</span>${own}`, code === state.customerLang)).join('')}</div>
 <hr><div role="group" aria-label="You speak"><div class="head" aria-hidden="true">You speak</div>${OWNER_LANGS.map(([code, name]) =>
         item('ownerLang', code, name, code === state.ownerLang)).join('')}</div>
 <hr><div role="group" aria-label="Your voice"><div class="head" aria-hidden="true">Your voice</div>${VOICES.map(([code, name]) =>
         item('voice', code, name, code === state.voice)).join('')}</div>
-<hr><div role="group" aria-label="Translation model"><div class="head" aria-hidden="true">Translation model</div>${MODELS.map(([code, name]) =>
-        item('model', code, name, code === state.model)).join('')}</div>`;
+<hr><div role="group" aria-label="What was said"><div class="head" aria-hidden="true">What was said</div>${[['true', 'Show'], ['false', 'Hide']].map(([code, name]) =>
+        item('words', code, name, code === String(state.words))).join('')}</div>`;
       focusBefore = shadow.activeElement ?? doc.activeElement;
       root.prepend(menu);
       lang.setAttribute('aria-expanded', 'true');
@@ -184,10 +242,9 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     root.addEventListener('click', (e) => {
       const item = e.target.closest('.item');
       if (item) {
-        if (item.getAttribute('aria-disabled') === 'true') return;
         const { key, code } = item.dataset;
         closeMenu(true);
-        if (state[key] !== code) onSet({ [key]: code });
+        if (String(state[key]) !== code) onSet({ [key]: key === 'words' ? code === 'true' : code });
       } else if (e.target.closest('.lang')) {
         if (menu) closeMenu(true);
         else openMenu();
@@ -274,6 +331,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       for (const part of ['.cust', '.swap', '.own']) lang.querySelector(part).hidden = !!state.problem;
       lang.setAttribute('aria-label', `${state.problem ? `${state.problem}. ` : ''}Languages: ${customer} and ${own}`);
       if ($('.sr').textContent !== (state.problem ?? '')) $('.sr').textContent = state.problem ?? '';
+      drawTalk();
       layout();
       animate();
     }

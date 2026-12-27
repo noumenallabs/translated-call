@@ -16,7 +16,7 @@ Contents:
 
 - [ ] Set up as in [`extension/README.md`](../extension/README.md), on a spare number.
 - [ ] Wired headset with a microphone. Bluetooth headsets drop to phone quality while the microphone is on, and add delay.
-- [ ] On a call to a second phone: the phone hears the greeting and the translated voice, clearly and loud enough, and never the owner's own voice.
+- [ ] On a call to a second phone: the phone hears the translated voice, clearly and loud enough, and never the owner's own voice.
 - [ ] The owner hears the customer translated, and the customer's own voice gets quieter under it.
 - [ ] Muted in WhatsApp: nothing the owner says is translated.
 - [ ] Switched off: a normal call both ways.
@@ -30,9 +30,9 @@ Contents:
 
 1. Check that the "Call translation is running" window is open. Put the headset on.
 2. Start the call in WhatsApp Web. Check the customer's language on the popup while it rings.
-3. When they answer, wait for the greeting to end.
+3. When they answer, tell them that a computer voice translates the call, then switch translation on.
 4. Speak in short sentences, one thing at a time (colour, price, length), and pause after each.
-5. If the popup says "Check the number", say the price or size again.
+5. If the popup asks "Which price did you mean?", press the right one. If it says "Check the number", say the price or size again.
 6. If the line is bad, ask "Can you hear me?" and wait for the answer.
 7. Calling someone who doesn't need translation? Switch it off.
 
@@ -54,31 +54,28 @@ Never say that the voice is a person. Never ask for an OTP, PIN, card number or 
 Real-time spoken translation between the shopper's language and the owner's (English or Telugu) during an incoming/outgoing WhatsApp video shopping call initiated by the store at a scheduled time. Nothing is installed on the shopper's phone.
 
 ### 2. Roles & Responsibilities
-- **Data Fiduciary:** `[Store Legal Name]` — determines the purpose of the shopping call, obtains the shopper's call schedule, switches translation (and with it the greeting notice) on or off, and responds to shopper queries/requests.
+- **Data Fiduciary:** `[Store Legal Name]` — determines the purpose of the shopping call, obtains the shopper's call schedule, tells the shopper that the call is translated, switches translation on or off, and responds to shopper queries/requests.
 - **Data Processor:** Noumenal Labs — provides the translation software, which runs on the Store's computer, strictly under the Store's instructions and does not use call content for model training, advertising, or secondary purposes.
 
 ### 3. Data Processed & Retention
 | Category | Kept after the call? | Handling |
 |---|---|---|
 | Live voice audio (shopper & stylist) | **No** | Streamed transiently for real-time speech recognition and synthesis only; never recorded. |
-| Transcripts / translated text | **No** | Last 3 turns held in memory on the store's own computer only, for context; discarded when the call ends. Never logged (including error logs). |
-| Shopper first name | **No** | Not asked for. The greeting uses no name. |
+| Transcripts / translated text | **No** | Last 4 lines held in memory and shown on the store's own computer only; discarded when the call ends. Never logged (including error logs). |
+| Shopper first name | **No** | Not asked for. |
 | Phone numbers / payment / OTP / PIN | **Never requested or processed** | Explicit stylist rule and system design. |
 | Operational metrics (`call_id`, `store_id`, start/end timestamps, pair, turn counts, p50/p95 latencies, number/fallback/loop flags) | Yes (non-PII) | Stored as JSON lines on the store's own computer. |
 
 ### 4. Sub-Processors & Written Retention Controls
 | Sub-processor | Role | Region | Retention setting / status |
 |---|---|---|---|
-| Sarvam AI | Streaming STT (Saaras v4), TTS (Bulbul v4 Flash), optional fallback/translation | India | **Organisation owner MUST set "No retention (0 days)" before first test call** (dashboard default is indefinite). Verified on: `[Date / Screenshot ref]` |
-| `[Chosen Translator LLM — TBD after Week-0 bake-off]` | Translation | `[India region / transfer basis]` | Written Zero Data Retention (ZDR) confirmed on: `[Date / Ref]` |
+| Sarvam AI | Speech to text (Saaras v4), translation (its chat model and Mayura), voices (Bulbul v4 Flash) | India | **Organisation owner MUST set "No retention (0 days)" before first test call** (dashboard default is indefinite). Verified on: `[Date / Screenshot ref]` |
 
-### 5. Notice & Gate Before Processing
-Shopper audio is **NOT** forwarded to any speech service until the spoken greeting, in the shopper's language, finishes.
-
-**Greeting text:** paste the one for each language used from `src/languages.ts`, after a native speaker has checked it. In English: "Hello. This call is from the shop. A computer voice will tell you what we say in <language>. Your words are used only for translation and are not saved. To hear something again, say '<say it again>'."
+### 5. Notice before processing
+Nothing on the call tells the shopper automatically. The Store tells them, before switching translation on, for example: "A computer voice will tell you what I say in <language>. Your words are used only for translation and are not saved."
 
 > [!WARNING]
-> The statement "not saved" is accurate **only** after Sarvam 0-day retention and translator LLM written ZDR are confirmed in Section 4 above.
+> "Not saved" is accurate **only** after Sarvam's 0-day retention is confirmed in section 4 above.
 
 ### 6. Shopper Rights, Opt-Out & Contact
 - If a shopper declines translation at any time, the stylist stops the call / switches to a bilingual staff member.
@@ -95,13 +92,12 @@ Shopper audio is **NOT** forwarded to any speech service until the spoken greeti
 Automated unit tests and mock-mode demos validate software logic only. Complete every applicable external gate below before a live store pilot.
 
 ### Week 0 — Go / No-Go before full live pilot
-- [ ] **Native speaker review:** Have a native Telugu and Hindi speaker review `test-set/telugu-hindi-60.csv` reference translations and the greeting in each language used (`src/languages.ts`).
+- [ ] **Native speaker review:** Have a native Telugu and Hindi speaker review `test-set/telugu-hindi-60.csv` reference translations.
 - [ ] **Sarvam 0-day retention:** Organisation owner sets Model APIs data retention to "No retention (0 days)" in the Sarvam dashboard and saves confirmation.
 - [ ] **Translator LLM written ZDR & region (Q9):** Written zero-data-retention terms and India region (or accepted transfer basis) confirmed for the bake-off winner.
 - [ ] **Translator bake-off from Mumbai (`asia-south1`):** Run `npm run bakeoff` against real API keys from a VM in `asia-south1` and from the store's own connection; native speakers score `blind-sheet.csv` blind (`npm run score`).
   - Pass/fail: numbers **60/60**, meaning 2/2 on **≥54/60**, `p95 ≤ 1.2 s`.
 - [ ] **Existing products check:** Test **Transync AI** and **JioTranslate** on 20 spoken Telugu ↔ Hindi lines from the test set. Decide build vs buy/wrap.
-- [ ] **Gemini 4 Live Translate test (Q10, SPEC section 19):** Run 20 spoken lines (one session per direction, Te ↔ Hi). Verify Telugu support in official docs, region, ZDR, price/store-word accuracy, delay, and cost per minute vs the Sarvam 3-step pipeline (~₹20–25 + translator vs ~₹40 est.).
 - [ ] **ElevenLabs voice & RT check (SPEC section 20):** Blind test Eleven v4 Telugu voice vs Sarvam Bulbul v4 on 20 stylist lines (3 native listeners). Send sales inquiry to ElevenLabs on Telugu ↔ Hindi Realtime Translation availability and pricing.
 - [ ] *(Optional)* **AI4Bharat open models:** Benchmark self-hosted Indic STT / translation / Indic Parler-TTS (Apache 2.0) on the same 20 lines. *(Bhashini APIs are excluded: commercial use forbidden without written approval.)*
 - [ ] **First-call checks:** Complete the Section 1 checklist.
@@ -120,7 +116,7 @@ Automated unit tests and mock-mode demos validate software logic only. Complete 
   - Pass bar: **≥7 of 8** pick the saree described and state its colour and price.
 
 ### Week 4 — Go-live
-- [ ] Store config filled in with store words; greeting approved.
+- [ ] Store config filled in with store words; notice to the shopper agreed.
 - [ ] Keys in `.env` on the store's computer only.
 - [ ] One-page training sheet printed beside the laptop.
 - [ ] One-page DPDP processing note signed by store and Noumenal Labs.

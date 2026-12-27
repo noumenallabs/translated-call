@@ -1,7 +1,7 @@
 import type { TtsChunk } from "./types.ts";
 
 /** Longest wait for the first sound of a line (connecting included), and between two pieces of it. */
-export const TTS_FIRST_CHUNK_MS = 5000;
+export const TTS_FIRST_CHUNK_MS = 2500;
 export const TTS_GAP_MS = 3000;
 
 /**

@@ -5,16 +5,13 @@ import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 import { sarvamChat, sarvamMayura } from "./candidates/sarvam.ts";
-import { loadConfig, renderTemplate, type AppConfig } from "./config.ts";
-import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
+import { loadConfig, type AppConfig } from "./config.ts";
+import { CUSTOMER_LANGS, OWNER_LANGS } from "./languages.ts";
 import {
   CallSession,
-  SARVAM_MODEL,
   type ClientMessage,
   type ServerEvent,
 } from "./session.ts";
-import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } from "./vendors/gemini-live.ts";
-import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
@@ -86,46 +83,25 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("call.start"),
     parentCallId: z.string().min(1).max(64).optional(),
-    shopperName: z.string().max(80).optional(),
     shopperGender: z.enum(["female", "male"]).optional(),
     stylistGender: z.enum(["female", "male"]).optional(),
-    model: z.enum([...GEMINI_LIVE_MODELS, SARVAM_MODEL]).optional(),
     pair: z
       .object({
         shopper: z.enum(CUSTOMER_LANGS).optional(),
         stylist: z.enum(OWNER_LANGS).optional(),
       })
       .optional(),
-    context: z
-      .array(
-        z.object({
-          role: z.enum(["shopper", "stylist"]),
-          lang: z.enum(LANGS),
-          text: z.string().max(1000),
-        }),
-      )
-      .max(3)
-      .optional(),
   }),
-  z.object({
-    type: z.literal("call.greet"),
-    shopperName: z.string().max(80).optional(),
-  }),
-  z.object({ type: z.literal("call.greeting_done") }),
-  z.object({ type: z.literal("call.repeat") }),
-  z.object({ type: z.literal("call.pause"), paused: z.boolean().optional() }),
-  z.object({ type: z.literal("call.stop_voice") }),
   z.object({ type: z.literal("call.end") }),
+  z.object({ type: z.literal("price.answer"), id: z.string().max(80), value: z.number().finite().nullable() }),
   // Diagnostics from the extension: counts and levels only, never audio or words. Written to debug.jsonl.
   z.object({ type: z.literal("client.debug"), stats: z.record(z.string(), z.unknown()) }),
-  z.object({ type: z.literal("call.duck_original"), enabled: z.boolean() }),
   z.object({
     type: z.literal("audio.chunk"),
     direction: z.enum(["shopper", "stylist"]),
     seq: z.number().int().nonnegative(),
     sampleRate: z.number().int().positive().max(48000),
     pcmBase64: z.string().max(200_000),
-    codec: z.string().max(32).optional(),
   }),
   z.object({
     type: z.literal("demo.inject"),
@@ -139,11 +115,6 @@ export type VendorBundle = {
   stt: SttProvider;
   tts: TtsProvider;
   translator: TranslatorService;
-  live?: LiveTranslator;
-  /** False when stt and translator are absent and only `live` translates. */
-  pipeline?: boolean;
-  /** Models in the popup's list that can't be chosen with the keys given. */
-  noKey?: string[];
 };
 
 export type GatewayServerOptions = {
@@ -182,39 +153,15 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
     };
   }
 
-  if (!config.sarvamApiKey && config.geminiLive) {
-    const absent = (): never => {
-      throw new Error("no_pipeline_without_sarvam");
-    };
-    const nameless = new Set(CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: false }), {})));
-    return {
-      pipeline: false,
-      noKey: [SARVAM_MODEL],
-      stt: { openStream: absent },
-      translator: { translate: absent },
-      tts: createGeminiTtsProvider({
-        apiKey: config.geminiLive.apiKey,
-        model: config.geminiLive.ttsModel,
-        cacheDir: "cache/notices",
-        // Only greetings with no name in them.
-        mayStore: (text) => nameless.has(text),
-      }),
-      live: createGeminiLiveTranslator(config.geminiLive),
-    };
-  }
-
   if (!config.sarvamApiKey) {
     throw new Error(
-      "No key found. Put SARVAM_API_KEY or GEMINI_API_KEY in the .env file and start again.",
+      "No key found. Put SARVAM_API_KEY in the .env file and start again.",
     );
   }
 
-  // Choosing Sarvam means Sarvam does every step, whatever other keys are set.
   return {
-    stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
+    stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey, keyterms: config.store.storeWords }),
     tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
-    live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
-    noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],
     translator: createTranslator({
       primary: sarvamChat,
       fallback: sarvamMayura,
@@ -273,11 +220,7 @@ export function createGatewayServer(
       stt: vendors.stt,
       tts: vendors.tts,
       translator: vendors.translator,
-      live: vendors.live,
-      pipeline: vendors.pipeline,
-      sharesWithGoogle: config.sharesWithGoogle,
       metricsDir: config.metricsDir || undefined,
-      promiseNothingKept: config.promiseNothingKept,
       emit: (event) => safeSendWs(ws, event),
     });
     activeCallSessions.add(session);
@@ -288,10 +231,6 @@ export function createGatewayServer(
       storeId: config.store.storeId,
       version: config.version,
       pair: config.store.pair,
-      ...(vendors.noKey?.length && { noKey: vendors.noKey }),
-      ...(vendors.pipeline === false && {
-        unavailable: CUSTOMER_LANGS.filter((lang) => !vendors.live!.supports("en", lang)),
-      }),
     });
     safeSendWs(ws, {
       type: "state",
@@ -325,7 +264,7 @@ export function createGatewayServer(
       }
 
       if (parsed.data.type === "client.debug") {
-        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats() } });
+        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats } });
         audioStats = newAudioStats();
         return;
       }

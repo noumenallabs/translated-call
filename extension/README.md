@@ -18,13 +18,6 @@ You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a S
 
 Each day after that, you only need step 3 (`npm start`).
 
-### Using Gemini instead of Sarvam
-
-To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
-leave `SARVAM_API_KEY=` empty. Gemini then translates. Odia is not available. On Google's free tier, Google may use the call audio
-to improve its products, so use it for your own test calls only. Nothing tells the other person, so tell them yourself.
-The customer hears each of your lines after you finish it, once its numbers have been checked.
-
 ## Try it with a spare number first
 
 WhatsApp doesn't know about this extension and hasn't approved it. Its terms restrict software that changes how WhatsApp works, so it
@@ -42,28 +35,21 @@ The popup appears by itself.
 - **Moving bars:** they follow the voices on the call.
 - **Languages:** click to choose what the customer speaks (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi or
   Odia) and what you speak (English or Telugu). It remembers your last choice. If you can, choose before the customer answers.
-- **Your voice:** in the same list, pick Female or Male. The customer hears your words in that voice. With Gemini 4 Live
-  Translate only the voice changes: in Hindi and similar languages its wording may still not match.
+- **Your voice:** in the same list, pick Female or Male. The customer hears your words in that voice.
+- **What was said:** the last two lines show above the popup, as heard and as said to the other person. A line that wasn't said is
+  yellow. Hide them in the same list. Nothing is kept after the call.
+- **Which price did you mean?** "Eighteen five" can be ₹18,500 or ₹1,805. The customer hears nothing until you press the right one, or
+  say the line again. After 20 seconds the line is dropped.
 - **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
 
 **Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
 and nothing from them is sent anywhere.
 
-When you switch it on, both sides are translated straight away; there is no spoken greeting (removed 24 Dec 2026). Tell the customer
-yourself that the call is translated. Speak in short sentences.
+When you switch it on, both sides are translated straight away; nothing tells the customer that the call is
+translated, so say it yourself. Speak in short sentences. Sarvam charges by use: about ₹2 to ₹3 a minute of a call (an estimate from its
+price list, 25 Dec 2026).
 If the popup says **Can't hear your microphone**, your voice isn't reaching the call: pick another microphone (Bluetooth earbuds
 often come through nearly silent), or check that it isn't muted in Windows.
-
-## Choosing the translation model
-
-Open the list in the popup (the language name) and pick under **Translation model**. It applies at once, also during a
-call, and is remembered. Gemini Live 1 has a small free allowance; when Google refuses it, Gemini 3.8 Live is used
-instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes in tests.
-
-**Sarvam** is in the same list. It needs `SARVAM_API_KEY=` in `.env`; then stop the translator and start it again. Until then
-the list says **Not set up** beside it. Keep your Gemini key: with both, the list decides who translates each call. With Sarvam
-chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. It has not yet been tried with a real key. Sarvam charges by use:
-about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2026). New accounts get ₹100 free.
 
 ## If the popup shows a message
 
@@ -71,13 +57,17 @@ about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2
 |---|---|
 | Translator isn't running | Type `npm start` in the project folder. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
-| Add your Sarvam key, Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
+| Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
 | Sarvam credit is used up | Add credit in the Sarvam dashboard, then switch on. |
-| Gemini failed. Using Sarvam | Nothing to do. The call goes on with Sarvam. |
 | Can't hear your microphone | Your microphone gives next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
+| Use a headset: your mic hears the speaker | Your microphone picks up the customer from the loudspeaker. Those moments are not translated, and yours may be missed too. Put on a headset. |
+| Price not clear. Ask them again | The customer's price could be heard in two ways, so you were not told either. |
+| Not said. Say the price again | You didn't press a price, or it wasn't clear. The customer heard nothing. |
+| Still translating you, Still translating them | This line is slow. Wait: it comes, or you are told that it didn't. |
+| Skipped an echo | Our own voice came back through a microphone and was not translated again. |
 | Check the number | A price or size may be wrong. Confirm it with the customer. |
 | Not translated. Say it again | The customer didn't hear your last sentence. |
 | Missed that. Ask them again | The customer's last sentence couldn't be translated. |

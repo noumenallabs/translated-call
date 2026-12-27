@@ -16,13 +16,14 @@ run `npm install` and `npm start`, load the `extension` folder in Chrome, and tr
 - **WhatsApp's terms.** The extension changes how WhatsApp Web handles sound, without WhatsApp's approval. WhatsApp could limit or block
   the number. Get legal advice before using it for a business.
 - **Every call starts with translation off.** The owner switches it on for a customer; other calls stay normal and nothing is sent.
-- **No greeting.** Nothing on the call tells the customer that a computer translates or where their words go. The owner has to say it.
+- **No spoken notice.** Nothing on the call tells the customer that a computer translates or where their words go. The owner has to say it.
 - **Voices.** Each language has a voice of its own. Listen first, or
   set others under `voices` in the store config.
-- **Prices.** Numbers said by the owner, and by Hindi customers, are locked before translation. In the other languages only digits are; a
-  price said in words is checked afterwards and marked "Check the number". A line whose number is missing, changed or added is not spoken.
-- **Privacy.** Audio and text go to Sarvam or to Google, whichever the popup's "Translation model" says. Set Sarvam's data retention to
-  0 days. This project keeps no names, words or audio, only call times and counts in `metrics/`.
+- **Prices.** A line whose number is missing, changed or added is not spoken. When a price can be heard in two ways ("eighteen five"),
+  the popup asks the owner which one it is before anything is said.
+- **Meaning.** A translation that lost or gained a "no" is asked for from a second translator, and not spoken unless both agree. Other mistakes in meaning are not caught.
+- **Privacy.** Audio and text go to Sarvam. Set its data retention to 0 days. The last lines show on the popup during the call and are
+  gone after it. This project keeps no names, words or audio, only call times and counts in `metrics/`.
 
 ## How it works
 
@@ -32,12 +33,14 @@ run `npm install` and `npm start`, load the `extension` folder in Chrome, and tr
 |---|---|
 | `extension/` | The Chrome extension |
 | `src/server.ts` | The server on the owner's computer. Listens on `127.0.0.1:8080` and accepts only this extension |
-| `src/session.ts` | One call: turn-taking, "say again", echo guard |
+| `src/session.ts` | One call: every line from the ear to the voice, prices asked about, "say again", echo guard |
 | `src/languages.ts` | Languages, voices and "say again" phrases |
-| `src/numbers.ts` | Keeps prices and sizes intact |
+| `src/line.ts` | Whether a line is whole, and putting a price said with a pause back together |
+| `src/numbers.ts` | Keeps prices and sizes intact, and says when one can be read in two ways |
+| `src/meaning.ts` | Whether a translation lost or gained a "no" |
 | `src/vendors/`, `src/candidates/` | Speech and translation services, and mocks of them |
 | `config/store.example.json` | Voices, speaking speeds, words to keep untranslated |
-| `scripts/`, `test-set/` | Comparing translators (below) |
+| `scripts/`, `test-set/` | Measuring calls and comparing translators (below) |
 
 In the code, `stylist` is the owner and `shopper` is the customer.
 
@@ -55,11 +58,15 @@ npm run typecheck
 
 After changing the extension, click its reload button in `chrome://extensions` and reload WhatsApp Web.
 
+### Measuring calls
+
+How good a version is, on 300 recorded or made-up lines against the pass mark: [`docs/SCORING.md`](docs/SCORING.md).
+
 ### Comparing translators
 
 ```bash
 npm run bakeoff:dry                    # offline, no keys
-npm run check:sarvam -- --dictate      # the Sarvam option on the real service; paid, needs the owner's approval
+npm run check:sarvam -- --dictate      # every language pair on the real service; paid, needs the owner's approval
 npm run models                         # which Sarvam and Gemini models your keys can use
 npm run bakeoff -- --limit 5           # quick run; without --limit, all 60 lines
 npm run bakeoff -- --only claude-haiku,sarvam-translate

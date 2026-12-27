@@ -1,0 +1,75 @@
+// Decides whether what was heard is a whole line. The speech service ends a line at every short pause, also in the
+// middle of a price: "two thousand ... eight hundred". Such a piece waits for the words that belong to it.
+import type { Lang } from "./languages.ts";
+import { lockNumbers, normKey } from "./numbers.ts";
+
+/** Words that never end a sentence. */
+const OPEN: Partial<Record<Lang, string>> = {
+  en: "and but or so because if for to with the a an of from at in on is are was will can my your this that it's its i'll we'll per only about",
+  hi: "और लेकिन पर मगर या क्योंकि अगर तो कि के का की को से में सिर्फ़ सिर्फ करीब लगभग इसकी इसका",
+  te: "కానీ మరియు లేదా ఎందుకంటే అయితే ఇంకా అండ్ బట్ దాదాపు సుమారు కేవలం దీని",
+  mr: "आणि पण किंवा कारण जर तर की",
+  ta: "ஆனால் மற்றும் அல்லது ஏனென்றால்",
+  kn: "ಆದರೆ ಮತ್ತು ಅಥವಾ ಯಾಕಂದರೆ",
+  ml: "പക്ഷേ പിന്നെ അല്ലെങ്കിൽ കാരണം",
+  bn: "কিন্তু আর এবং বা কারণ যদি",
+  gu: "પણ અને અથવા કારણ જો",
+  pa: "ਪਰ ਅਤੇ ਜਾਂ ਕਿਉਂਕਿ ਜੇ",
+  od: "କିନ୍ତୁ ଏବଂ କିମ୍ବା କାରଣ ଯଦି",
+};
+const OPEN_WORDS = Object.fromEntries(
+  Object.entries(OPEN).map(([lang, words]) => [lang, new Set(words.split(" ").map(normKey))]),
+) as Partial<Record<Lang, Set<string>>>;
+
+const lastWord = (text: string) => normKey(/([\p{L}\p{M}'\u200C\u200D]+)[^\p{L}\p{M}\p{N}]*$/u.exec(text)?.[1] ?? "");
+
+/** True when more words probably belong to this line. */
+export function isOpen(text: string, lang: Lang): boolean {
+  if (/[?？]\s*$/.test(text)) return false;
+  if (/,\s*$/.test(text)) return true;
+  // It ends on a number, and no "rupees", "metres" or anything else came after it.
+  if (endingAmount(text, lang)) return true;
+  return OPEN_WORDS[lang]?.has(lastWord(text)) ?? false;
+}
+
+type Ending = { start: number; end: number; value: number };
+
+function amounts(text: string, lang: Lang): Array<Ending & { currency: boolean; ambiguous: boolean }> {
+  const { masked, numbers } = lockNumbers(text, lang);
+  const byId = new Map(numbers.map((n) => [n.id, n]));
+  const found = [];
+  let shift = 0;
+  for (const m of masked.matchAll(/⟦(N\d+)⟧/g)) {
+    const n = byId.get(m[1])!;
+    const start = m.index + shift;
+    shift += n.source.length - m[0].length;
+    found.push({ start, end: start + n.source.length, value: n.value, currency: n.currency && !/^(?:₹|Rs)/i.test(n.source), ambiguous: Boolean(n.plain || n.ordinal) });
+  }
+  return found;
+}
+
+function endingAmount(text: string, lang: Lang): Ending | undefined {
+  const last = amounts(text, lang).at(-1);
+  return last && !last.currency && !last.ambiguous && !/[\p{L}\p{N}]/u.test(text.slice(last.end)) ? last : undefined;
+}
+
+/**
+ * Puts a piece and what followed it together. "2,000" and "800 rupees" is one price; "it's two thousand" and
+ * "five are left" is not.
+ */
+export function join(first: string, next: string, lang: Lang): string {
+  const a = endingAmount(first, lang);
+  const b = amounts(next, lang)[0];
+  const opened = first.replace(/[\s.,।…]+$/u, "");
+  if (!a || !b || /[\p{L}\p{N}]/u.test(next.slice(0, b.start))) return `${opened} ${lowerFirst(next)}`;
+  const scale = [100_000, 1000].find((s) => a.value % s === 0);
+  if (scale && b.value >= 100 && b.value < scale && !b.ambiguous) {
+    // The rest of the same price.
+    const sum = new Intl.NumberFormat("en-IN").format(a.value + b.value);
+    const rupees = b.currency || /^(?:₹|Rs)/i.test(first.slice(a.start)) || /^(?:₹|Rs)/i.test(next.slice(b.start));
+    return `${first.slice(0, a.start)}${rupees ? "₹" : ""}${sum}${next.slice(b.end)}`;
+  }
+  return `${opened}. ${next}`;
+}
+
+const lowerFirst = (text: string) => (/^[A-Z][a-z]/.test(text) && !/^I\b/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);

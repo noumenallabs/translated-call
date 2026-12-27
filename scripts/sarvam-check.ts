@@ -1,4 +1,4 @@
-// Checks the Sarvam option against the real service: made-up lines, spoken by Sarvam's own voices, go through the
+// Checks the translator against the real service: made-up lines, spoken by Sarvam's own voices, go through the
 // translator both ways for each language pair. Reports what was heard and said, whether the price survived, and the
 // delay, and saves every translated voice for a person to listen to. Uses paid APIs: run it with the owner's approval.
 //
@@ -27,6 +27,7 @@ import { lockNumbers } from "../src/numbers.ts";
 import { createGatewayServer, EXTENSION_ORIGIN } from "../src/server.ts";
 import type { ServerEvent } from "../src/session.ts";
 import { createSarvamTtsProvider } from "../src/vendors/sarvam-tts.ts";
+import { FRAME_BYTES, RATE, resample, sleep, wav } from "./audio.ts";
 
 type Direction = "stylist" | "shopper";
 
@@ -61,44 +62,11 @@ export type CheckOptions = {
   log?: (text: string) => void;
 };
 
-const RATE = 16000;
-const FRAME_BYTES = (RATE / 25) * 2; // 40 ms
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** The price each side names. They differ, so the reply is not taken for an echo of the line just played. */
 const AMOUNT = { owner: "18,500", customer: "2,300" };
 
 export function linesFor(lang: Lang, speaker: "owner" | "customer"): string[] {
   return [DEMO_LINES[lang].price.replace("18,500", AMOUNT[speaker]), DEMO_LINES[lang].askPrice];
-}
-
-function resample(pcm: Buffer, from: number, to: number): Buffer {
-  const count = Math.floor((pcm.length / 2) * (to / from));
-  const out = Buffer.alloc(count * 2);
-  for (let i = 0; i < count; i++) {
-    const at = (i * from) / to;
-    const a = Math.floor(at);
-    const b = Math.min(a + 1, pcm.length / 2 - 1);
-    out.writeInt16LE(Math.round(pcm.readInt16LE(a * 2) * (1 - (at - a)) + pcm.readInt16LE(b * 2) * (at - a)), i * 2);
-  }
-  return out;
-}
-
-function wav(pcm: Buffer, rate: number): Buffer {
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // PCM
-  header.writeUInt16LE(1, 22); // mono
-  header.writeUInt32LE(rate, 24);
-  header.writeUInt32LE(rate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
 }
 
 async function dictate(apiKey: string, audio: Buffer, src: Lang, dst: Lang): Promise<NonNullable<CheckLine["dictate"]>> {
@@ -135,9 +103,9 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
   const customers = opts.customers ?? CUSTOMER_LANGS;
   mkdirSync(outDir, { recursive: true });
 
-  // Sarvam alone, whatever other keys are set. The translation calls read the key from the environment.
+  // The translation calls read the key from the environment.
   process.env.SARVAM_API_KEY = apiKey;
-  const config = loadConfig({ PORT: "0", METRICS_DIR: "", SARVAM_API_KEY: apiKey, TRANSLATION_ENGINE: "sarvam" });
+  const config = loadConfig({ PORT: "0", METRICS_DIR: "", SARVAM_API_KEY: apiKey });
   const server = createGatewayServer({ config });
   const { port } = await server.start();
   const tts = createSarvamTtsProvider({ apiKey });
@@ -162,8 +130,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
         const events: Array<ServerEvent & { at: number }> = [];
         ws.on("message", (data) => events.push({ ...(JSON.parse(data.toString()) as ServerEvent), at: Date.now() }));
         await new Promise((resolve, reject) => ws.once("open", resolve).once("error", reject));
-        ws.send(JSON.stringify({ type: "call.start", pair: { shopper: customer, stylist: owner }, model: "sarvam" }));
-        ws.send(JSON.stringify({ type: "call.greeting_done" }));
+        ws.send(JSON.stringify({ type: "call.start", pair: { shopper: customer, stylist: owner } }));
         let seq = 0;
         const send = async (direction: Direction, pcm: Buffer) => {
           for (let at = 0; at < pcm.length; at += FRAME_BYTES) {

@@ -6,8 +6,7 @@
   },
   "paces": {
     "shopper": 0.9,
-    "stylist": 1.0,
-    "greeting": 0.85
+    "stylist": 1.0
   },
   "storeWords": [
     "Kanjeevaram",

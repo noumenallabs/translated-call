@@ -1,4 +1,4 @@
-// Sarvam chosen in the popup: the real extension in Chrome, the real server and its own Sarvam vendors, a stand-in
+// The real extension in Chrome, the real server and its own Sarvam vendors, a stand-in
 // WhatsApp call, and a stand-in for api.sarvam.ai. Set SHOTS to a folder to keep pictures.
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -79,55 +79,29 @@ const press = async (selector) => {
   }, selector);
   await page.mouse.click(...at);
 };
-const item = (code) => inPopup((root, c) => {
-  const el = root.querySelector(`[data-code="${c}"]`);
-  return el && { checked: el.getAttribute('aria-checked') === 'true', off: el.getAttribute('aria-disabled') === 'true', text: el.textContent };
-}, code);
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 
-test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions', async () => {
+test('both directions through Sarvam', async () => {
   await open({ SARVAM_API_KEY: 'test-key' });
   await press('.sw');
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await until(() => sarvam.stream('auto')?.audioBytes > 3200 && sarvam.stream('hi-IN')?.audioBytes > 3200, 'both voices at Sarvam');
-
-  await press('.lang');
-  await until(async () => (await item('sarvam'))?.checked, 'Sarvam ticked');
-  assert.deepEqual([(await item('gemini-live-1')).off, (await item('gemini-live-1')).text], [true, 'Gemini Live 1Not set up']);
-  await shot('sarvam-only');
-  await press('.lang');
 
   sarvam.stream('auto').hear('The price is ₹18,500.');
   await until(async () => rmsDb(await hear('customer', 100)) > -40, 'the translation to the customer');
   assert.ok(await ownVoice() < 0.02, 'own voice during a translation');
   assert.equal(sarvam.requests.at(-1).body.text, PRICE_HI);
   await wait(800);
-  sarvam.stream('hi-IN').hear(PRICE_HI);
+  sarvam.stream('hi-IN').hear('इसकी कीमत ₹2,300 है।'); // the line just played to them would count as its echo
   await until(async () => rmsDb(await hear('owner', 100)) > -40, 'the translation to the owner');
   await close();
 });
 
-test('Gemini key only: Sarvam shows as not set up and can not be picked', async () => {
-  await open({ GEMINI_API_KEY: 'g' });
-  await press('.sw');
-  await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
-  await wait(500);
-  await press('.lang');
-  await until(async () => (await item('sarvam'))?.off, 'Sarvam not set up');
-  assert.equal((await item('sarvam')).text, 'SarvamNot set up');
-  await shot('sarvam-no-key');
-  await press('[data-code="sarvam"]');
-  assert.equal((await item('sarvam')).checked, false);
-  await close();
-});
-
-test('both keys, Odia: Sarvam translates and is ticked', async () => {
-  await open({ SARVAM_API_KEY: 'test-key', GEMINI_API_KEY: 'g' });
+test('Odia', async () => {
+  await open({ SARVAM_API_KEY: 'test-key' });
   await press('.lang');
   await press('[data-code="od"]');
   await press('.sw');
   await until(() => sarvam.stream('or-IN')?.audioBytes > 3200, 'the customer at Sarvam');
-  await press('.lang');
-  await until(async () => (await item('sarvam'))?.checked, 'Sarvam ticked');
   await close();
 });

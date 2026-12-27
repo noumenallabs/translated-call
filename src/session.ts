@@ -1,101 +1,40 @@
+// One call. What each side says goes the same way: heard, held until it is a whole line, its price made sure of,
+// translated and checked, then spoken to the other side. A line stops at the first step it fails, and the owner is told.
+// Privacy: words live in memory while the call lasts and are never logged.
 import { randomUUID } from "node:crypto";
-import {
-  getPaceForListener,
-  getVoiceForLang,
-  renderTemplate,
-  type StoreConfig,
-} from "./config.ts";
+import { getPaceForListener, getVoiceForLang, type StoreConfig } from "./config.ts";
+import { langOfCode, SARVAM_CODE, sttCode, type CustomerLang, type Lang, type OwnerLang } from "./languages.ts";
+import { isOpen, join } from "./line.ts";
 import { createLoopGuard } from "./loop-guard.ts";
-import {
-  appendMetricsJsonl,
-  summarizeCall,
-  type CallMetrics,
-  type TurnMetrics,
-} from "./metrics.ts";
-import { checkNumbers, type LockedNumber, lockNumbers, normKey } from "./numbers.ts";
-import {
-  CUSTOMER_LINES,
-  greetingFor,
-  langOfCode,
-  SARVAM_CODE,
-  sttCode,
-  type CustomerLang,
-  type Lang,
-  type OwnerLang,
-} from "./languages.ts";
-import type { Gender, Turn } from "./prompt.ts";
+import { appendMetricsJsonl, summarizeCall, type CallMetrics, type TurnMetrics } from "./metrics.ts";
+import { lockNumbers, settle, type Doubt, type LockedNumber } from "./numbers.ts";
+import type { Gender } from "./prompt.ts";
 import { isSayAgain } from "./say-again.ts";
 import { withTimeouts } from "./vendors/stream-timeout.ts";
-import type {
-  Direction,
-  SttEvent,
-  SttProvider,
-  SttStream,
-  TranslatorService,
-  TtsChunk,
-  TtsProvider,
-} from "./vendors/types.ts";
-import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
+import type { Direction, SttEvent, SttProvider, SttStream, TranslationResult, TranslatorService, TtsChunk, TtsProvider } from "./vendors/types.ts";
 
-export type SessionStatus =
-  | "idle"
-  | "greeting"
-  | "listening"
-  | "shopper_speaking"
-  | "translating"
-  | "speaking_to_shopper"
-  | "speaking_to_stylist"
-  | "your_turn"
-  | "paused"
-  | "ended";
+/** How long an unfinished line waits for more words, and for words already being said. */
+const HOLD_MS = 900;
+const HOLD_SPEAKING_MS = 6_000;
+/** Pieces of one line, at most. */
+const MAX_PIECES = 4;
+/** A voice for the customer waits while they talk, but no longer than this after their last word. */
+const WAIT_FOR_CUSTOMER_MS = 1_500;
+/** The owner is told that a line takes long. */
+const SLOW_MS = 3_000;
+/** How long the owner has to choose a price. */
+const ASK_MS = 20_000;
+/** Lines of one side on their way at once. More means the translator can't keep up. */
+const MAX_LINES = 8;
 
-export type TurnFlag =
-  | "check_number"
-  | "fallback"
-  | "failed"
-  | "say_again"
-  | "loop_dropped"
-  | "voice_failed";
-
-/** The popup's name for the speech to text, translation and speech pipeline, as a choice beside the live models. */
-export const SARVAM_MODEL = "sarvam";
+export type SessionStatus = "idle" | "listening" | "busy" | "ended";
+export type TurnFlag = "check_number" | "fallback" | "failed" | "say_again" | "loop_dropped" | "price_unclear";
 
 export type ServerEvent =
   | { type: "pong"; ts?: number; serverTs: number }
-  | {
-      type: "session.ready";
-      mockMode: boolean;
-      storeId: string;
-      version: string;
-      pair: StoreConfig["pair"];
-      /** Customer languages that can't be used with the keys given. */
-      unavailable?: CustomerLang[];
-      /** Models that can't be chosen with the keys given. */
-      noKey?: string[];
-    }
-  | {
-      type: "state";
-      callId?: string;
-      callActive: boolean;
-      paused: boolean;
-      shopperOpen: boolean;
-      greetingDone: boolean;
-      status: SessionStatus;
-      duckOriginal: boolean;
-      elapsedMs: number;
-      lastTurnMs: number | null;
-      reconnecting?: boolean;
-    }
-  | {
-      type: "chime";
-      reason: "stylist_turn_end" | "say_again" | "repeat";
-      turnId?: string;
-    }
-  | {
-      type: "transcript.partial";
-      direction: Direction;
-      text: string;
-    }
+  | { type: "session.ready"; mockMode: boolean; storeId: string; version: string; pair: StoreConfig["pair"] }
+  | { type: "state"; callId?: string; callActive: boolean; status: SessionStatus }
+  | { type: "transcript.partial"; direction: Direction; text: string }
   | {
       type: "turn.final";
       turnId: string;
@@ -109,75 +48,31 @@ export type ServerEvent =
       numbers: LockedNumber[];
       flags: TurnFlag[];
       durationMs: number;
-      fallbackUsed: boolean;
       ts: number;
     }
-  | {
-      type: "tts.audio";
-      turnId: string;
-      direction: Direction;
-      languageCode: string;
-      sampleRate: number;
-      pcmBase64: string;
-      isFinal: boolean;
-      isGreeting?: boolean;
-      isRepeat?: boolean;
-      text?: string;
-    }
-  | {
-      type: "tick";
-      kind: "your_turn" | "check_number" | "alert";
-    }
-  | {
-      type: "notice";
-      level: "info" | "warn" | "error";
-      code: string;
-      message: string;
-      direction?: Direction;
-      /** With translation_failed: held back because of its numbers; the service itself works. */
-      reason?: "number";
-    }
-  | {
-      type: "call.summary";
-      thankYouText: string;
-      metrics: CallMetrics;
-      metricsSaved?: boolean;
-    };
+  | { type: "tts.audio"; turnId: string; direction: Direction; languageCode: string; sampleRate: number; pcmBase64: string; isFinal: boolean; isRepeat?: boolean }
+  /** The owner said a price that can be read in two ways. Nothing is spoken until they choose. */
+  | { type: "price.ask"; id: string; heard: string; options: number[] }
+  | { type: "price.done"; id: string }
+  | { type: "tick"; kind: "check_number" | "alert" }
+  /** `direction` is who spoke, and with voice_failed who should have heard. */
+  | { type: "notice"; level: "info" | "warn" | "error"; code: string; message: string; direction?: Direction; reason?: TranslationResult["reason"] }
+  | { type: "call.summary"; metrics: CallMetrics; metricsSaved: boolean };
 
 export type ClientMessage =
   | { type: "ping"; ts?: number }
   | {
       type: "call.start";
       parentCallId?: string;
-      shopperName?: string;
       shopperGender?: Gender;
       stylistGender?: Gender;
       pair?: { shopper?: CustomerLang; stylist?: OwnerLang };
-      /** The model the owner chose, a live one or SARVAM_MODEL; the translator's own when absent. */
-      model?: string;
-      context?: Turn[];
     }
-  | { type: "call.greet"; shopperName?: string }
-  | { type: "call.greeting_done" }
-  | { type: "call.repeat" }
-  | { type: "call.pause"; paused?: boolean }
-  | { type: "call.stop_voice" }
   | { type: "call.end" }
-  | { type: "call.duck_original"; enabled: boolean }
-  | {
-      type: "audio.chunk";
-      direction: Direction;
-      seq: number;
-      sampleRate: number;
-      pcmBase64: string;
-      codec?: string;
-    }
-  | {
-      type: "demo.inject";
-      direction: Direction;
-      text: string;
-      final?: boolean;
-    };
+  /** The price the owner chose, or null to say it again. */
+  | { type: "price.answer"; id: string; value: number | null }
+  | { type: "audio.chunk"; direction: Direction; seq: number; sampleRate: number; pcmBase64: string }
+  | { type: "demo.inject"; direction: Direction; text: string; final?: boolean };
 
 export type SessionOptions = {
   store: StoreConfig;
@@ -185,1180 +80,415 @@ export type SessionOptions = {
   stt: SttProvider;
   tts: TtsProvider;
   translator: TranslatorService;
-  /** Speech-to-speech engine. Used for the language pairs it supports instead of STT, translate, TTS. */
-  live?: LiveTranslator;
-  /** False when there is no STT, translator and TTS pipeline to fall back to (no Sarvam key). */
-  pipeline?: boolean;
-  /** True when words reach a service that may keep them, so the notice must not promise otherwise. */
-  sharesWithGoogle?: boolean;
   emit: (event: ServerEvent) => void;
   metricsDir?: string;
-  /** Max wait (ms) for playback to the customer while shopper is speaking with no new text (SPEC 7.6: 1500ms). */
-  turnTakingCapMs?: number;
-  /** Optional clock override for deterministic unit tests. */
+  holdMs?: number;
+  waitForCustomerMs?: number;
+  slowMs?: number;
+  askMs?: number;
   now?: () => number;
-  /** Whether the greeting may promise that nothing is saved. Defaults to mock mode, which sends nothing anywhere. */
-  promiseNothingKept?: boolean;
 };
 
-type CachedAudio = {
-  turnId: string;
-  text: string;
-  languageCode: string;
-  chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
+const otherSide = (d: Direction): Direction => (d === "shopper" ? "stylist" : "shopper");
+
+/** One side of the call: what they said and is not a whole line yet. */
+type Side = {
+  stream: SttStream | null;
+  speaking: boolean;
+  lastWordAt: number;
+  held: { text: string; lang: Lang; pieces: number; timer: NodeJS.Timeout | null } | null;
+  /** Lines on their way to the other side. */
+  lines: number;
 };
+const newSide = (): Side => ({ stream: null, speaking: false, lastWordAt: 0, held: null, lines: 0 });
 
-/** A line being spoken by the live engine. */
-type LiveLine = {
-  turnId: string;
-  seq: number;
-  startedMs: number;
-  voiceGen: number;
-  chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
-  /** Sends audio once the listener's earlier voices are done. */
-  play: (chunk: { pcm16: Buffer; sampleRate: number; isFinal: boolean }) => void;
-  /** Gives the listener's voice queue back. */
-  done: () => void;
-  /** Owner-bound voice waits until enough of what was heard is known to tell it from an echo. */
-  checked: boolean;
-  played: number;
-};
-
-/** Words of a transcript, for comparing lines across the two sides. A number, in digits or words, is one word. */
-function wordsOf(text: string): string[] {
-  const { masked, numbers } = lockNumbers(text);
-  const values = new Map(numbers.map((n) => [n.id, `#${n.value}`]));
-  return masked
-    .replace(/⟦(N\d+)⟧/g, (_, id: string) => ` ${values.get(id) ?? "#"} `)
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}#\s]/gu, " ")
-    .split(/\s+/)
-    .filter(Boolean);
-}
-/**
- * An echo must be a long, near-exact repeat: losing a real line, such as a customer repeating a price to agree to it,
- * is worse than letting an occasional echo through. Owner-bound voice waits for this many heard words.
- */
-const ECHO_CHECK_WORDS = 5;
-const ECHO_SHARE = 0.8;
-/** How long what was said or played can come back as an echo. */
-const ECHO_WINDOW_MS = 15_000;
-
-type SpeakOptions = {
-  turnId: string;
-  direction: Direction;
-  lang: Lang;
-  voice: string;
-  pace: number;
-  text: string;
-  isGreeting?: boolean;
-  isRepeat?: boolean;
-  cacheForRepeat?: boolean;
-  callGen: number;
-  voiceGen: number;
-  onFirstChunk?: () => void;
-};
-
-const CLOCK_TIME = /(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])/g;
-
-const HINDI_HOURS = "एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह".split(" ");
-const HINDI_CLOCK = new RegExp(
-  `(?:(साढे|सवा|पौने) )?(डेढ|ढाई|छः|छे|${HINDI_HOURS.join("|")}) बजे`.normalize("NFC"),
-  "g",
-);
-
-function hindiClockToDigits(text: string): string {
-  return normKey(text).replace(HINDI_CLOCK, (_, part: string | undefined, word: string) => {
-    if (word === normKey("डेढ")) return "1:30 बजे";
-    if (word === "ढाई") return "2:30 बजे";
-    const hour = word === "छः" || word === "छे" ? 6 : HINDI_HOURS.indexOf(word) + 1;
-    if (part === normKey("साढे")) return `${hour}:30 बजे`;
-    if (part === "सवा") return `${hour}:15 बजे`;
-    if (part === "पौने") return `${hour === 1 ? 12 : hour - 1}:45 बजे`;
-    return `${hour}:00 बजे`;
-  });
-}
-
-/**
- * The number check for a line made without placeholders. Clock times that both sides write as
- * digits are compared exactly and set aside; checkNumbers only reads them loosely.
- */
-export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): boolean {
-  const times = (text: string) =>
-    [...text.matchAll(CLOCK_TIME)].map((m) => `${Number(m[1])}:${m[2]}`).sort().join(" ");
-  const before = times(heard);
-  // Hindi may say the time in words ("साढ़े पाँच बजे"); read those as digits first.
-  if (before && !times(said) && dst === "hi") said = hindiClockToDigits(said);
-  const after = times(said);
-  if (before && after) {
-    if (before !== after) return false;
-    heard = heard.replace(CLOCK_TIME, " ");
-    said = said.replace(CLOCK_TIME, " ");
-  }
-  return checkNumbers(said, [], heard, src, dst);
-}
-
-const MAX_CONTEXT_TURNS = 3;
-const DEFAULT_TURN_TAKING_CAP_MS = 1500;
-/** Lines that may wait behind a slow one, per direction. Older ones are given up. */
-const MAX_WAITING_LINES = 8;
-
-/**
- * The customer languages in which the privacy notice was made for a call, across its reconnects.
- * After a restart of this process they are unknown, and the customer is greeted again.
- * Holds only random ids and language codes.
- */
-const noticesByCall = new Map<string, Set<Lang>>();
-const MAX_REMEMBERED_CALLS = 500;
-
-function noticesFor(callId: string, parentCallId = ""): Set<Lang> {
-  const notices = noticesByCall.get(parentCallId) ?? new Set<Lang>();
-  noticesByCall.set(callId, notices);
-  if (noticesByCall.size > MAX_REMEMBERED_CALLS) noticesByCall.delete(noticesByCall.keys().next().value!);
-  return notices;
-}
+type Line = { direction: Direction; text: string; src: Lang; dst: Lang; seq: number; turnId: string; startMs: number };
+type Ask = { id: string; line: Line; doubt: Doubt; timer: NodeJS.Timeout };
+type Spoken = { turnId: string; languageCode: string; chunks: TtsChunk[] };
 
 export class CallSession {
-  private readonly store: StoreConfig;
-  private readonly mockMode: boolean;
-  private readonly stt: SttProvider;
-  private readonly tts: TtsProvider;
-  private readonly translator: TranslatorService;
-  private readonly live?: LiveTranslator;
-  private readonly pipeline: boolean;
-  private readonly sharesWithGoogle: boolean;
-  private liveStreams: Partial<Record<Direction, LiveStream>> = {};
-  private liveLines: Partial<Record<Direction, LiveLine>> = {};
-  /** Directions whose live stream failed during this call. */
-  private liveFailed = new Set<Direction>();
-  /**
-   * What each side said and was played, recently. A line whose words match what its own speaker was just played
-   * (a speaker heard by a microphone) or what the other side just said (two phones in one room) is an echo.
-   */
-  private liveHeard: Array<{ who: Direction; kind: "said" | "played"; words: string[]; at: number }> = [];
-  /** Diagnostics: what the live engine did per direction since the last report. Counts only. */
-  private liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
-    emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
-  public takeLiveStats(): object {
-    const out = { ...this.liveStats, streams: Object.keys(this.liveStreams), paused: this.paused, shopperOpen: this.shopperOpen };
-    this.liveStats = { opened: { shopper: 0, stylist: 0 }, audio: { shopper: 0, stylist: 0 }, turnEnd: { shopper: 0, stylist: 0 },
-      emptyEnd: { shopper: 0, stylist: 0 }, failed: { shopper: 0, stylist: 0 }, ignored: { shopper: 0, stylist: 0 } };
-    return out;
-  }
-  private readonly emit: (event: ServerEvent) => void;
-  private readonly metricsDir?: string;
-  private readonly turnTakingCapMs: number;
+  private readonly o: SessionOptions;
   private readonly now: () => number;
-  private readonly loopGuard = createLoopGuard();
-  private readonly promiseNothingKept: boolean;
+  private readonly echo = createLoopGuard();
 
   private callId = "";
-  private parentCallId: string | undefined = undefined;
-  private callGen = 0;
-  private voiceGen = 0;
-  private metricsPersistedForCall = false;
+  private parentCallId?: string;
   private startMs = 0;
-  private callActive = false;
-  private paused = false;
-  private shopperOpen = false;
-  private greetingDone = false;
-  private liveModel: string | undefined;
-  private notices = new Set<Lang>();
-  private duckOriginal = false;
-  private status: SessionStatus = "idle";
-  private lastTurnMs: number | null = null;
-  private reconnecting = false;
-
-  private shopperLang: CustomerLang;
-  private stylistLang: OwnerLang;
-  private shopperGender: Gender;
-  private stylistGender: Gender;
-  /** Held strictly in memory for the duration of the call; dropped on call.end. */
-  private shopperName = "";
-  /** Last 3 turns held in memory only; never logged or saved; dropped on call.end. */
-  private context: Turn[] = [];
-
-  private shopperStream: SttStream | null = null;
-  private stylistStream: SttStream | null = null;
-
-  private seq = 0;
-  private turnMetrics: TurnMetrics[] = [];
-  private lastCustomerAudio: CachedAudio | null = null;
-  private lastCustomerText: string | null = null;
-
-  private shopperSpeaking = false;
-  private pendingShopperWait: {
-    texts: string[];
-    timer: NodeJS.Timeout | null;
-    turnIds: string[];
-    lastShopperTextAt: number;
-    startedWaitingAt: number;
-  } | null = null;
-
-  private pendingQueue: Record<Direction, string[]> = {
-    shopper: [],
-    stylist: [],
-  };
-  /** The language the owner's latest line was heard in. */
-  private ownerSpoke?: Lang;
-  private flushingDirection: Record<Direction, boolean> = {
-    shopper: false,
-    stylist: false,
-  };
-
-  /** Settles when the last voice for that listener has been sent. */
-  private voiceQueue: Record<Direction, Promise<void>> = {
-    shopper: Promise.resolve(),
-    stylist: Promise.resolve(),
-  };
-
-  private readonly activeTtsAborts = new Set<AbortController>();
-  private readonly activeTranslateAborts = new Set<AbortController>();
+  private active = false;
   private disposed = false;
+  private status: SessionStatus = "idle";
+  /** Ends everything that belongs to a call: checked after every wait. */
+  private over = new AbortController();
+
+  private langs: { shopper: CustomerLang; stylist: OwnerLang };
+  private genders: Record<Direction, Gender>;
+  private sides: Record<Direction, Side> = { shopper: newSide(), stylist: newSide() };
+  /** Settles when the last voice for that listener has been sent. */
+  private voices: Record<Direction, Promise<void>> = { shopper: Promise.resolve(), stylist: Promise.resolve() };
+  private ask: Ask | null = null;
+  private lastForCustomer: Spoken | null = null;
+  private seq = 0;
+  private metrics: TurnMetrics[] = [];
+  private saved = false;
 
   constructor(opts: SessionOptions) {
-    this.store = opts.store;
-    this.mockMode = opts.mockMode;
-    this.stt = opts.stt;
-    this.tts = opts.tts;
-    this.translator = opts.translator;
-    this.live = opts.live;
-    this.pipeline = opts.pipeline ?? true;
-    this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
-    this.emit = opts.emit;
-    this.metricsDir = opts.metricsDir;
-    this.turnTakingCapMs = opts.turnTakingCapMs ?? DEFAULT_TURN_TAKING_CAP_MS;
+    this.o = opts;
     this.now = opts.now ?? (() => Date.now());
-    this.promiseNothingKept = opts.promiseNothingKept ?? opts.mockMode;
-
-    this.shopperLang = opts.store.pair.shopper.language;
-    this.stylistLang = opts.store.pair.stylist.language;
-    this.shopperGender = opts.store.pair.shopper.gender;
-    this.stylistGender = opts.store.pair.stylist.gender;
+    const { shopper, stylist } = opts.store.pair;
+    this.langs = { shopper: shopper.language, stylist: stylist.language };
+    this.genders = { shopper: shopper.gender, stylist: stylist.gender };
   }
 
   public getState() {
-    return {
-      callId: this.callId || undefined,
-      callActive: this.callActive,
-      paused: this.paused,
-      shopperOpen: this.shopperOpen,
-      greetingDone: this.greetingDone,
-      status: this.status,
-      duckOriginal: this.duckOriginal,
-      elapsedMs: this.callActive ? Math.max(0, this.now() - this.startMs) : 0,
-      lastTurnMs: this.lastTurnMs,
-      reconnecting: this.reconnecting,
-    };
-  }
-
-  private emitState(): void {
-    this.emit({
-      type: "state",
-      ...this.getState(),
-    });
-  }
-
-  private pushContext(turn: Turn): void {
-    this.context.push(turn);
-    if (this.context.length > MAX_CONTEXT_TURNS) {
-      this.context.splice(0, this.context.length - MAX_CONTEXT_TURNS);
-    }
-  }
-
-  private openSttStream(direction: Direction): void {
-    if (this.openLiveStream(direction) || !this.pipeline) return;
-    const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
-    // The owner may speak another language than the one set. Forced into that one, the words come out garbled
-    // and the translation invents from them. The customer's language is the one picked for the call.
-    const languageCode = direction === "stylist" ? "auto" : sttCode(lang);
-    const gen = this.callGen;
-    const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
-    if (existing) return;
-
-    const stream = this.stt.openStream({
-      direction,
-      languageCode,
-      onEvent: (ev: SttEvent) => {
-        if (this.callGen === gen) void this.handleSttEvent(ev);
-      },
-    });
-
-    if (direction === "shopper") {
-      this.shopperStream = stream;
-    } else {
-      this.stylistStream = stream;
-    }
-  }
-
-  private closeSttStreams(): void {
-    try {
-      this.shopperStream?.close();
-    } catch {
-      // ignore close errors
-    }
-    try {
-      this.stylistStream?.close();
-    } catch {
-      // ignore close errors
-    }
-    this.shopperStream = null;
-    this.stylistStream = null;
-    this.closeLiveStreams();
-  }
-
-  private closeLiveStreams(): void {
-    this.liveStreams.shopper?.close();
-    this.liveStreams.stylist?.close();
-    this.liveStreams = {};
-    for (const line of Object.values(this.liveLines)) line.done();
-    this.liveLines = {};
-  }
-
-  private openLiveStream(direction: Direction): boolean {
-    if (!this.live || this.liveModel === SARVAM_MODEL || this.liveFailed.has(direction)) return false;
-    const src: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
-    const dst: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
-    if (!this.live.supports(src, dst)) return false;
-    if (this.liveStreams[direction]) return true;
-    this.liveStats.opened[direction]++;
-
-    const gen = this.callGen;
-    this.liveStreams[direction] = this.live.open({
-      source: src,
-      target: dst,
-      speaker: direction,
-      speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
-      storeWords: this.store.storeWords,
-      model: this.liveModel,
-      onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
-    });
-    return true;
-  }
-
-  /** Without the pipeline, Sarvam can't be chosen, and a language the live engine lacks can't be translated at all. */
-  private refuseUnavailableLanguage(): boolean {
-    if (this.pipeline) return false;
-    if (this.liveModel === SARVAM_MODEL) {
-      this.emit({
-        type: "notice",
-        level: "error",
-        code: "no_key",
-        message: "Sarvam has no API key.",
-        direction: "shopper",
-      });
-      return true;
-    }
-    if (this.live?.supports(this.stylistLang, this.shopperLang)) return false;
-    this.emit({
-      type: "notice",
-      level: "error",
-      code: "language_unavailable",
-      message: "This language is not available.",
-      direction: "shopper",
-    });
-    return true;
-  }
-
-  private isLiveEcho(direction: Direction, text: string): boolean {
-    const words = wordsOf(text);
-    if (words.length < ECHO_CHECK_WORDS) return false;
-    const now = this.now();
-    this.liveHeard = this.liveHeard.filter((e) => now - e.at <= ECHO_WINDOW_MS);
-    return this.liveHeard.some((e) => {
-      // Anything played, to this speaker or as their own translation to the listener, and what the
-      // other side said. Only the speaker's own earlier words may be repeated.
-      if (e.kind === "said" && e.who === direction) return false;
-      const known = new Set(e.words);
-      const matching = words.filter((w) => known.has(w)).length;
-      return matching >= ECHO_CHECK_WORDS && matching / words.length >= ECHO_SHARE;
-    });
-  }
-
-  private handleLiveEvent(direction: Direction, ev: LiveEvent, gen: number): void {
-    if (this.disposed || !this.callActive || this.callGen !== gen) {
-      this.liveStats.ignored[direction]++;
-      return;
-    }
-    if (ev.type === "failed") this.liveStats.failed[direction]++;
-    else if (ev.type === "audio") this.liveStats.audio[direction]++;
-    else if (ev.type === "turn_end") {
-      this.liveStats.turnEnd[direction]++;
-      if (!this.liveLines[direction]) this.liveStats.emptyEnd[direction]++;
-    }
-
-    if (ev.type === "failed") {
-      this.liveStreams[direction]?.close();
-      delete this.liveStreams[direction];
-      this.liveLines[direction]?.done();
-      delete this.liveLines[direction];
-      this.liveFailed.add(direction);
-      if (!this.pipeline) {
-        this.emit({
-          type: "notice",
-          level: "error",
-          code: "engine_failed",
-          message: "Gemini is unavailable.",
-          direction,
-        });
-        return;
-      }
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "live_unavailable",
-        message: "Gemini is unavailable. Using the other translator.",
-        direction,
-      });
-      this.openSttStream(direction);
-      return;
-    }
-
-    if (this.paused) return;
-    const listener: Direction = direction === "stylist" ? "shopper" : "stylist";
-    const srcLang: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
-    const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
-    let line = this.liveLines[direction];
-
-    if (ev.type === "retract") {
-      if (!line) return;
-      delete this.liveLines[direction];
-      // Close whatever of it was already playing.
-      if (line.played && line.voiceGen === this.voiceGen) {
-        const sampleRate = line.chunks[0]!.sampleRate;
-        line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
-      }
-      line.done();
-      this.status = "listening";
-      this.emitState();
-      return;
-    }
-
-    if (ev.type === "audio") {
-      if (!line) {
-        const seq = ++this.seq;
-        line = {
-          turnId: `${this.callId}-t${seq}`,
-          seq,
-          startedMs: this.now(),
-          voiceGen: this.voiceGen,
-          chunks: [],
-          checked: false,
-          played: 0,
-          ...this.queueLiveVoice(`${this.callId}-t${seq}`, listener, dstLang, this.voiceGen, gen),
-        };
-        this.liveLines[direction] = line;
-        this.status = listener === "shopper" ? "speaking_to_shopper" : "speaking_to_stylist";
-        this.emitState();
-      }
-      // Stop Voice silences the rest of the line that was playing.
-      if (line.voiceGen !== this.voiceGen) return;
-      line.chunks.push({ pcm16: ev.pcm16, sampleRate: ev.sampleRate, isFinal: false });
-      // The customer must never hear a wrong price, and the transcript can trail the voice,
-      // so their line is kept back until it is complete and checked. The owner's starts once
-      // enough words are heard to know it isn't an echo.
-      // A start that sounds like an echo is held, not dropped: the speaker may go on to say something new,
-      // and the line is judged again as it grows and once more when it ends.
-      if (listener === "stylist") {
-        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText)) {
-          line.checked = true;
-        }
-        if (line.checked) {
-          while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
-        }
-      }
-      return;
-    }
-
-    delete this.liveLines[direction];
-    const { sourceText, translatedText } = ev;
-    if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
-    const stopped = line.voiceGen !== this.voiceGen;
-    const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
-    if (this.isLiveEcho(direction, sourceText)) {
-      // Close whatever of it was queued, and say nothing more.
-      if (!stopped) line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
-      line.done();
-      this.turnMetrics.push({
-        type: "turn",
-        callId: this.callId,
-        seq: line.seq,
-        direction,
-        timings: { totalMs: this.now() - line.startedMs },
-        flagged: true,
-        loopDropped: true,
-        fallbackUsed: false,
-      });
-      this.emit({
-        type: "turn.final",
-        turnId: line.turnId,
-        seq: line.seq,
-        direction,
-        srcLang,
-        dstLang,
-        sourceText,
-        translatedText,
-        displayText: translatedText,
-        numbers: [],
-        flags: ["loop_dropped"],
-        durationMs: this.now() - line.startedMs,
-        fallbackUsed: false,
-        ts: this.now(),
-      });
-      this.status = "listening";
-      this.emitState();
-      return;
-    }
-    const at = this.now();
-    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at });
-    this.liveHeard.push({ who: listener, kind: "played", words: wordsOf(translatedText), at });
-    // The engine cannot lock numbers, so compare what was heard with what was said.
-    const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
-    // A line for the customer that has no transcript can't be checked.
-    const blocked = listener === "shopper" && (wrong || !translatedText);
-    const flags: TurnFlag[] = blocked ? ["check_number", "failed"] : wrong ? ["check_number"] : [];
-    if (!stopped) {
-      if (listener === "shopper" && !blocked) line.chunks.forEach(line.play);
-      // A short owner-bound line ends before enough words were heard to check it.
-      if (listener === "stylist") while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
-      // Close the voice the client has queued under this turnId.
-      const silence = Buffer.alloc(Math.round(sampleRate / 100) * 2);
-      const closing = { pcm16: silence, sampleRate, isFinal: true };
-      line.chunks.push(closing);
-      line.play(closing);
-    }
-    line.done();
-    if (blocked) {
-      this.emitFailure("translation_failed", direction, "number");
-    } else if (wrong) {
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "check_number",
-        message: "Check number on this turn.",
-        direction,
-      });
-    }
-
-    const elapsed = this.now() - line.startedMs;
-    this.turnMetrics.push({
-      type: "turn",
-      callId: this.callId,
-      seq: line.seq,
-      direction,
-      timings: { totalMs: elapsed },
-      flagged: wrong || blocked,
-      numberFlag: wrong,
-      failed: blocked,
-      fallbackUsed: false,
-    });
-    this.emit({
-      type: "turn.final",
-      turnId: line.turnId,
-      seq: line.seq,
-      direction,
-      srcLang,
-      dstLang,
-      sourceText,
-      translatedText,
-      displayText: translatedText,
-      numbers: [],
-      flags,
-      durationMs: elapsed,
-      fallbackUsed: false,
-      ts: this.now(),
-    });
-
-    const askedToRepeat = direction === "shopper" && isSayAgain(sourceText).matched;
-    if (askedToRepeat && !blocked) {
-      void this.replayLastLine("say_again", line.turnId);
-      return;
-    }
-
-    if (stopped || blocked) {
-      this.status = "listening";
-      this.emitState();
-      return;
-    }
-    if (sourceText) this.pushContext({ role: direction, lang: srcLang, text: sourceText });
-
-    const samples = line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0);
-    this.loopGuard.recordPlayed(listener, translatedText, this.now(), Math.round((samples / sampleRate) * 1000));
-    if (listener === "shopper") {
-      this.lastCustomerText = translatedText || null;
-      this.lastCustomerAudio = {
-        turnId: line.turnId,
-        text: translatedText,
-        languageCode: SARVAM_CODE[dstLang],
-        chunks: line.chunks,
-      };
-      this.status = "your_turn";
-      this.emit({ type: "tick", kind: "your_turn" });
-    } else {
-      this.status = "listening";
-    }
-    this.emitState();
-  }
-
-  /** Takes a place in the listener's voice queue for a line that is still being generated. */
-  private queueLiveVoice(
-    turnId: string,
-    listener: Direction,
-    lang: Lang,
-    voiceGen: number,
-    callGen: number,
-  ): Pick<LiveLine, "play" | "done"> {
-    type Chunk = { pcm16: Buffer; sampleRate: number; isFinal: boolean };
-    const waiting: Chunk[] = [];
-    let open = false;
-    let done!: () => void;
-    const finished = new Promise<void>((resolve) => { done = resolve; });
-    const send = ({ pcm16, sampleRate, isFinal }: Chunk) => {
-      if (this.disposed || !this.callActive || this.callGen !== callGen || this.voiceGen !== voiceGen) return;
-      this.emit({
-        type: "tts.audio",
-        turnId,
-        direction: listener,
-        languageCode: SARVAM_CODE[lang],
-        sampleRate,
-        pcmBase64: pcm16.toString("base64"),
-        isFinal,
-        text: "",
-      });
-    };
-    void this.inTurn(listener, () => {
-      open = true;
-      waiting.splice(0).forEach(send);
-      return finished;
-    });
-    return { play: (chunk) => (open ? send(chunk) : void waiting.push(chunk)), done };
+    return { callId: this.callId || undefined, callActive: this.active, status: this.status };
   }
 
   public async handleMessage(msg: ClientMessage): Promise<void> {
     if (this.disposed) return;
-
     switch (msg.type) {
-      case "ping": {
-        this.emit({ type: "pong", ts: msg.ts, serverTs: this.now() });
+      case "ping":
+        this.o.emit({ type: "pong", ts: msg.ts, serverTs: this.now() });
         return;
-      }
-
-      case "call.start": {
-        this.callGen += 1;
-        this.closeSttStreams();
-        this.dropLines();
-        this.loopGuard.reset();
-        this.liveHeard = [];
-
-        this.callId = `call-${randomUUID().slice(0, 8)}`;
-        this.parentCallId =
-          typeof msg.parentCallId === "string" && msg.parentCallId.trim()
-            ? msg.parentCallId.trim()
-            : undefined;
-        this.notices = noticesFor(this.callId, this.parentCallId);
-        this.metricsPersistedForCall = false;
-        this.startMs = this.now();
-        this.callActive = true;
-        this.paused = false;
-        // SPEC 11 & 4.5: shopper direction stays closed until greeting completes.
-        this.shopperOpen = false;
-        this.greetingDone = false;
-        this.status = "idle";
-        this.lastTurnMs = null;
-        this.reconnecting = false;
-        this.seq = 0;
-        this.turnMetrics = [];
-        this.lastCustomerAudio = null;
-        this.lastCustomerText = null;
-        this.shopperSpeaking = false;
-        this.liveFailed.clear();
-
-        this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
-        this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
-        this.shopperGender = msg.shopperGender ?? this.store.pair.shopper.gender;
-        this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
-        this.shopperName = (msg.shopperName ?? "").trim();
-        this.liveModel = msg.model;
-
-        // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
-        this.context = Array.isArray(msg.context)
-          ? msg.context.slice(-MAX_CONTEXT_TURNS).map((t) => ({
-              role: t.role,
-              lang: t.lang,
-              text: t.text,
-            }))
-          : [];
-
-        // Open ONLY stylist STT stream initially. Shopper stream opens on call.greeting_done.
-        this.openSttStream("stylist");
-        this.emitState();
-        this.refuseUnavailableLanguage();
-        return;
-      }
-
-      case "call.greet": {
-        if (!this.callActive) {
-          this.emit({
-            type: "notice",
-            level: "warn",
-            code: "call_not_active",
-            message: "Start the call before greeting.",
-          });
-          return;
-        }
-        if (typeof msg.shopperName === "string") {
-          this.shopperName = msg.shopperName.trim();
-        }
-        if (this.refuseUnavailableLanguage()) return;
-        const gen = this.callGen;
-        const voiceGen = this.voiceGen;
-        const greetingText = renderTemplate(
-          greetingFor(this.shopperLang, { sharesWithGoogle: this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
-          { name: this.shopperName },
-        );
-        const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
-        this.status = "greeting";
-        this.emitState();
-
-        const voice = getVoiceForLang(
-          this.store,
-          this.shopperLang,
-          this.stylistGender,
-        );
-        const pace = this.store.paces.greeting;
-        const ok = await this.synthesizeAndEmit({
-          turnId: greetingTurnId,
-          direction: "shopper",
-          lang: this.shopperLang,
-          voice,
-          pace,
-          text: greetingText,
-          isGreeting: true,
-          cacheForRepeat: true,
-          callGen: gen,
-          voiceGen,
-        });
-
-        if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
-          return;
-        }
-
-        if (!ok) {
-          this.emit({
-            type: "notice",
-            level: "error",
-            code: "greeting_tts_failed",
-            message: "Greeting audio failed. You can retry Greet.",
-            direction: "shopper",
-          });
-        } else {
-          this.notices.add(this.shopperLang);
-        }
-        return;
-      }
-
-      case "call.greeting_done": {
-        if (!this.callActive) return;
-        // No spoken greeting any more: the customer side opens when the extension says so.
-        this.greetingDone = true;
-        this.shopperOpen = true;
-        this.loopGuard.reset(); // the greeting has been heard; the next voice starts at once
-        this.status = this.paused ? "paused" : "listening";
-        // Open shopper STT stream ONLY after greeting finishes (SPEC 4.5, 11).
-        this.openSttStream("shopper");
-        this.emitState();
-        return;
-      }
-
-      case "call.repeat": {
-        if (!this.callActive) return;
-        await this.replayLastLine("repeat");
-        return;
-      }
-
-      case "call.pause": {
-        if (!this.callActive) return;
-        this.paused = typeof msg.paused === "boolean" ? msg.paused : !this.paused;
-        if (this.paused) {
-          this.dropLines();
-          this.shopperSpeaking = false;
-          this.closeLiveStreams();
-        } else {
-          if (!this.liveStreams.stylist) this.openLiveStream("stylist");
-          if (this.shopperOpen && !this.liveStreams.shopper) this.openLiveStream("shopper");
-        }
-        this.status = this.paused
-          ? "paused"
-          : this.greetingDone
-            ? "listening"
-            : "idle";
-        this.emitState();
-        return;
-      }
-
-      case "call.stop_voice": {
-        this.dropLines();
-        if (this.callActive) {
-          this.status = this.paused
-            ? "paused"
-            : this.greetingDone
-              ? "your_turn"
-              : "idle";
-          this.emitState();
-        }
-        return;
-      }
-
-      case "call.duck_original": {
-        this.duckOriginal = Boolean(msg.enabled);
-        this.emitState();
-        return;
-      }
-
+      case "call.start":
+        return this.startCall(msg);
+      case "call.end":
+        return this.endCall();
+      case "price.answer":
+        return this.answer(msg.id, msg.value);
       case "audio.chunk": {
-        if (!this.callActive || this.paused) return;
-        // Greeting gate: never forward shopper audio before greeting completes.
-        if (msg.direction === "shopper" && !this.shopperOpen) return;
-        if (!msg.pcmBase64) return;
-        const pcmBuf = Buffer.from(msg.pcmBase64, "base64");
-        if (pcmBuf.length === 0) return;
-
-        const stream =
-          this.liveStreams[msg.direction] ??
-          (msg.direction === "shopper" ? this.shopperStream : this.stylistStream);
-        stream?.sendAudio(pcmBuf);
+        if (!this.active || !msg.pcmBase64) return;
+        const pcm = Buffer.from(msg.pcmBase64, "base64");
+        if (pcm.length) this.sides[msg.direction].stream?.sendAudio(pcm);
         return;
       }
-
       case "demo.inject": {
-        if (!this.mockMode) {
-          this.emit({
-            type: "notice",
-            level: "warn",
-            code: "demo_disabled",
-            message: "demo.inject is only enabled in MOCK_MODE=1.",
-          });
-          return;
-        }
-        if (!this.callActive) {
-          this.emit({
-            type: "notice",
-            level: "warn",
-            code: "call_not_active",
-            message: "Start the call before injecting text.",
-          });
-          return;
-        }
-        if (this.paused) return;
-        const text = (msg.text ?? "").trim();
-        if (!text) return;
-
-        if (msg.final === false) {
-          await this.handleSttEvent({
-            type: "partial",
-            direction: msg.direction,
-            text,
-          });
-        } else {
-          await this.handleSttEvent({
-            type: "final",
-            direction: msg.direction,
-            text,
-          });
-        }
-        return;
-      }
-
-      case "call.end": {
-        await this.endCall();
+        if (!this.o.mockMode) return this.notice("warn", "demo_disabled", "demo.inject is only enabled in MOCK_MODE=1.");
+        if (!this.active) return this.notice("warn", "call_not_active", "Start the call before injecting text.");
+        this.onSpeech({ type: msg.final === false ? "partial" : "final", direction: msg.direction, text: msg.text.trim() });
         return;
       }
     }
   }
 
+  /* ---------- the call ---------- */
+
+  private startCall(msg: Extract<ClientMessage, { type: "call.start" }>): void {
+    if (this.active && this.metrics.length) this.saveMetrics();
+    this.stopEverything();
+    this.over = new AbortController();
+    this.callId = `call-${randomUUID().slice(0, 8)}`;
+    this.parentCallId = msg.parentCallId?.trim() || undefined;
+    this.startMs = this.now();
+    this.active = true;
+    this.saved = false;
+    this.seq = 0;
+    this.metrics = [];
+    const { shopper, stylist } = this.o.store.pair;
+    this.langs = { shopper: msg.pair?.shopper ?? shopper.language, stylist: msg.pair?.stylist ?? stylist.language };
+    this.genders = { shopper: msg.shopperGender ?? shopper.gender, stylist: msg.stylistGender ?? stylist.gender };
+    this.listen("stylist");
+    this.listen("shopper");
+    this.showStatus(true);
+  }
+
+  private listen(direction: Direction): void {
+    const { signal } = this.over;
+    // The owner may speak another language than the one set. Forced into that one, the words come out garbled
+    // and the translation invents from them. The customer's language is the one picked for the call.
+    const languageCode = direction === "stylist" ? "auto" : sttCode(this.langs.shopper);
+    this.sides[direction].stream = this.o.stt.openStream({
+      direction,
+      languageCode,
+      onEvent: (ev) => { if (!signal.aborted) this.onSpeech(ev); },
+    });
+  }
+
+  private endCall(): void {
+    if (!this.active) return;
+    const metrics = this.summary();
+    const metricsSaved = this.saveMetrics(metrics);
+    if (this.o.metricsDir && !metricsSaved) this.notice("warn", "metrics_write_failed", "Failed to persist metrics file.");
+    this.stopEverything();
+    this.active = false;
+    this.status = "ended";
+    this.o.emit({ type: "state", ...this.getState() });
+    this.o.emit({ type: "call.summary", metrics, metricsSaved });
+  }
+
+  /** The connection is gone, perhaps in the middle of a call. */
   public async dispose(): Promise<void> {
     if (this.disposed) return;
-    // Persist non-PII metrics if the socket closes mid-call (e.g. network blip or 55-min reconnect).
-    if (this.callActive && this.turnMetrics.length > 0 && !this.metricsPersistedForCall) {
-      const endMs = this.now();
-      const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
-      const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
-      const startMs = this.startMs || endMs;
-      const turnsSnapshot = [...this.turnMetrics];
-      const metrics = summarizeCall(
-        callId,
-        this.store.storeId,
-        startMs,
-        endMs,
-        pairLabel,
-        turnsSnapshot,
-        this.parentCallId,
-      );
-      this.persistCallMetrics(metrics, turnsSnapshot);
-    }
+    if (this.active && this.metrics.length) this.saveMetrics();
     this.disposed = true;
-    this.callGen += 1;
-    this.callActive = false;
-    this.dropLines();
-    this.closeSttStreams();
-    this.clearSensitiveMemory();
+    this.active = false;
+    this.stopEverything();
   }
 
-  private clearSensitiveMemory(): void {
-    // SPEC 11: context, names, and cached audio are held in memory only and dropped on end.
-    this.context = [];
-    this.shopperName = "";
-    this.lastCustomerAudio = null;
-    this.lastCustomerText = null;
-    this.liveHeard = [];
-    this.loopGuard.reset();
-  }
-
-  /** Drops every line that waits, is being translated or is being spoken. */
-  private dropLines(): void {
-    this.voiceGen += 1;
-    for (const ctrl of this.activeTtsAborts) {
-      ctrl.abort();
+  /** Stops every line, voice and stream, and forgets what was said. */
+  private stopEverything(): void {
+    this.over.abort();
+    for (const side of Object.values(this.sides)) {
+      if (side.held?.timer) clearTimeout(side.held.timer);
+      side.stream?.close();
     }
-    this.activeTtsAborts.clear();
-    for (const ctrl of this.activeTranslateAborts) {
-      ctrl.abort();
-    }
-    this.activeTranslateAborts.clear();
-    if (this.pendingShopperWait?.timer) clearTimeout(this.pendingShopperWait.timer);
-    this.pendingShopperWait = null;
-    this.pendingQueue = { shopper: [], stylist: [] };
-    this.flushingDirection = { shopper: false, stylist: false };
-    this.voiceQueue = { shopper: Promise.resolve(), stylist: Promise.resolve() };
+    this.sides = { shopper: newSide(), stylist: newSide() };
+    this.voices = { shopper: Promise.resolve(), stylist: Promise.resolve() };
+    if (this.ask) clearTimeout(this.ask.timer);
+    this.ask = null;
+    this.lastForCustomer = null;
+    this.echo.reset();
   }
 
-  /** Lines to one listener are spoken one after the other, in the order they came. */
-  private async inTurn<T>(direction: Direction, speak: () => T | Promise<T>): Promise<T> {
-    const before = this.voiceQueue[direction];
-    let done!: () => void;
-    this.voiceQueue[direction] = new Promise((resolve) => { done = resolve; });
+  private summary(): CallMetrics {
+    return summarizeCall(this.callId, this.o.store.storeId, this.startMs, this.now(), `${this.langs.shopper}-${this.langs.stylist}`, this.metrics, this.parentCallId);
+  }
+
+  private saveMetrics(metrics = this.summary()): boolean {
+    if (!this.o.metricsDir || this.saved) return this.saved;
     try {
-      await before;
-      return await speak();
-    } finally {
-      done();
-    }
-  }
-
-  private persistCallMetrics(metrics: CallMetrics, turns: TurnMetrics[]): boolean {
-    if (!this.metricsDir || this.metricsPersistedForCall) return this.metricsPersistedForCall;
-    try {
-      appendMetricsJsonl(this.metricsDir, metrics);
-      for (const tm of turns) {
-        appendMetricsJsonl(this.metricsDir, tm);
-      }
-      this.metricsPersistedForCall = true;
-      return true;
+      for (const record of [metrics, ...this.metrics]) appendMetricsJsonl(this.o.metricsDir, record);
+      this.saved = true;
     } catch {
-      return false;
+      // The call matters more than its numbers.
     }
+    return this.saved;
   }
 
-  private async endCall(): Promise<void> {
-    if (!this.callActive && this.status === "ended") return;
-
-    const endMs = this.now();
-    const thankYouText = renderTemplate(CUSTOMER_LINES[this.shopperLang].thankYou, {
-      name: this.shopperName,
-    });
-    const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
-    const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
-    const startMs = this.startMs || endMs;
-    const turnsSnapshot = [...this.turnMetrics];
-
-    const metrics = summarizeCall(
-      callId,
-      this.store.storeId,
-      startMs,
-      endMs,
-      pairLabel,
-      turnsSnapshot,
-      this.parentCallId,
-    );
-
-    const metricsSaved = this.metricsDir
-      ? this.persistCallMetrics(metrics, turnsSnapshot)
-      : false;
-    if (this.metricsDir && !metricsSaved) {
-      // Non-fatal: report warning without leaking any call data
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "metrics_write_failed",
-        message: "Failed to persist metrics file.",
-      });
-    }
-
-    this.callGen += 1;
-    this.callActive = false;
-    this.parentCallId = undefined;
-    this.paused = false;
-    this.shopperOpen = false;
-    this.greetingDone = false;
-    this.shopperSpeaking = false;
-    this.status = "ended";
-
-    this.dropLines();
-    this.closeSttStreams();
-    this.clearSensitiveMemory();
-
-    this.emitState();
-    this.emit({
-      type: "call.summary",
-      thankYouText,
-      metrics,
-      metricsSaved,
-    });
+  private showStatus(force = false): void {
+    if (!this.active) return;
+    const busy = Object.values(this.sides).some((s) => s.speaking || s.held || s.lines > 0) || !!this.ask;
+    const status = busy ? "busy" : "listening";
+    if (status === this.status && !force) return;
+    this.status = status;
+    this.o.emit({ type: "state", ...this.getState() });
   }
 
-  private async handleSttEvent(ev: SttEvent): Promise<void> {
-    if (this.disposed || !this.callActive || this.paused) return;
+  private notice(level: "info" | "warn" | "error", code: string, message: string, direction?: Direction, reason?: TranslationResult["reason"]): void {
+    this.o.emit({ type: "notice", level, code, message, ...(direction && { direction }), ...(reason && { reason }) });
+  }
 
-    // Greeting gate: drop/block shopper events until greeting finishes!
-    if (ev.direction === "shopper" && !this.shopperOpen) {
-      if (ev.type === "final" || ev.type === "partial") {
-        this.emit({
-          type: "notice",
-          level: "info",
-          code: "greeting_gate_blocked",
-          message: "Shopper audio is held until greeting finishes.",
-          direction: "shopper",
-        });
-      }
-      return;
-    }
+  /* ---------- hearing ---------- */
 
+  private onSpeech(ev: SttEvent): void {
+    if (this.disposed || !this.active) return;
+    const { direction } = ev;
+    const side = this.sides[direction];
     switch (ev.type) {
-      case "reconnecting": {
-        this.reconnecting = true;
-        this.emit({
-          type: "notice",
-          level: "warn",
-          code: "stt_reconnecting",
-          message: "Reconnecting speech stream...",
-          direction: ev.direction,
-        });
-        this.emitState();
+      case "reconnecting":
+        this.notice("warn", "stt_reconnecting", "Reconnecting speech stream...", direction);
         return;
-      }
-
-      case "error": {
-        this.emit({
-          type: "notice",
-          level: "error",
-          code: "stt_error",
-          message: ev.error ?? "Speech recognition error.",
-          direction: ev.direction,
-        });
+      case "error":
+        this.notice("error", "stt_error", ev.error ?? "Speech recognition error.", direction);
         return;
-      }
-
-      case "speech_start": {
-        if (ev.direction === "shopper") {
-          this.shopperSpeaking = true;
-          this.status = "shopper_speaking";
-          this.emitState();
-        }
-        return;
-      }
-
-      case "speech_end": {
-        if (ev.direction === "shopper") {
-          this.shopperSpeaking = false;
-          if (this.pendingShopperWait) {
-            void this.flushPendingShopperAudio();
-          } else if (this.status === "shopper_speaking") {
-            this.status = "listening";
-            this.emitState();
-          }
-        }
-        return;
-      }
-
-      case "partial": {
-        if (!ev.text) return;
-        this.reconnecting = false;
-        if (ev.direction === "shopper") {
-          this.shopperSpeaking = true;
-          if (this.pendingShopperWait) {
-            this.pendingShopperWait.lastShopperTextAt = this.now();
-            this.schedulePendingShopperFlush();
-          }
-        }
-        this.emit({
-          type: "transcript.partial",
-          direction: ev.direction,
-          text: ev.text,
-        });
-        return;
-      }
-
-      case "final": {
-        const text = (ev.text ?? "").trim();
-        if (!text) return;
-        this.reconnecting = false;
-        if (ev.direction === "shopper") {
-          this.shopperSpeaking = false;
-          if (this.pendingShopperWait) {
-            this.pendingShopperWait.lastShopperTextAt = this.now();
-          }
-        }
-
-        if (ev.direction === "stylist") this.ownerSpoke = ev.language ? langOfCode(ev.language) : undefined;
-
-        // Queue lines in the same direction and merge if another arrives while processing.
-        const waiting = this.pendingQueue[ev.direction];
-        waiting.push(text);
-        if (waiting.length > MAX_WAITING_LINES) {
-          waiting.shift();
-          this.emitFailure("translation_failed", ev.direction);
-        }
-        if (!this.flushingDirection[ev.direction]) {
-          await this.drainDirectionQueue(ev.direction);
-        }
-        return;
-      }
+      case "speech_start":
+      case "partial":
+        side.speaking = true;
+        side.lastWordAt = this.now();
+        if (side.held) this.hold(direction, HOLD_SPEAKING_MS); // more is coming
+        if (ev.type === "partial" && ev.text) this.o.emit({ type: "transcript.partial", direction, text: ev.text });
+        break;
+      case "speech_end":
+        side.speaking = false;
+        break;
+      case "final":
+        side.speaking = false;
+        side.lastWordAt = this.now();
+        if (ev.text?.trim()) this.piece(direction, ev.text.trim(), (ev.language && langOfCode(ev.language)) || this.langs[direction]);
+        break;
     }
+    this.showStatus();
   }
 
-  private async drainDirectionQueue(direction: Direction): Promise<void> {
-    const gen = this.callGen;
-    const flushing = this.flushingDirection; // replaced when lines are dropped
-    flushing[direction] = true;
-    try {
-      while (
-        this.pendingQueue[direction].length > 0 &&
-        this.callActive &&
-        !this.disposed &&
-        this.callGen === gen &&
-        this.flushingDirection === flushing
-      ) {
-        // Merge any queued lines in the same direction (SPEC 7.5).
-        const mergedText = this.pendingQueue[direction].splice(0).join(" ").trim();
-        if (!mergedText) continue;
-        await this.processFinalTurn(direction, mergedText, gen);
-      }
-    } finally {
-      flushing[direction] = false;
-    }
+  private piece(direction: Direction, text: string, lang: Lang): void {
+    const side = this.sides[direction];
+    const { held } = side;
+    if (held?.timer) clearTimeout(held.timer);
+    const whole = held ? join(held.text, text, lang) : text;
+    const pieces = (held?.pieces ?? 0) + 1;
+    side.held = { text: whole, lang, pieces, timer: null };
+    if (pieces < MAX_PIECES && isOpen(whole, lang)) this.hold(direction, this.o.holdMs ?? HOLD_MS);
+    else this.release(direction);
   }
 
-  /** Tells the owner, also by sound, that a line didn't get through. Nothing was spoken for it. */
-  private emitFailure(code: "translation_failed" | "voice_failed", direction: Direction, reason?: "number"): void {
-    this.emit({ type: "tick", kind: "alert" });
-    this.emit({
-      type: "notice",
-      level: "error",
-      code,
-      message: code === "voice_failed" ? "Voice failed. Repeat to retry." : "Please say that again.",
+  private hold(direction: Direction, ms: number): void {
+    const { held } = this.sides[direction];
+    if (!held) return;
+    if (held.timer) clearTimeout(held.timer);
+    held.timer = setTimeout(() => {
+      this.release(direction);
+      this.showStatus();
+    }, ms);
+  }
+
+  private release(direction: Direction): void {
+    const side = this.sides[direction];
+    const { held } = side;
+    if (!held) return;
+    if (held.timer) clearTimeout(held.timer);
+    side.held = null;
+    const seq = ++this.seq;
+    void this.takeLine({
       direction,
-      ...(reason && { reason }),
+      text: held.text,
+      src: held.lang,
+      dst: this.langs[otherSide(direction)],
+      seq,
+      turnId: `${this.callId}-t${seq}`,
+      startMs: this.now(),
+    });
+  }
+
+  /* ---------- one line ---------- */
+
+  private async takeLine(line: Line): Promise<void> {
+    if (this.echo.isEcho(line.direction, line.text, line.startMs)) {
+      this.finish(line, ["loop_dropped"]);
+      return this.notice("warn", "loop_dropped", "Possible audio loop detected and dropped.", line.direction);
+    }
+    if (line.direction === "shopper" && isSayAgain(line.text).matched) return this.sayAgain(line);
+
+    const { doubts, numbers } = lockNumbers(line.text, line.src);
+    if (doubts?.length) return this.askPrice(line, doubts);
+    // The owner said it again, clearly: the question is answered.
+    if (line.direction === "stylist" && this.ask && numbers.some((n) => n.value >= 10)) this.closeAsk();
+    await this.pass(line);
+  }
+
+  /** A price that can be read in two ways is never spoken as it stands. */
+  private askPrice(line: Line, doubts: Doubt[]): void {
+    this.tick("check_number");
+    const [doubt] = doubts;
+    if (line.direction === "stylist" && doubts.length === 1 && doubt.options.length) {
+      this.closeAsk();
+      const id = line.turnId;
+      const timer = setTimeout(() => this.answer(id, null), this.o.askMs ?? ASK_MS);
+      this.ask = { id, line, doubt, timer };
+      this.o.emit({ type: "price.ask", id, heard: line.text, options: doubt.options });
+      return this.showStatus();
+    }
+    this.finish(line, ["price_unclear"]);
+    this.notice("warn", "price_unclear", "The price was not clear, so nothing was said.", line.direction);
+  }
+
+  private async answer(id: string, value: number | null): Promise<void> {
+    const { ask } = this;
+    if (!ask || ask.id !== id) return;
+    this.closeAsk();
+    if (value === null || !ask.doubt.options.includes(value)) {
+      this.finish(ask.line, ["price_unclear"]);
+      return this.notice("warn", "price_unclear", "The price was not clear, so nothing was said.", "stylist");
+    }
+    await this.pass({ ...ask.line, text: settle(ask.line.text, ask.doubt, value), startMs: this.now() });
+  }
+
+  private closeAsk(): void {
+    if (!this.ask) return;
+    clearTimeout(this.ask.timer);
+    const { id } = this.ask;
+    this.ask = null;
+    this.o.emit({ type: "price.done", id });
+    this.showStatus();
+  }
+
+  /** Translates a line and speaks it. The next line is translated meanwhile, and spoken after this one. */
+  private async pass(line: Line): Promise<void> {
+    const { signal } = this.over;
+    const side = this.sides[line.direction];
+    const listener = otherSide(line.direction);
+    if (side.lines >= MAX_LINES) return this.lost(line, "translation_failed", { reason: "slow" });
+
+    side.lines++;
+    const before = this.voices[listener];
+    let done!: () => void;
+    this.voices[listener] = new Promise((resolve) => { done = resolve; });
+    const slow = setTimeout(() => this.notice("info", "slow", "This line is taking long.", line.direction), this.o.slowMs ?? SLOW_MS);
+    this.showStatus();
+    try {
+      const result = await this.o.translator.translate({
+        direction: line.direction,
+        src: line.src,
+        dst: line.dst,
+        speakerGender: this.genders[line.direction],
+        listenerGender: this.genders[listener],
+        text: line.text,
+        context: [],
+        signal,
+      });
+      if (signal.aborted) return;
+      const translateMs = this.now() - line.startMs;
+      if (result.flags.includes("failed")) return this.lost(line, "translation_failed", { ...result, translateMs });
+      if (result.flags.includes("check_number")) {
+        this.tick("check_number");
+        this.notice("warn", "check_number", "Check number on this turn.", line.direction);
+      }
+      this.finish(line, result.flags, result);
+
+      await before;
+      if (listener === "shopper") await this.customerPause(signal);
+      if (signal.aborted) return;
+      const spoken = await this.speak(line, listener, result.translatedText, () => clearTimeout(slow));
+      if (signal.aborted) return;
+      this.measure(line, result.flags, { translateMs, ttsFirstAudioMs: spoken?.firstMs }, !spoken, result.fallbackUsed);
+      if (!spoken) this.failed("voice_failed", listener);
+    } catch {
+      if (!signal.aborted) this.lost(line, "translation_failed");
+    } finally {
+      clearTimeout(slow);
+      side.lines--;
+      void before.then(done); // the voice before this one may still be speaking
+      this.showStatus();
+    }
+  }
+
+  /** A line that is not spoken: shown as such, counted, and the owner is told what to do. */
+  private lost(line: Line, code: "translation_failed", why: Partial<TranslationResult> & { translateMs?: number } = {}): void {
+    this.finish(line, ["failed"]);
+    this.measure(line, ["failed"], { translateMs: why.translateMs }, true, why.fallbackUsed ?? false);
+    this.failed(code, line.direction, why.reason);
+    this.reportAccountProblem(why.error, line.direction);
+  }
+
+  private failed(code: "translation_failed" | "voice_failed", direction: Direction, reason?: TranslationResult["reason"]): void {
+    this.tick("alert");
+    this.notice("error", code, code === "voice_failed" ? "The voice failed." : "Please say that again.", direction, reason);
+  }
+
+  private tick(kind: "check_number" | "alert"): void {
+    this.o.emit({ type: "tick", kind });
+  }
+
+  private finish(line: Line, flags: TurnFlag[], result?: TranslationResult): void {
+    const { direction, seq, turnId, src, dst, text } = line;
+    if (flags[0] === "loop_dropped" || flags[0] === "say_again" || flags[0] === "price_unclear") this.measure(line, flags, {}, false, false);
+    this.o.emit({
+      type: "turn.final",
+      turnId,
+      seq,
+      direction,
+      srcLang: src,
+      dstLang: dst,
+      sourceText: text,
+      translatedText: result?.translatedText ?? "",
+      displayText: result?.displayText ?? "",
+      numbers: result?.numbers ?? [],
+      flags,
+      durationMs: this.now() - line.startMs,
+      ts: this.now(),
+    });
+  }
+
+  private measure(line: Line, flags: TurnFlag[], timings: { translateMs?: number; ttsFirstAudioMs?: number }, failed: boolean, fallbackUsed: boolean): void {
+    this.metrics.push({
+      type: "turn",
+      callId: this.callId,
+      seq: line.seq,
+      direction: line.direction,
+      timings: { ...timings, totalMs: this.now() - line.startMs },
+      flagged: failed || flags.some((f) => f !== "fallback" && f !== "say_again"),
+      numberFlag: flags.includes("check_number") || flags.includes("price_unclear"),
+      failed,
+      loopDropped: flags.includes("loop_dropped"),
+      fallbackUsed,
     });
   }
 
@@ -1368,655 +498,85 @@ export class CallSession {
     const attempts = (error instanceof Error ? error.message : String(error ?? "")).split(";");
     const statuses = attempts.map((attempt) => /http[ _](402|403)\b/i.exec(attempt)?.[1]);
     if (!statuses.every(Boolean)) return;
-    const status = statuses.includes("402") ? "402" : "403";
-    this.emit({
-      type: "notice",
-      level: "error",
-      code: status === "402" ? "no_credit" : "bad_key",
-      message: status === "402" ? "Sarvam credit is used up." : "Sarvam refused the API key.",
-      direction,
-    });
+    if (statuses.includes("402")) this.notice("error", "no_credit", "Sarvam credit is used up.", direction);
+    else this.notice("error", "bad_key", "Sarvam refused the API key.", direction);
   }
 
-  private async processFinalTurn(
-    direction: Direction,
-    sourceText: string,
-    gen = this.callGen,
-  ): Promise<void> {
-    if (this.disposed || !this.callActive || this.callGen !== gen) return;
-    const voiceGen = this.voiceGen;
-    const turnStartMs = this.now();
-    const seq = ++this.seq;
-    const turnId = `${this.callId || "call"}-t${seq}`;
-    const srcLang: Lang = direction === "shopper" ? this.shopperLang : (this.ownerSpoke ?? this.stylistLang);
-    const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
-    const speakerGender: Gender =
-      direction === "shopper" ? this.shopperGender : this.stylistGender;
-    const listenerGender: Gender =
-      direction === "shopper" ? this.stylistGender : this.shopperGender;
+  /* ---------- speaking ---------- */
 
-    // 1. Loop guard check on both directions (SPEC 6.4).
-    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText)) {
-      this.turnMetrics.push({
-        type: "turn",
-        callId: this.callId,
-        seq,
-        direction,
-        timings: { totalMs: this.now() - turnStartMs },
-        flagged: true,
-        loopDropped: true,
-        fallbackUsed: false,
-      });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "loop_dropped",
-        message: "Possible audio loop detected and dropped.",
-        direction,
-      });
-      this.emit({
-        type: "turn.final",
-        turnId,
-        seq,
-        direction,
-        srcLang,
-        dstLang,
-        sourceText,
-        translatedText: "",
-        displayText: "",
-        numbers: [],
-        flags: ["loop_dropped"],
-        durationMs: this.now() - turnStartMs,
-        fallbackUsed: false,
-        ts: this.now(),
-      });
-      return;
-    }
-
-    // 2. "Say again" check (shopper direction only, SPEC 7.3).
-    if (direction === "shopper") {
-      const sayAgain = isSayAgain(sourceText);
-      if (sayAgain.matched) {
-        const elapsed = this.now() - turnStartMs;
-        this.turnMetrics.push({
-          type: "turn",
-          callId: this.callId,
-          seq,
-          direction,
-          timings: { totalMs: elapsed },
-          flagged: false,
-          fallbackUsed: false,
-        });
-        this.emit({
-          type: "notice",
-          level: "info",
-          code: "say_again",
-          message: "Shopper asked to hear it again.",
-          direction: "shopper",
-        });
-        this.emit({
-          type: "turn.final",
-          turnId,
-          seq,
-          direction,
-          srcLang,
-          dstLang,
-          sourceText,
-          translatedText: this.lastCustomerText ?? "",
-          displayText: this.lastCustomerText ?? "",
-          numbers: [],
-          flags: ["say_again"],
-          durationMs: elapsed,
-          fallbackUsed: false,
-          ts: this.now(),
-        });
-        await this.replayLastLine("say_again", turnId);
-        return;
-      }
-    }
-
-    // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
-    if (direction === "stylist") {
-      this.emit({
-        type: "chime",
-        reason: "stylist_turn_end",
-        turnId,
-      });
-    }
-
-    this.status = "translating";
-    this.emitState();
-
-    // 4. Translate with last 3 turns context.
-    const translateAbort = new AbortController();
-    this.activeTranslateAborts.add(translateAbort);
-    const translateStart = this.now();
-    let result;
-    try {
-      result = await this.translator.translate({
-        direction,
-        src: srcLang,
-        dst: dstLang,
-        speakerGender,
-        listenerGender,
-        text: sourceText,
-        context: [...this.context],
-        signal: translateAbort.signal,
-      });
-    } catch {
-      // Cancelled by Stop Voice, End, or a new call.start: drop silently.
-      if (
-        translateAbort.signal.aborted ||
-        this.disposed ||
-        !this.callActive ||
-        this.callGen !== gen ||
-        this.voiceGen !== voiceGen
-      ) {
-        return;
-      }
-      const elapsed = this.now() - turnStartMs;
-      this.turnMetrics.push({
-        type: "turn",
-        callId: this.callId,
-        seq,
-        direction,
-        timings: {
-          translateMs: this.now() - translateStart,
-          totalMs: elapsed,
-        },
-        flagged: true,
-        failed: true,
-        fallbackUsed: false,
-      });
-      this.emitFailure("translation_failed", direction);
-      this.emit({
-        type: "turn.final",
-        turnId,
-        seq,
-        direction,
-        srcLang,
-        dstLang,
-        sourceText,
-        translatedText: "",
-        displayText: "",
-        numbers: [],
-        flags: ["failed"],
-        durationMs: elapsed,
-        fallbackUsed: false,
-        ts: this.now(),
-      });
-      this.status = "your_turn";
-      this.emitState();
-      return;
-    } finally {
-      this.activeTranslateAborts.delete(translateAbort);
-    }
-
-    // Bail silently if Stop Voice, End, or a new call.start fired while translating.
-    if (
-      translateAbort.signal.aborted ||
-      this.disposed ||
-      !this.callActive ||
-      this.callGen !== gen ||
-      this.voiceGen !== voiceGen
-    ) {
-      return;
-    }
-
-    const translateMs = this.now() - translateStart;
-    const flags: TurnFlag[] = [...result.flags];
-    const hasCheckNumber = flags.includes("check_number");
-    const hasFailed = flags.includes("failed");
-
-    if (hasCheckNumber) {
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "check_number",
-        message: "Check number on this turn.",
-        direction,
-      });
-    }
-
-    if (hasFailed) {
-      const elapsed = this.now() - turnStartMs;
-      this.turnMetrics.push({
-        type: "turn",
-        callId: this.callId,
-        seq,
-        direction,
-        timings: {
-          translateMs,
-          totalMs: elapsed,
-        },
-        flagged: true,
-        numberFlag: hasCheckNumber,
-        failed: true,
-        fallbackUsed: result.fallbackUsed,
-      });
-      this.emitFailure("translation_failed", direction, result.reason);
-      this.reportAccountProblem(result.error, direction);
-      this.emit({
-        type: "turn.final",
-        turnId,
-        seq,
-        direction,
-        srcLang,
-        dstLang,
-        sourceText,
-        translatedText: "",
-        displayText: "",
-        numbers: result.numbers,
-        flags,
-        durationMs: elapsed,
-        fallbackUsed: result.fallbackUsed,
-        ts: this.now(),
-      });
-      this.status = "your_turn";
-      this.emitState();
-      return;
-    }
-
-    // Store source turn in memory-only rolling 3-turn context.
-    this.pushContext({
-      role: direction,
-      lang: srcLang,
-      text: sourceText,
-    });
-
-    const elapsedBeforeTts = this.now() - turnStartMs;
-    this.lastTurnMs = elapsedBeforeTts;
-
-    this.emit({
-      type: "turn.final",
-      turnId,
-      seq,
-      direction,
-      srcLang,
-      dstLang,
-      sourceText,
-      translatedText: result.translatedText,
-      displayText: result.displayText,
-      numbers: result.numbers,
-      flags,
-      durationMs: elapsedBeforeTts,
-      fallbackUsed: result.fallbackUsed,
-      ts: this.now(),
-    });
-
-    this.liveHeard.push({ who: direction, kind: "said", words: wordsOf(sourceText), at: this.now() });
-    this.liveHeard.push({ who: direction === "stylist" ? "shopper" : "stylist", kind: "played", words: wordsOf(result.translatedText), at: this.now() });
-
-    // 5. Output audio direction: each line plays to the other side, in that side's language.
-    const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";
-
-    if (playbackDirection === "shopper" && (this.shopperSpeaking || this.pendingShopperWait)) {
-      // Turn-taking (SPEC 7.6): wait while shopper is speaking, capped at 1.5s if no new text arrives.
-      // A line may not overtake the ones already waiting.
-      this.enqueueShopperPlayback(result.translatedText, turnId);
-      this.turnMetrics.push({
-        type: "turn",
-        callId: this.callId,
-        seq,
-        direction,
-        timings: {
-          translateMs,
-          totalMs: this.now() - turnStartMs,
-        },
-        flagged: hasCheckNumber,
-        numberFlag: hasCheckNumber,
-        fallbackUsed: result.fallbackUsed,
-      });
-      return;
-    }
-
-    const ttsStart = this.now();
-    let ttsFirstChunkMs: number | undefined;
-    const voice =
-      playbackDirection === "shopper"
-        ? getVoiceForLang(this.store, dstLang, this.stylistGender)
-        : getVoiceForLang(this.store, dstLang, this.shopperGender);
-    const pace = getPaceForListener(this.store, playbackDirection);
-
-    const ok = await this.synthesizeAndEmit({
-      turnId,
-      direction: playbackDirection,
-      lang: dstLang,
-      voice,
-      pace,
-      text: result.translatedText,
-      cacheForRepeat: playbackDirection === "shopper",
-      callGen: gen,
-      voiceGen,
-      onFirstChunk: () => {
-        ttsFirstChunkMs = this.now() - ttsStart;
-      },
-    });
-
-    // Cancelled by Stop Voice, End, or a new call.start during synthesis: do not record failed metrics/notices.
-    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
-      return;
-    }
-
-    const totalMs = this.now() - turnStartMs;
-    this.lastTurnMs = totalMs;
-
-    this.turnMetrics.push({
-      type: "turn",
-      callId: this.callId,
-      seq,
-      direction,
-      timings: {
-        translateMs,
-        ttsFirstAudioMs: ttsFirstChunkMs,
-        totalMs,
-      },
-      flagged: hasCheckNumber || !ok,
-      numberFlag: hasCheckNumber,
-      failed: !ok,
-      fallbackUsed: result.fallbackUsed,
-    });
-
-    if (!ok) {
-      this.emitFailure("voice_failed", playbackDirection);
-    }
-
-    if (playbackDirection === "shopper" && !this.paused) {
-      this.status = "your_turn";
-      this.emit({ type: "tick", kind: "your_turn" });
-      this.emitState();
-    } else if (!this.paused) {
-      this.status = "listening";
-      this.emitState();
+  /** Waits for a gap in what the customer says. */
+  private async customerPause(signal: AbortSignal): Promise<void> {
+    const limit = this.o.waitForCustomerMs ?? WAIT_FOR_CUSTOMER_MS;
+    const { shopper } = this.sides;
+    while (!signal.aborted && shopper.speaking && this.now() - shopper.lastWordAt < limit) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
     }
   }
 
-  private enqueueShopperPlayback(text: string, turnId: string): void {
-    const now = this.now();
-    if (!this.pendingShopperWait) {
-      this.pendingShopperWait = {
-        texts: [text],
-        turnIds: [turnId],
-        timer: null,
-        lastShopperTextAt: now,
-        startedWaitingAt: now,
-      };
-    } else {
-      // Merge waiting lines instead of dropping (SPEC 7.5).
-      this.pendingShopperWait.texts.push(text);
-      this.pendingShopperWait.turnIds.push(turnId);
-    }
-    if (this.pendingShopperWait.texts.length >= MAX_WAITING_LINES) void this.flushPendingShopperAudio();
-    else this.schedulePendingShopperFlush();
-  }
-
-  private schedulePendingShopperFlush(): void {
-    const wait = this.pendingShopperWait;
-    if (!wait) return;
-    if (wait.timer) {
-      clearTimeout(wait.timer);
-      wait.timer = null;
-    }
-    const elapsedSinceText = this.now() - wait.lastShopperTextAt;
-    const remaining = Math.max(0, this.turnTakingCapMs - elapsedSinceText);
-    wait.timer = setTimeout(() => {
-      void this.flushPendingShopperAudio();
-    }, remaining);
-    wait.timer.unref?.();
-  }
-
-  private async flushPendingShopperAudio(): Promise<void> {
-    const wait = this.pendingShopperWait;
-    if (!wait) return;
-    if (wait.timer) {
-      clearTimeout(wait.timer);
-      wait.timer = null;
-    }
-    this.pendingShopperWait = null;
-
-    if (!this.callActive || this.disposed) return;
-    const gen = this.callGen;
-    const voiceGen = this.voiceGen;
-
-    const mergedText = wait.texts.join(" ").trim();
-    const turnId = wait.turnIds[wait.turnIds.length - 1] ?? `merged-${randomUUID().slice(0, 6)}`;
-    if (!mergedText) return;
-
-    const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
-    const pace = getPaceForListener(this.store, "shopper");
-    const ok = await this.synthesizeAndEmit({
-      turnId,
-      direction: "shopper",
-      lang: this.shopperLang,
-      voice,
-      pace,
-      text: mergedText,
-      cacheForRepeat: true,
-      callGen: gen,
-      voiceGen,
-    });
-
-    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
-      return;
-    }
-
-    if (!ok) {
-      const turn = this.turnMetrics.find((t) => `${this.callId}-t${t.seq}` === turnId);
-      if (turn) turn.failed = turn.flagged = true;
-      this.emitFailure("voice_failed", "shopper");
-    }
-
-    if (!this.paused) {
-      this.status = "your_turn";
-      this.emit({ type: "tick", kind: "your_turn" });
-      this.emitState();
-    }
-  }
-
-  private async replayLastLine(
-    reason: "say_again" | "repeat",
-    turnIdOverride?: string,
-  ): Promise<void> {
-    if (!this.lastCustomerAudio && !this.lastCustomerText) {
-      this.emit({
-        type: "notice",
-        level: "info",
-        code: "nothing_to_repeat",
-        message: "No previous line to repeat yet.",
-        direction: "shopper",
-      });
-      return;
-    }
-
-    const gen = this.callGen;
-    const voiceGen = this.voiceGen;
-    const turnId = turnIdOverride ?? this.lastCustomerAudio?.turnId ?? `repeat-${randomUUID().slice(0, 6)}`;
-    this.emit({ type: "chime", reason, turnId });
-
-    if (this.lastCustomerAudio && this.lastCustomerAudio.chunks.length > 0) {
-      await this.inTurn("shopper", () => this.replayAudio(this.lastCustomerAudio, turnId, gen, voiceGen));
-      return;
-    }
-
-    // Fallback: previous TTS failed, so re-synthesize from lastCustomerText
-    if (this.lastCustomerText) {
-      const voice = getVoiceForLang(this.store, this.shopperLang, this.stylistGender);
-      const pace = getPaceForListener(this.store, "shopper");
-      const ok = await this.synthesizeAndEmit({
-        turnId,
-        direction: "shopper",
-        lang: this.shopperLang,
-        voice,
-        pace,
-        text: this.lastCustomerText,
-        isRepeat: true,
-        cacheForRepeat: true,
-        callGen: gen,
-        voiceGen,
-      });
-      if (!ok && !this.disposed && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
-        this.emitFailure("voice_failed", "shopper");
-      }
-      if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
-        this.status = "your_turn";
-        this.emit({ type: "tick", kind: "your_turn" });
-        this.emitState();
-      }
-    }
-  }
-
-  private replayAudio(audio: CachedAudio | null, turnId: string, gen: number, voiceGen: number): void {
-    if (!audio || this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) return;
-    this.status = "speaking_to_shopper";
-    this.emitState();
-
-    const totalSamples = audio.chunks.reduce(
-      (sum, c) => sum + c.pcm16.length / 2,
-      0,
-    );
-    const sampleRate = audio.chunks[0]?.sampleRate || 24000;
-    const durationMs = Math.round((totalSamples / sampleRate) * 1000);
-    this.loopGuard.recordPlayed("shopper", audio.text, this.now(), durationMs);
-
-    for (const chunk of audio.chunks) {
-      if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
-        return;
-      }
-      this.emit({
-        type: "tts.audio",
-        turnId,
-        direction: "shopper",
-        languageCode: audio.languageCode,
-        sampleRate: chunk.sampleRate,
-        pcmBase64: chunk.pcm16.toString("base64"),
-        isFinal: chunk.isFinal,
-        isRepeat: true,
-        text: audio.text,
-      });
-    }
-
-    if (!this.paused && this.callActive && this.callGen === gen && this.voiceGen === voiceGen) {
-      this.status = "your_turn";
-      this.emit({ type: "tick", kind: "your_turn" });
-      this.emitState();
-    }
-  }
-
-  private synthesizeAndEmit(opts: SpeakOptions): Promise<boolean> {
-    return this.inTurn(opts.direction, () => this.speak(opts));
-  }
-
-  private async speak(opts: SpeakOptions): Promise<boolean> {
-    const { callGen: gen, voiceGen: vGen } = opts;
-    if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== vGen) {
-      return false;
-    }
-
-    if (opts.cacheForRepeat) {
-      this.lastCustomerText = opts.text;
-    }
-
-    const abort = new AbortController();
-    this.activeTtsAborts.add(abort);
-    const languageCode = SARVAM_CODE[opts.lang];
-    const cachedChunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }> = [];
-    let totalSamples = 0;
-    let sampleRate = 24000;
-    let firstSeen = false;
-
-    this.status =
-      opts.isGreeting
-        ? "greeting"
-        : opts.direction === "shopper"
-          ? "speaking_to_shopper"
-          : "speaking_to_stylist";
-    this.emitState();
-
-    // Record immediately with estimated duration so that its echo is recognised while it plays.
-    const estimatedDurationMs = Math.max(1500, opts.text.length * 70);
-    this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), estimatedDurationMs);
-
-    try {
-      const stream: AsyncIterable<TtsChunk> = withTimeouts(
-        () =>
-          this.tts.synthesize({
-            text: opts.text,
-            languageCode,
-            voice: opts.voice,
-            pace: opts.pace,
-            signal: abort.signal,
-          }),
-        abort,
-      );
-
-      for await (const chunk of stream) {
-        if (
-          abort.signal.aborted ||
-          this.disposed ||
-          !this.callActive ||
-          this.callGen !== gen ||
-          this.voiceGen !== vGen
-        ) {
-          return false;
+  /** Speaks to one side. A voice that fails before its first sound is asked for once more. */
+  private async speak(line: Line, to: Direction, text: string, onSound: () => void): Promise<{ firstMs: number } | null> {
+    const { signal } = this.over;
+    const lang = this.langs[to];
+    const startMs = this.now();
+    const spoken: Spoken = { turnId: line.turnId, languageCode: SARVAM_CODE[lang], chunks: [] };
+    // Recorded with a guess at its length, so that its echo is known while it plays.
+    this.echo.recordPlayed(to, text, startMs, Math.max(1500, text.length * 70));
+    let firstMs: number | undefined;
+    let problem: unknown;
+    for (let tries = 0; tries < 2 && firstMs === undefined && !signal.aborted; tries++) {
+      const stop = new AbortController();
+      const abort = () => stop.abort();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        const voice = getVoiceForLang(this.o.store, lang, this.genders[otherSide(to)]);
+        const pace = getPaceForListener(this.o.store, to);
+        for await (const chunk of withTimeouts(() => this.o.tts.synthesize({ text, languageCode: spoken.languageCode, voice, pace, signal: stop.signal }), stop)) {
+          if (signal.aborted) return null;
+          if (firstMs === undefined && chunk.pcm16.length) {
+            firstMs = this.now() - startMs;
+            onSound();
+          }
+          spoken.chunks.push({ ...chunk, pcm16: Buffer.from(chunk.pcm16) });
+          this.play(spoken, chunk, to);
         }
-        if (!firstSeen) {
-          firstSeen = true;
-          opts.onFirstChunk?.();
-        }
-        sampleRate = chunk.sampleRate || 24000;
-        totalSamples += chunk.pcm16.length / 2;
-        if (opts.cacheForRepeat) {
-          cachedChunks.push({
-            pcm16: Buffer.from(chunk.pcm16),
-            sampleRate,
-            isFinal: chunk.isFinal,
-          });
-        }
-        this.emit({
-          type: "tts.audio",
-          turnId: opts.turnId,
-          direction: opts.direction,
-          languageCode,
-          sampleRate,
-          pcmBase64: chunk.pcm16.toString("base64"),
-          isFinal: chunk.isFinal,
-          isGreeting: opts.isGreeting,
-          isRepeat: opts.isRepeat,
-          text: opts.text,
-        });
+        problem = undefined;
+      } catch (error) {
+        problem = error;
+        if (/http[ _]40[23]\b/i.test(String(error))) break;
+      } finally {
+        signal.removeEventListener("abort", abort);
       }
-
-      if (
-        abort.signal.aborted ||
-        this.disposed ||
-        !this.callActive ||
-        this.callGen !== gen ||
-        this.voiceGen !== vGen
-      ) {
-        return false;
-      }
-
-      if (opts.cacheForRepeat && cachedChunks.length > 0) {
-        this.lastCustomerAudio = {
-          turnId: opts.turnId,
-          text: opts.text,
-          languageCode,
-          chunks: cachedChunks,
-        };
-      }
-
-      if (totalSamples > 0) {
-        const actualDurationMs = Math.round((totalSamples / sampleRate) * 1000);
-        this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), actualDurationMs);
-      }
-
-      return totalSamples > 0;
-    } catch (error) {
-      if (this.callGen === gen) this.reportAccountProblem(error, opts.direction);
-      return false;
-    } finally {
-      this.activeTtsAborts.delete(abort);
     }
+    if (signal.aborted) return null;
+    if (problem) this.reportAccountProblem(problem, to);
+    if (problem || firstMs === undefined) return null;
+    const samples = spoken.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0);
+    this.echo.recordPlayed(to, text, this.now(), Math.round((samples / spoken.chunks[0].sampleRate) * 1000));
+    if (to === "shopper") this.lastForCustomer = spoken;
+    return { firstMs };
+  }
+
+  private play({ turnId, languageCode }: Spoken, chunk: TtsChunk, to: Direction, isRepeat = false): void {
+    this.o.emit({
+      type: "tts.audio",
+      turnId,
+      direction: to,
+      languageCode,
+      sampleRate: chunk.sampleRate,
+      pcmBase64: chunk.pcm16.toString("base64"),
+      isFinal: chunk.isFinal,
+      ...(isRepeat && { isRepeat }),
+    });
+  }
+
+  /** The customer asked to hear it again: the same voice, not a new translation. The owner sees that they asked. */
+  private async sayAgain(line: Line): Promise<void> {
+    const { signal } = this.over;
+    this.finish(line, ["say_again"]);
+    this.notice("info", "say_again", "They asked to hear it again.", "shopper");
+    await this.voices.shopper;
+    const last = this.lastForCustomer;
+    if (signal.aborted || !last) return;
+    for (const chunk of last.chunks) this.play({ ...last, turnId: line.turnId }, chunk, "shopper", true);
   }
 }

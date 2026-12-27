@@ -78,19 +78,18 @@ const press = async (selector) => {
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 const opened = () => page.evaluate(() => wa.said.filter((m) => m.type === 'voice-end' && m.to === 'customer').length);
 
-test('a call: off at first, both directions once on (no greeting), off, languages, server gone and back, hang up', async () => {
+test('a call: off at first, both directions once on, off, languages, server gone and back, hang up', async () => {
   assert.equal(await pill(page), null);
   await page.evaluate(async () => { wa.setCall('call-1', 3); await wa.capture(); });
   await until(() => pill(page), 'popup while ringing');
   await page.evaluate(async () => { wa.setState(6); await wa.play(); });
 
-  // Every call starts with translation off: a normal call, no greeting, until the owner switches it on.
+  // Every call starts with translation off: a normal call until the owner switches it on.
   await until(async () => (await ownVoice()) > 0.2, 'own voice while translation is off');
   await press('.sw');
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await until(async () => (await label()) === 'Hindi', 'languages in the popup');
-  assert.equal(await opened(), 0, 'no greeting');
-  await until(async () => rmsDb(await hear('customer', 100)) < -55, 'quiet after it');
+  await until(async () => rmsDb(await hear('customer', 100)) < -55, 'nothing said yet');
   await shot('1-on');
 
   await wait(200);
@@ -100,6 +99,18 @@ test('a call: off at first, both directions once on (no greeting), off, language
   await until(async () => (await opened()) === 1, 'it to end', 15000);
   mock.inject('shopper', 'नमस्ते जी, आवाज़ आ रही है?');
   await until(async () => loudness(await hear('owner', 100), 900) < 0.15, "the customer's own voice lowered under the translation");
+
+  const shown = (selector) => inPopup((root, s) => [...root.querySelectorAll(s)].filter((el) => el.getClientRects().length).map((el) => el.textContent), selector);
+  await until(async () => (await shown('.heard')).includes('नमस्ते जी, आवाज़ आ रही है?'), 'the words on screen');
+  await wait(1500);
+  const before = await opened();
+  mock.inject('stylist', 'I can give it for eighteen five.');
+  await until(async () => (await shown('.picks button')).includes('₹18,500'), 'the question');
+  assert.equal(await opened(), before, 'nothing is said before the answer');
+  await shot('5-price');
+  await press('.picks button');
+  await until(async () => (await opened()) === before + 1, 'the line after the answer', 15000);
+  assert.deepEqual(await shown('.picks button'), []);
 
   await press('.sw');
   await until(async () => (await ownVoice()) > 0.2, 'own voice when off');
@@ -111,7 +122,6 @@ test('a call: off at first, both directions once on (no greeting), off, language
   await press('[data-code=ta]');
   await until(async () => (await label()) === 'Tamil', 'Tamil');
   await wait(500);
-  assert.equal(await opened(), 1, 'no greeting in the new language either');
 
   await stopServer();
   const gone = Date.now();

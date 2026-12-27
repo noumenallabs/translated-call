@@ -7,7 +7,8 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 **What good looks like**
 
 - The customer hears their own language and needs nothing but WhatsApp.
-- Prices, sizes and quantities are never changed by translation. A doubtful number is flagged, not spoken.
+- Prices, sizes and quantities are never changed by translation. A doubtful price is asked about, not spoken.
+- Every line is either said or shown as not said.
 - If translation fails, the call goes on in the owner's own voice within seconds. Never a silent call.
 - The owner controls it with one switch, which starts off on every call.
 
@@ -15,6 +16,7 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 
 - Record calls or keep transcripts, names or audio.
 - Handle payments.
+- Sell the voices or the translation by themselves. Sarvam's terms don't allow it.
 - Hide from the customer that a translator is in use.
 
 **When goals conflict:** correct numbers first, then an unbroken call, then speed, then a more natural voice. (assumed)

@@ -1,4 +1,5 @@
-// Translation wrapper with number lock, 2.0s primary timeout, and one fallback retry (SPEC 7.4).
+// One line in, one checked translation out: numbers are locked, a slow or doubtful answer gets a second translator,
+// and nothing comes back after the time limit.
 // Privacy: never logs or leaks source/translated text content in errors.
 import {
   checkNumbers,
@@ -8,6 +9,7 @@ import {
   restoreNumbers,
   type LockedNumber,
 } from "../numbers.ts";
+import { sameAnswer } from "../meaning.ts";
 import type { TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
 import type { TranslationFlag, TranslationResult, TranslatorService } from "./types.ts";
@@ -15,9 +17,39 @@ import type { TranslationFlag, TranslationResult, TranslatorService } from "./ty
 export type CreateTranslatorOptions = {
   primary: Candidate;
   fallback?: Candidate;
+  /** For the whole line, however many translators are asked. */
   timeoutMs?: number;
+  /** The second translator is asked when the first has not answered by now. */
+  hedgeMs?: number;
   storeWords?: string[];
 };
+
+/** `agrees`: it says no where the line does, and only there. */
+type Attempt = { output: string; agrees: boolean } | { error: string };
+
+const isGood = (a: Attempt | null): a is { output: string; agrees: boolean } => !!a && "output" in a && a.agrees;
+
+/** The answer, or null when it takes longer than `ms`. */
+async function within(answer: Promise<Attempt>, ms: number): Promise<Attempt | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  try {
+    return await Promise.race([answer, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Waits until one answer is good or all are in. An answer not in yet is null. */
+function firstGood(asked: Promise<Attempt>[]): Promise<Array<Attempt | null>> {
+  return new Promise((resolve) => {
+    const answers: Array<Attempt | null> = asked.map(() => null);
+    asked.forEach((one, i) => void one.then((answer) => {
+      answers[i] = answer;
+      if (isGood(answer) || answers.every(Boolean)) resolve([...answers]);
+    }));
+  });
+}
 
 function sanitizeErrorCode(err: unknown, timedOut: boolean): string {
   if (timedOut) return "timeout";
@@ -102,7 +134,7 @@ function normalizeDisplayText(restored: string, numbers: LockedNumber[]): string
 }
 
 export function createTranslator(opts: CreateTranslatorOptions): TranslatorService {
-  const { primary, fallback, timeoutMs = 2000, storeWords = [] } = opts;
+  const { primary, fallback, timeoutMs = 4000, hedgeMs = 1200, storeWords = [] } = opts;
 
   return {
     async translate(req): Promise<TranslationResult> {
@@ -121,7 +153,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         };
       }
 
-      const { masked, numbers, unsure } = lockNumbers(sourceText, req.src);
+      const { masked, numbers, unsure, rangeOnly } = lockNumbers(sourceText, req.src);
       const speakerRole = req.direction;
       const listenerRole = req.direction === "shopper" ? "stylist" : "shopper";
 
@@ -144,35 +176,47 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       }
 
       // A price that is wrong, missing or invented must never be spoken: such a translation counts as failed.
-      const attempt = async (candidate: Candidate): Promise<{ output: string } | { error: string }> => {
+      const attempt = async (candidate: Candidate): Promise<Attempt> => {
         try {
           // A plain translation model rewrites the placeholders, so it gets the digits and they are masked again.
           const plain = candidate.kind === "mt";
-          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(masked, numbers) } : input, timeoutMs, req.signal);
+          const left = timeoutMs - (Date.now() - startMs);
+          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(masked, numbers) } : input, left, req.signal);
           const output = plain ? maskAgain(reply, numbers) : reply;
-          return checkNumbers(output, numbers, masked, req.src, req.dst) ? { output } : { error: "numbers_changed" };
+          if (!checkNumbers(output, numbers, masked, req.src, req.dst)) return { error: "numbers_changed" };
+          return { output, agrees: sameAnswer(masked, output, req.src, req.dst) };
         } catch (err) {
           return { error: err instanceof Error ? err.message : "translation_error" };
         }
       };
 
       const flags: TranslationFlag[] = [];
-      const errorParts: string[] = [];
-      let result = await attempt(primary);
+      const first = attempt(primary);
+      let result = fallback ? await within(first, hedgeMs) : await first;
       let fallbackUsed = false;
-      if ("error" in result) {
-        errorParts.push(`primary:${result.error}`);
-        if (fallback && !req.signal?.aborted) {
+      let errorParts = result && "error" in result ? [`primary:${result.error}`] : [];
+      if (fallback && !isGood(result) && !req.signal?.aborted) {
+        // Slow, failed, or it may have lost a "not": ask the other one too, and take the first good answer.
+        const second = attempt(fallback);
+        const answers = await firstGood([first, second]);
+        result = answers.find(isGood) ?? null;
+        fallbackUsed = answers[1] !== null && result === answers[1];
+        if (!result) {
+          const [a, b] = answers as Attempt[];
           fallbackUsed = true;
-          flags.push("fallback");
-          result = await attempt(fallback);
-          if ("error" in result) errorParts.push(`fallback:${result.error}`);
+          // Two translators that agree with each other outweigh our list of words that say no.
+          result = "output" in a && "output" in b ? { ...a, agrees: true } : "output" in a ? a : b;
+          errorParts = [`primary:${"error" in a ? a.error : "meaning_changed"}`, `fallback:${"error" in b ? b.error : "meaning_changed"}`];
         }
+        if (fallbackUsed) flags.push("fallback");
       }
+      if (result && "output" in result && !result.agrees) result = { error: "meaning_changed" };
+      result ??= { error: "timeout" };
 
       const durationMs = Math.max(0, Date.now() - startMs);
 
       if ("error" in result) {
+        if (!errorParts.length) errorParts = [`primary:${result.error}`];
         return {
           sourceText,
           translatedText: "",
@@ -182,13 +226,15 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
           durationMs,
           fallbackUsed,
           error: errorParts.join(";"),
-          // The translator answered, only not with the right numbers.
-          ...(errorParts.some((e) => e.endsWith("numbers_changed")) ? { reason: "number" as const } : {}),
+          // It answered, only not with the right numbers or meaning.
+          ...(errorParts.some((e) => e.endsWith("numbers_changed")) ? { reason: "number" as const }
+            : errorParts.some((e) => e.endsWith("meaning_changed")) ? { reason: "meaning" as const }
+            : errorParts.some((e) => e.endsWith("timeout")) ? { reason: "slow" as const } : {}),
         };
       }
 
       // Prices said in words can only be locked in some languages; ask the owner to confirm the rest.
-      if (unsure || hasUnlockedNumberWord(masked, req.src)) {
+      if ((unsure && !rangeOnly) || hasUnlockedNumberWord(masked, req.src)) {
         flags.push("check_number");
       }
 

@@ -1,0 +1,51 @@
+# The 300 made-up lines against the real Sarvam service (docs/SCORING.md). It costs money, so it runs only when someone
+# starts it: from the Actions tab, or by putting the label "measure" on a pull request. It needs the repository secret
+# SARVAM_API_KEY. Pull requests from forks never get the secret. Recordings of people never go through here.
+name: Measure (paid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: How many lines (empty for all 300, about ₹105)
+        default: "40"
+      only:
+        description: "Kinds of line: price,pause,unclear,no,talk,size (empty for all)"
+        default: ""
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency: measure
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'measure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Measure
+        env:
+          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+          LIMIT: ${{ inputs.limit }}
+          ONLY: ${{ inputs.only }}
+        run: node scripts/measure.ts --out measured ${LIMIT:+--limit "$LIMIT"} ${ONLY:+--only "$ONLY"}
+      - if: always()
+        run: if [ -f measured/report.md ]; then cat measured/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measured
+          path: |
+            measured/report.md
+            measured/results.json
+            measured/judge.csv
+          if-no-files-found: ignore

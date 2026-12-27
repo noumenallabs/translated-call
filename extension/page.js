@@ -39,7 +39,7 @@
   // Diagnostics: counts and levels sent with the call every 2 seconds, so a silent side can be traced. No audio, no words.
   const stats = { gum: 0, gumForCall: 0, mixed: 0, mixFailed: 0, mixError: '', voiceMsgs: { customer: 0, owner: 0 },
     voiceDropped: 0, heard: { owner: 0, customer: 0 }, sent: { owner: 0, customer: 0 },
-    gated: { off: 0, muted: 0 }, heardPeak: { owner: 0, customer: 0 }, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
+    gated: { off: 0, muted: 0, speaker: 0 }, heardPeak: { owner: 0, customer: 0 }, samplesIn: { customer: 0, owner: 0 }, planned: { customer: 0, owner: 0 }, ended: { customer: 0, owner: 0 } };
   const peakOf = (analyser) => {
     if (!analyser) return null;
     const data = new Float32Array(analyser.fftSize);
@@ -422,8 +422,102 @@
     }
   }
 
+  /**
+   * Tells the owner's voice from the speaker's sound in the owner's microphone. With a speaker, the microphone's
+   * loudness rises and falls with what is played; with a headset it doesn't. Once it does, sound no louder than the
+   * speaker's share is silenced before it is heard as speech. The owner talking over it is louder and passes.
+   */
+  function createMicGuard() {
+    const LOUD = 0.02; // quieter sound from the speaker can't be heard back
+    const TAIL = 350; // ms that sound lingers in a room, and arrives late
+    const FRAMES = 175; // 7 seconds of both, to compare
+    const LAGS = [0, 40, 80, 120, 160, 200, 240, 280, 320];
+    let played = []; // { at, loudness }
+    let mic = [];
+    let share = null; // how loud the speaker is in the microphone, or null when it isn't heard there
+    let known = false;
+    let count = 0;
+
+    const middle = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
+    const level = (loudness) => Math.log10(Math.max(loudness, 0.001));
+
+    /** How alike two series rise and fall: 1 is the same, 0 is nothing in common or no change at all. */
+    function likeness(pairs) {
+      const mean = (k) => pairs.reduce((sum, p) => sum + p[k], 0) / pairs.length;
+      const [ma, mb] = [mean(0), mean(1)];
+      let ab = 0, aa = 0, bb = 0;
+      for (const [a, b] of pairs) {
+        ab += (a - ma) * (b - mb);
+        aa += (a - ma) ** 2;
+        bb += (b - mb) ** 2;
+      }
+      const steady = 0.04 * pairs.length; // a hum or a tone proves nothing
+      return aa < steady || bb < steady ? 0 : ab / Math.sqrt(aa * bb);
+    }
+
+    function compare() {
+      let best = { likeness: 0, loud: [] };
+      for (const lag of LAGS) {
+        const pairs = [];
+        const loud = [];
+        let k = 0;
+        for (const m of mic) {
+          while (k + 1 < played.length && played[k + 1].at <= m.at - lag) k++;
+          const p = played[k];
+          if (!p || Math.abs(m.at - lag - p.at) > 60) continue;
+          pairs.push([level(m.loudness), level(p.loudness)]);
+          if (p.loudness > LOUD) loud.push(m.loudness / p.loudness);
+        }
+        if (loud.length < 40) continue;
+        const now = { likeness: likeness(pairs), loud };
+        if (!best.loud.length || now.likeness > best.likeness) best = now;
+      }
+      if (!best.loud.length) return;
+      if (best.likeness > 0.8 && middle(best.loud) > 0.03) {
+        share = middle(best.loud);
+        known = true;
+      } else if (middle(best.loud) < (share === null ? 0.03 : Math.max(0.03, share / 3))) {
+        share = null; // played, and not in the microphone: a headset
+        known = true;
+      }
+    }
+
+    return {
+      play(loudness, at) {
+        played.push({ at, loudness });
+        if (played.length > FRAMES + 20) played.shift();
+      },
+      /** True when this piece of the microphone's sound is only the speaker. */
+      isSpeaker(loudness, at) {
+        mic.push({ at, loudness });
+        if (mic.length > FRAMES) mic.shift();
+        if (++count % 10 === 0) compare();
+        if (share === null) return false;
+        const loudest = Math.max(0, ...played.slice(-20).filter((p) => p.at >= at - TAIL).map((p) => p.loudness));
+        return loudest > LOUD && loudness < 2 * share * loudest;
+      },
+      /** Whether the microphone hears the speaker: null while unknown. */
+      hearsSpeaker: () => (known ? share !== null : null),
+    };
+  }
+  const micGuard = createMicGuard();
+  let micEcho = false;
+
   function heard(from, { pcm, loudness, translation }) {
     if (call.state !== 'connected') return;
+    let own = pcm;
+    if (from === 'customer') micGuard.play(Math.max(loudness, translation), performance.now());
+    else if (on && !call.muted) {
+      if (micGuard.isSpeaker(loudness, performance.now())) {
+        own = new ArrayBuffer(pcm.byteLength); // silence, so that the line before it still ends
+        stats.gated.speaker++;
+      }
+      const echo = micGuard.hearsSpeaker();
+      if (echo !== null && echo !== micEcho) {
+        micEcho = echo;
+        post({ type: 'mic-echo', echo });
+      }
+    }
     stats.heard[from]++;
     if (from === 'owner' && on && !call.muted) checkMicQuiet(loudness);
     else if (from === 'owner') ownerLoudAt = 0;
@@ -436,14 +530,12 @@
       loudest = 0;
       levelDue = performance.now() + 60;
     }
-    // Both sides are always heard, even while a translation plays: the translator drops an echo of one
-    // (the laptop's speaker heard by the owner's microphone) itself.
     if (!on || isMuted) {
       stats.gated[!on ? 'off' : 'muted']++;
       return;
     }
     stats.sent[from]++;
-    post({ type: 'audio', from, pcm: btoa(String.fromCharCode(...new Uint8Array(pcm))) });
+    post({ type: 'audio', from, pcm: btoa(String.fromCharCode(...new Uint8Array(own))) });
   }
 
   /** Runs in the audio thread. */
@@ -535,7 +627,7 @@
   let calls = null; // WhatsApp's WAWebCallCollection
   let model = null; // its active call
   let modelId = null;
-  let guesses = Date.now(); // never the id of an earlier call: that would skip the greeting
+  let guesses = Date.now(); // never the id of an earlier call: that would bring back its choices
 
   function findCalls() {
     try {
@@ -596,6 +688,7 @@
       ownerLoudAt = 0;
       ownerHeard = false;
       micQuiet = false;
+      micEcho = false; // said again on the next call; what the microphone hears is kept
     }
     post({ type: 'call', ...call });
     if (call.state === 'none') translate(false);

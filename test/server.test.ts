@@ -67,8 +67,7 @@ describe("server on the owner's computer", () => {
 
   it("starts with only a Sarvam key set", () => {
     assert.equal(loadConfig({ SARVAM_API_KEY: "key" }).mockMode, false);
-    assert.throws(() => createGatewayServer({ config: loadConfig({}) }), /SARVAM_API_KEY or GEMINI_API_KEY/);
-    createGatewayServer({ config: loadConfig({ GEMINI_API_KEY: "key" }) });
+    assert.throws(() => createGatewayServer({ config: loadConfig({}) }), /SARVAM_API_KEY/);
   });
 
   it("accepts only our extension, without a proxy in between", async () => {
@@ -106,16 +105,7 @@ describe("server on the owner's computer", () => {
       send({ type: "ping", ts: 1234 });
       await waitForEvent(events, (e) => e.type === "pong" && e.ts === 1234, "pong");
 
-      send({ type: "call.start", shopperName: "சுனிதா", pair: { shopper: "ta", stylist: "te" } });
-      send({ type: "call.greet" });
-      await waitForEvent(events, (e) => e.type === "tts.audio" && e.isGreeting === true && e.isFinal, "greeting");
-
-      // The customer speaks before the greeting is over: held back
-      send({ type: "demo.inject", direction: "shopper", text: "இதன் விலை என்ன?" });
-      await waitForEvent(events, (e) => e.type === "notice" && e.code === "greeting_gate_blocked", "gate");
-      send({ type: "call.greeting_done" });
-      await waitForEvent(events, (e) => e.type === "state" && e.shopperOpen, "shopperOpen");
-
+      send({ type: "call.start", pair: { shopper: "ta", stylist: "te" } });
       send({ type: "demo.inject", direction: "stylist", text: "దీని ధర ₹18,500." });
       const turn = await waitForEvent(events, (e) => e.type === "turn.final" && e.direction === "stylist", "turn");
       assert.ok(turn.type === "turn.final");
@@ -123,7 +113,7 @@ describe("server on the owner's computer", () => {
       assert.deepEqual([turn.srcLang, turn.dstLang], ["te", "ta"]);
       await waitForEvent(
         events,
-        (e) => e.type === "tts.audio" && e.direction === "shopper" && !e.isGreeting && e.isFinal,
+        (e) => e.type === "tts.audio" && e.direction === "shopper" && e.isFinal,
         "translated voice",
       );
 
@@ -135,7 +125,7 @@ describe("server on the owner's computer", () => {
       assert.ok(summary.type === "call.summary" && summary.metricsSaved);
       const stats = readFileSync(join(metricsDir, "metrics.jsonl"), "utf8");
       assert.ok(stats.includes(summary.metrics.callId));
-      assert.equal(/சுனிதா|18,500/.test(stats), false);
+      assert.equal(/விலை|18,500/.test(stats), false);
     } finally {
       ws.close();
     }

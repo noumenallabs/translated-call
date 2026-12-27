@@ -18,6 +18,7 @@ npm run dev:mock         # server on 127.0.0.1:8080 with no API keys
 ## By change
 
 - Anything that affects a call: check it against "Rules that must hold" in `docs/EXTENSION.md`.
+- Whether a line is whole, or lost a "no": `test/session.test.ts`, `test/meaning.test.ts` and the lines in `scoring/lines.ts`.
 - Numbers or prices: `test/numbers.test.ts` and `test/number-check.test.ts` must cover the new case.
 - Languages: the popup list must match `src/languages.ts`. New wording needs a native speaker; say so.
 
@@ -29,8 +30,9 @@ Mock mode does not prove translation quality, and nothing here places a real Wha
 
 - Call a customer, or use a real customer's voice, name or number.
 - Commit `.env` or print a key.
-- Run `npm run bakeoff` without approval. It uses paid APIs.
+- Run `npm run bakeoff`, `npm run measure` or `npm run check:sarvam` without approval, or put the label "measure" on a pull request. They use paid APIs.
+- Put a recording of a person into this public repository or GitHub Actions.
 
 ## Baseline
 
-On `main`, 24 December 2026: 153 of 153 tests, 35 of 35 extension tests and the type check passed, and the mock server started.
+27 December 2026: 189 of 189 tests and the type check passed. GitHub runs every test, the Chrome ones included, on each pull request (`.github/workflows/tests.yml`).

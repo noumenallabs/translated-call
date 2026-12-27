@@ -32,9 +32,8 @@ export const StoreConfigSchema = z.object({
     .object({
       shopper: PaceSchema.default(0.9),
       stylist: PaceSchema.default(1.0),
-      greeting: PaceSchema.default(0.85),
     })
-    .default({ shopper: 0.9, stylist: 1.0, greeting: 0.85 }),
+    .default({ shopper: 0.9, stylist: 1.0 }),
   storeWords: z.array(z.string().min(1)).default([]),
 });
 
@@ -47,15 +46,8 @@ export const EnvSchema = z.object({
   ALLOW_MOCK_FALLBACK: z.string().optional(),
   METRICS_DIR: z.string().default("./metrics"),
   SARVAM_API_KEY: z.string().optional(),
-  /** Unset or empty: every engine with a key can be chosen. "sarvam" keeps Gemini off; "gemini-live" requires its key. */
-  TRANSLATION_ENGINE: z.enum(["sarvam", "gemini-live", ""]).optional(),
-  GEMINI_API_KEY: z.string().optional(),
-  GEMINI_LIVE_MODEL: z.string().optional(),
-  GEMINI_TTS_MODEL: z.string().optional(),
   SARVAM_CHAT_MODEL: z.string().optional(),
-  TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(3000),
-  /** Set only after checking that no service in use keeps what is said (see .env.example). */
-  NOTHING_KEPT_CONFIRMED: z.string().optional(),
+  TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(4000),
 });
 
 export type AppConfig = {
@@ -66,13 +58,7 @@ export type AppConfig = {
   allowMockFallback: boolean;
   metricsDir: string;
   sarvamApiKey?: string;
-  /** Set when Gemini can be chosen. */
-  geminiLive?: { apiKey: string; model?: string; ttsModel?: string };
-  /** A Gemini API key is in use, and on its free tier Google may keep what is said. */
-  sharesWithGoogle: boolean;
   translatorTimeoutMs: number;
-  /** Whether the greeting may tell the customer that their words are not saved. */
-  promiseNothingKept: boolean;
   version: string;
 };
 
@@ -104,22 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const explicitMock = parseBoolEnv(parsedEnv.MOCK_MODE);
   const allowMockFallback = parseBoolEnv(parsedEnv.ALLOW_MOCK_FALLBACK);
   const sarvamApiKey = parsedEnv.SARVAM_API_KEY?.trim() || undefined;
-  const geminiKey = parsedEnv.GEMINI_API_KEY?.trim() || undefined;
-  const engine = parsedEnv.TRANSLATION_ENGINE || (!sarvamApiKey && geminiKey ? "gemini-live" : "sarvam");
-  const mockMode =
-    explicitMock || (!sarvamApiKey && !(engine === "gemini-live" && geminiKey) && allowMockFallback);
-
-  let geminiLive: AppConfig["geminiLive"];
-  if (engine === "gemini-live" && !mockMode && !geminiKey) {
-    throw new Error("GEMINI_API_KEY is required when TRANSLATION_ENGINE=gemini-live.");
-  }
-  if (geminiKey && !mockMode && parsedEnv.TRANSLATION_ENGINE !== "sarvam") {
-    geminiLive = {
-      apiKey: geminiKey,
-      model: parsedEnv.GEMINI_LIVE_MODEL?.trim() || undefined,
-      ttsModel: parsedEnv.GEMINI_TTS_MODEL?.trim() || undefined,
-    };
-  }
+  const mockMode = explicitMock || (!sarvamApiKey && allowMockFallback);
 
   const storeConfigPath = resolve(parsedEnv.STORE_CONFIG);
   const store = loadStoreConfig(storeConfigPath);
@@ -133,20 +104,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     allowMockFallback,
     metricsDir,
     sarvamApiKey,
-    geminiLive,
-    sharesWithGoogle: Boolean(geminiKey) && !mockMode,
     translatorTimeoutMs: parsedEnv.TRANSLATOR_TIMEOUT_MS,
-    // Mock mode sends nothing anywhere. A Gemini API key can be on the free tier, where Google may keep what is said.
-    promiseNothingKept:
-      mockMode || (parseBoolEnv(parsedEnv.NOTHING_KEPT_CONFIRMED) && !geminiKey),
     version: readPackageVersion(),
   };
-}
-
-/** Fill in the customer's name, or drop the gap cleanly when no name was given. */
-export function renderTemplate(template: string, vars: { name?: string }): string {
-  const name = vars.name?.trim();
-  return name ? template.replaceAll("{name}", name) : template.replace(/\s*\{name\}/g, "");
 }
 
 export function getVoiceForLang(

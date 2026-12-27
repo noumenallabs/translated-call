@@ -1,4 +1,4 @@
-// Sarvam as the owner's choice: the real server and its own vendors, with a stand-in for api.sarvam.ai.
+// The real server and its own vendors, with a stand-in for api.sarvam.ai.
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,6 @@ import { loadConfig } from "../src/config.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
 import type { ClientMessage, ServerEvent } from "../src/session.ts";
 import { CUSTOMER_LANGS, DEFAULT_VOICES, DEMO_LINES, LANGS, OWNER_LANGS, SARVAM_CODE, sttCode, type CustomerLang, type OwnerLang } from "../src/languages.ts";
-import { GEMINI_LIVE_MODELS } from "../src/vendors/gemini-live.ts";
 import { createSarvamSttProvider } from "../src/vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "../src/vendors/sarvam-tts.ts";
 import type { SttEvent } from "../src/vendors/types.ts";
@@ -44,7 +43,6 @@ async function until<T>(get: () => T | undefined | false, label: string): Promis
 
 async function call(
   env: Record<string, string>,
-  model: string,
   { customer = "hi", owner = "en" }: { customer?: CustomerLang; owner?: OwnerLang } = {},
   translations = TRANSLATIONS as Record<string, string>,
 ) {
@@ -57,8 +55,7 @@ async function call(
   ws.on("message", (data) => events.push(JSON.parse(data.toString())));
   await new Promise((resolve) => ws.once("open", resolve));
   const send = (m: ClientMessage) => ws.send(JSON.stringify(m));
-  send({ type: "call.start", pair: { shopper: customer, stylist: owner }, model });
-  send({ type: "call.greeting_done" });
+  send({ type: "call.start", pair: { shopper: customer, stylist: owner } });
   const ready = await until(() => events.find((e) => e.type === "session.ready"), "session.ready");
   const notices = () => events.flatMap((e) => (e.type === "notice" ? [e.code] : []));
   const spoken = (to: string) => events.filter((e) => e.type === "tts.audio" && e.direction === to);
@@ -66,10 +63,9 @@ async function call(
   return { events, send, ready, notices, spoken, turns };
 }
 
-describe("Sarvam as the chosen model", () => {
-  it("translates both ways with Sarvam only, even with a Gemini key set", async () => {
-    const c = await call({ SARVAM_API_KEY: "sarvam-key", GEMINI_API_KEY: "gemini-key" }, "sarvam");
-    assert.ok(c.ready.type === "session.ready" && !c.ready.noKey && !c.ready.unavailable);
+describe("Sarvam", () => {
+  it("translates both ways with Sarvam only", async () => {
+    const c = await call({ SARVAM_API_KEY: "sarvam-key" });
     const owner = await until(() => fake!.stream("auto"), "the owner's speech stream");
     const customer = await until(() => fake!.stream("hi-IN"), "the customer's speech stream");
     assert.deepEqual(owner.protocols, ["api-subscription-key.sarvam-key"]);
@@ -91,7 +87,7 @@ describe("Sarvam as the chosen model", () => {
   });
 
   it("uses Mayura when the chat model is down", async () => {
-    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    const c = await call({ SARVAM_API_KEY: "k" });
     fake!.state.chatDown = true;
     (await until(() => fake!.stream("auto"), "stream")).hear(PRICE);
     await until(() => c.turns()[0], "the line");
@@ -103,7 +99,7 @@ describe("Sarvam as the chosen model", () => {
   for (const [status, code] of [[402, "no_credit"], [403, "bad_key"]] as const) {
     for (const path of ["/translation", "/text-to-speech/stream"]) {
       it(`says ${code} when ${path.slice(1)} answers ${status}`, async () => {
-        const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+        const c = await call({ SARVAM_API_KEY: "k" });
         const paths = path === "/translation" ? ["/v2/chat/completions", "/translate"] : [path];
         for (const p of paths) fake!.state.refused[p] = status;
         (await until(() => fake!.stream("auto"), "stream")).hear(PRICE);
@@ -114,7 +110,7 @@ describe("Sarvam as the chosen model", () => {
   }
 
   it("does not blame the key when only the chat model refuses it", async () => {
-    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    const c = await call({ SARVAM_API_KEY: "k" });
     fake!.state.refused["/v2/chat/completions"] = 403;
     fake!.state.chatDown = false;
     (await until(() => fake!.stream("auto"), "stream")).hear("Something the stand-in cannot translate.");
@@ -124,7 +120,7 @@ describe("Sarvam as the chosen model", () => {
   });
 
   it("translates from the language the owner is heard speaking, not the one set", async () => {
-    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam", {}, { "ధర ఎంత": "कीमत कितनी है?" });
+    const c = await call({ SARVAM_API_KEY: "k" }, {}, { "ధర ఎంత": "कीमत कितनी है?" });
     (await until(() => fake!.stream("auto"), "stream")).hear("ధర ఎంత?", "te-IN");
     await until(() => c.turns()[0], "the line");
     assert.match(fake!.requests[0]!.body.messages[0].content, /from Telugu into Hindi/);
@@ -132,7 +128,7 @@ describe("Sarvam as the chosen model", () => {
   });
 
   it("says a line in the customer's own language as it was heard", async () => {
-    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    const c = await call({ SARVAM_API_KEY: "k" });
     (await until(() => fake!.stream("auto"), "stream")).hear(PRICE_HI, "hi-IN");
     await until(() => c.spoken("shopper").some((e) => e.type === "tts.audio" && e.isFinal), "a voice");
     assert.equal(c.turns()[0]!.translatedText, PRICE_HI);
@@ -140,30 +136,15 @@ describe("Sarvam as the chosen model", () => {
   });
 
   it("drops a translation that comes back through the other side's microphone", async () => {
-    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
+    const c = await call({ SARVAM_API_KEY: "k" });
     const owner = await until(() => fake!.stream("auto"), "owner");
     const customer = await until(() => fake!.stream("hi-IN"), "customer");
     customer.hear("क्या आपको बॉर्डर वाली यह नीली पसंद है?");
     await until(() => c.turns().length === 1, "the line");
-    owner.hear("Do you like this blue one with the border"); // the laptop's speaker, heard by its microphone
+    owner.hear("do you like this blue one with the border?"); // the laptop's speaker, heard by its microphone
     await until(() => c.turns().length === 2, "the echo");
     assert.deepEqual(c.turns()[1]!.flags, ["loop_dropped"]);
     assert.equal(c.spoken("shopper").length, 0);
-  });
-
-  it("says which models have no key, and refuses Sarvam without one", async () => {
-    const c = await call({ GEMINI_API_KEY: "g" }, "sarvam");
-    assert.ok(c.ready.type === "session.ready");
-    assert.deepEqual(c.ready.noKey, ["sarvam"]);
-    await until(() => c.notices().includes("no_key"), "the notice");
-    assert.equal(fake!.sockets.length, 0);
-    assert.equal(fake!.requests.length, 0);
-  });
-
-  it("marks the Gemini models as having no key when only Sarvam's is set", async () => {
-    const c = await call({ SARVAM_API_KEY: "k" }, "sarvam");
-    assert.ok(c.ready.type === "session.ready");
-    assert.deepEqual(c.ready.noKey, [...GEMINI_LIVE_MODELS]);
   });
 });
 
@@ -175,7 +156,7 @@ describe("Sarvam in every language the app offers", () => {
     for (const customer of CUSTOMER_LANGS) {
       it(`${owner} and ${customer}, both ways`, async () => {
         const masked = (line: string) => line.replace("₹18,500", "#");
-        const c = await call({ SARVAM_API_KEY: "k" }, "sarvam", { customer, owner }, {
+        const c = await call({ SARVAM_API_KEY: "k" }, { customer, owner }, {
           [masked(lines[owner]!)]: masked(lines[customer]!),
           [masked(lines[customer]!)]: masked(lines[owner]!),
         });

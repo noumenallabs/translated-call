@@ -36,6 +36,12 @@ function translateApi(name: string, model: string, mode: string): Candidate {
 export const sarvamTranslate = translateApi("sarvam-translate", "sarvam-translate:v1", "formal");
 export const sarvamMayura = translateApi("sarvam-mayura", "mayura:v1", "classic-colloquial");
 
+/** Letters of each language's script. */
+const SCRIPT: Partial<Record<Lang, RegExp>> = {
+  te: /[\u0C00-\u0C7F]/, hi: /[\u0900-\u097F]/, mr: /[\u0900-\u097F]/, bn: /[\u0980-\u09FF]/, pa: /[\u0A00-\u0A7F]/,
+  gu: /[\u0A80-\u0AFF]/, od: /[\u0B00-\u0B7F]/, ta: /[\u0B80-\u0BFF]/, kn: /[\u0C80-\u0CFF]/, ml: /[\u0D00-\u0D7F]/,
+};
+
 /**
  * The chat model's whole instruction. Nothing about tone, the shop or earlier lines: each of those gave it
  * something of its own to add.
@@ -69,6 +75,11 @@ export function chatReply(raw: string, line: string, dst: Lang): string {
 function translated(reply: string, dst: Lang): string {
   const words = reply.split(/\s+/);
   if (dst === "en" && words.filter((w) => /[\u0900-\u0D7F]/.test(w)).length > words.length / 4) {
+    throw new Error("not translated");
+  }
+  // The line itself, or an answer to it, in English. A line that is only a number has nothing to translate.
+  const script = SCRIPT[dst];
+  if (script && !script.test(reply) && /\p{L}/u.test(reply.replace(/⟦\s*N\d+\s*⟧/g, ""))) {
     throw new Error("not translated");
   }
   return reply;
