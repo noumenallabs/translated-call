@@ -89,7 +89,7 @@ test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions
   await open({ SARVAM_API_KEY: 'test-key' });
   await press('.sw');
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
-  await until(() => sarvam.stream('en-IN')?.audioBytes > 3200 && sarvam.stream('hi-IN')?.audioBytes > 3200, 'both voices at Sarvam');
+  await until(() => sarvam.stream('auto')?.audioBytes > 3200 && sarvam.stream('hi-IN')?.audioBytes > 3200, 'both voices at Sarvam');
 
   await press('.lang');
   await until(async () => (await item('sarvam'))?.checked, 'Sarvam ticked');
@@ -97,7 +97,7 @@ test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions
   await shot('sarvam-only');
   await press('.lang');
 
-  sarvam.stream('en-IN').hear('The price is ₹18,500.');
+  sarvam.stream('auto').hear('The price is ₹18,500.');
   await until(async () => rmsDb(await hear('customer', 100)) > -40, 'the translation to the customer');
   assert.ok(await ownVoice() < 0.02, 'own voice during a translation');
   assert.equal(sarvam.requests.at(-1).body.text, PRICE_HI);

@@ -78,6 +78,15 @@ async function callWithTimeout(
   }
 }
 
+/** Puts the placeholder of each number back where its digits are. One that is missing fails the check after. */
+function maskAgain(text: string, numbers: LockedNumber[]): string {
+  const left = [...numbers];
+  return text.replace(/(?:₹\s?)?\d+(?:,\d+)*(?:\.\d+)?/g, (found) => {
+    const at = left.findIndex((n) => Number(found.replace(/[₹,\s]/g, "")) === Number(formatNumber({ ...n, currency: false }).replace(/,/g, "")));
+    return at < 0 ? found : `⟦${left.splice(at, 1)[0].id}⟧`;
+  });
+}
+
 function normalizeDisplayText(restored: string, numbers: LockedNumber[]): string {
   let out = restored;
   // Ensure every locked currency number displays with ₹ if the model dropped the prefix
@@ -129,10 +138,18 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         storeWords,
       };
 
+      // Spoken in the language it is wanted in: said as it was heard.
+      if (req.src === req.dst) {
+        return { sourceText, translatedText: sourceText, displayText: sourceText, numbers: [], flags: [], durationMs: 0, fallbackUsed: false };
+      }
+
       // A price that is wrong, missing or invented must never be spoken: such a translation counts as failed.
       const attempt = async (candidate: Candidate): Promise<{ output: string } | { error: string }> => {
         try {
-          const output = await callWithTimeout(candidate, input, timeoutMs, req.signal);
+          // A plain translation model rewrites the placeholders, so it gets the digits and they are masked again.
+          const plain = candidate.kind === "mt";
+          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(masked, numbers) } : input, timeoutMs, req.signal);
+          const output = plain ? maskAgain(reply, numbers) : reply;
           return checkNumbers(output, numbers, masked, req.src, req.dst) ? { output } : { error: "numbers_changed" };
         } catch (err) {
           return { error: err instanceof Error ? err.message : "translation_error" };

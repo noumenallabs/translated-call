@@ -16,6 +16,7 @@ import { checkNumbers, type LockedNumber, lockNumbers, normKey } from "./numbers
 import {
   CUSTOMER_LINES,
   greetingFor,
+  langOfCode,
   SARVAM_CODE,
   sttCode,
   type CustomerLang,
@@ -398,6 +399,8 @@ export class CallSession {
     shopper: [],
     stylist: [],
   };
+  /** The language the owner's latest line was heard in. */
+  private ownerSpoke?: Lang;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
     stylist: false,
@@ -466,7 +469,9 @@ export class CallSession {
   private openSttStream(direction: Direction): void {
     if (this.openLiveStream(direction) || !this.pipeline) return;
     const lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
-    const languageCode = sttCode(lang);
+    // The owner may speak another language than the one set. Forced into that one, the words come out garbled
+    // and the translation invents from them. The customer's language is the one picked for the call.
+    const languageCode = direction === "stylist" ? "auto" : sttCode(lang);
     const gen = this.callGen;
     const existing = direction === "shopper" ? this.shopperStream : this.stylistStream;
     if (existing) return;
@@ -1305,6 +1310,8 @@ export class CallSession {
           }
         }
 
+        if (ev.direction === "stylist") this.ownerSpoke = ev.language ? langOfCode(ev.language) : undefined;
+
         // Queue lines in the same direction and merge if another arrives while processing.
         const waiting = this.pendingQueue[ev.direction];
         waiting.push(text);
@@ -1381,7 +1388,7 @@ export class CallSession {
     const turnStartMs = this.now();
     const seq = ++this.seq;
     const turnId = `${this.callId || "call"}-t${seq}`;
-    const srcLang: Lang = direction === "shopper" ? this.shopperLang : this.stylistLang;
+    const srcLang: Lang = direction === "shopper" ? this.shopperLang : (this.ownerSpoke ?? this.stylistLang);
     const dstLang: Lang = direction === "shopper" ? this.stylistLang : this.shopperLang;
     const speakerGender: Gender =
       direction === "shopper" ? this.shopperGender : this.stylistGender;
