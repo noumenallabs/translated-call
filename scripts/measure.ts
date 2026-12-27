@@ -1,6 +1,7 @@
 // Measures the translator against the pass mark, on the 300 lines in scoring/lines.ts. Each line is played into the real
 // server as a call would play it, and what the other side would hear is compared with what was said. Uses paid APIs.
 //
+//   npm run measure -- --ids hi001,te010              only these lines, to spend little
 //   npm run measure                                    the lines, spoken by Sarvam's own voices
 //   npm run measure -- --recordings <folder>           recordings of people: te001.wav, or te001-anything.wav
 //   npm run measure -- --only price,pause --limit 20   some of them
@@ -302,7 +303,7 @@ export function readingSheet(lang: ScoreLine["lang"]): string {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const { values } = parseArgs({
     options: {
-      recordings: { type: "string" }, only: { type: "string" }, limit: { type: "string" }, calls: { type: "string", default: "4" },
+      recordings: { type: "string" }, only: { type: "string" }, ids: { type: "string" }, limit: { type: "string" }, calls: { type: "string", default: "4" },
       judged: { type: "string", multiple: true }, sheet: { type: "boolean", default: false }, out: { type: "string", default: "results/measure" },
     },
   });
@@ -324,7 +325,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       process.exit(1);
     }
     const kinds = values.only?.split(",");
-    let lines = SCORE_LINES.filter((l) => !kinds || kinds.includes(l.kind));
+    const ids = values.ids?.split(",");
+    let lines = SCORE_LINES.filter((l) => (!kinds || kinds.includes(l.kind)) && (!ids || ids.includes(l.id)));
     if (values.limit) {
       // Spread over both speakers and every kind.
       const step = Math.max(1, Math.floor(lines.length / Number(values.limit)));

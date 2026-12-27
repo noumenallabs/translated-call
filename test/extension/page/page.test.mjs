@@ -183,6 +183,8 @@ describe('page.js', { concurrency: 1 }, () => {
     await wa.forget();
     await wait(300);
     assert.ok((await wa.said('audio')).some((m) => m.from === 'owner'), 'a mute that cannot be read does not silence the owner');
+    await wait(2100);
+    assert.equal((await wa.said('debug')).at(-1).stats.muteRead, 'unreadable');
 
     await wa.tell('translate', { on: false });
     await wait(100);
