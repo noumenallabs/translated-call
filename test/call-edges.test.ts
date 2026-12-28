@@ -81,7 +81,9 @@ describe("lines that wait behind a slow one", () => {
       t.hears(line);
       await sleep(5);
     }
-    await sleep(400);
+    // A busy machine takes longer than the two translations and voices need by themselves.
+    for (let waited = 0; t.lines().length < 2 && waited < 5000; waited += 20) await sleep(20);
+    await sleep(100); // nothing more follows
     const spoken = t.lines().filter((l) => l.translatedText).map((l) => l.sourceText);
     assert.deepEqual(spoken, ["We have it in red.", "The price is four five. Delivery is free."]);
     await t.session.dispose();
