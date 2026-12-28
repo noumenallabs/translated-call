@@ -23,7 +23,7 @@ See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer c
   set others under `voices` in the store config.
 - **Prices.** Translations are spoken as the vendor returns them. Nothing checks numbers, prices or a "not", and no warning is shown.
   Confirm commercial details in writing.
-- **Privacy.** Audio and text go to Sarvam or to Google, whichever the popup's "Translation model" says. Set Sarvam's data retention to
+- **Privacy.** Audio and text go to Sarvam or to Google, whichever is translating (Sarvam, or Google while the backup translator is on). Set Sarvam's data retention to
   0 days. This project keeps no names, words or audio, only call times,
   counts, costs and a technical log of sound levels in `metrics/`.
 

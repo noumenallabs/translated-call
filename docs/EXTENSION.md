@@ -1,7 +1,7 @@
 # Translation inside WhatsApp Web: how the parts fit
 
 The owner starts a call in WhatsApp Web. A small popup shows on the call with a voice animation, an on/off
-toggle, a language list and subtitles. Everything else happens in the background. There is no separate website.
+toggle, a settings sheet, subtitles and a conversation panel. Everything else happens in the background. There is no separate website.
 
 ```
 WhatsApp Web tab (page world)       extension                              laptop
@@ -45,9 +45,9 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
-6. No text, names or audio are stored or logged. Only the two languages, the owner's voice, the chosen model and whether subtitles
+6. No text, names or audio are stored or logged. Only the two languages, the owner's voice and whether subtitles
    are shown are remembered (`chrome.storage.local`).
-   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
+   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, on/off and whether the backup translator is on, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
    longer while the speaker goes on (`src/line.ts`). The pieces are put together as heard.
@@ -80,7 +80,7 @@ From the page, `{ __tc: 'page', type, ... }`:
 | `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed) | sent on every change and in answer to `hello` |
 | `debug` | `stats`: counts and levels, and `muteRead`: `whatsapp`, `unreadable` or `guess` | every 2 s during a call, for `metrics/debug.jsonl`; `call.muted` in it says what was read |
 | `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted (also while a translation plays: the server drops echoes) |
-| `level` | `value: 0..1` | loudest of all voices, about 15 a second while connected |
+| `level` | `value: 0..1`, `who?: 'owner' \| 'customer'` | loudest of all voices, about 15 a second while connected; `who` is the louder person, when one is loud enough to be speaking |
 | `voice-end` | `to: 'owner' \| 'customer'`, `id` | the queued voice with this id has finished playing. Not sent for dropped voices. Late while the owner is muted or WhatsApp has no microphone open, because voices for the customer wait then |
 
 To the page, `{ __tc: 'ext', type, ... }`:
@@ -97,18 +97,18 @@ To the page, `{ __tc: 'ext', type, ... }`:
 
 The relay forwards the page's messages as they are. After a reconnect `set` can arrive before `call`.
 If the port stays closed for 2 seconds the relay itself gives the owner's own voice back and shows "Translation stopped". It also sends `{ type: 'window', kind: 'tab' \| 'popout' }` when it connects,
-and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice?, model?, captions? }`. The background sends the page's messages above plus:
+and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice?, backup?, captions? }`. The background sends the page's messages above plus:
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (the model chosen in the popup, sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the last 3 lines for the subtitles, empty when they are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
-| `level` | `value` |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `backup: boolean`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the call's lines, at most 200, empty when subtitles are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
+| `level` | `value`, `who?` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.
 
 ## popup.js
 
-Sets `globalThis.TcPopup = { mount(doc, { onSet }) }`. `mount` returns `{ update(state), level(value), remove(), place({ x, bottom } | null), isOpen(), host }`, where `state` is the
+Sets `globalThis.TcPopup = { mount(doc, { onSet }) }`. `mount` returns `{ update(state), level(value, who), remove(), place({ x, bottom } | null), isOpen(), host }`, where `state` is the
 message above and `place` puts the middle of the pill's lower edge at that point, or hides it.
 It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
@@ -122,7 +122,9 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
 ## Subtitles
 
-The CC button on the popup shows or hides the last 3 lines of the call. A customer's line is the translation, with what
+The CC button on the popup shows or hides the last 3 lines of the call, as bubbles over the card. The button beside it opens the whole
+conversation down the right side, where the window is at least 700 pixels wide and the call's buttons are at least 320 from its
+top; the card becomes its header, and the panel stops above the buttons. A menu or dialog of WhatsApp's there puts it away until it closes. A customer's line is the translation, with what
 was heard under it. The owner's line is what was heard, with "Customer hears" under it: the server translates what it spoke
 back into the owner's language (`turn.back`), one more text translation per line, only while subtitles are on. It uses the
 text translator even when a Gemini model does the voices, so with a Sarvam key that text goes to Sarvam. If it can't be
@@ -156,11 +158,10 @@ translation, so that verb forms match it. Gemini 4 Live Translate takes the voic
 A line it holds back because a number doesn't match comes as the notice
 `translation_failed` with `reason: 'number'`; the owner is asked to say it again, and it doesn't count as a broken service.
 
-The popup's "Translation model" is sent with `call.start` as `model`: a Gemini Live model, or `sarvam` for speech to text,
-translation and speech all by Sarvam. `session.ready` lists in `noKey` the models the given keys can't run; the popup shows
-them as "Not set up". The background sends `sarvam` instead of a Gemini choice when Gemini has no key or the customer speaks
-Odia, and the popup ticks it; the stored choice stays. It never moves a choice of Sarvam to Gemini.
-Sarvam is the model until the owner picks another; with no Sarvam key and none picked, Gemini Live 1 is used.
+`call.start` carries a `model`: `sarvam` (speech to text, translation and speech all by Sarvam), or `gemini-live-1` where the
+owner switched "Use backup translator" on. The switch is for that call only, and is offered only where the program has both keys.
+`session.ready` lists in `noKey` the models the given keys can't run. With no Sarvam key Gemini translates every call. Gemini
+doesn't do Odia, so an Odia customer goes to Sarvam.
 If Gemini fails during a call and there is a Sarvam key, that side carries on with Sarvam and the popup says so.
 
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only

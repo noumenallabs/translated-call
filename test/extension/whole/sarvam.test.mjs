@@ -102,8 +102,8 @@ test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions
   await until(() => sarvam.stream('auto')?.audioBytes > 3200 && sarvam.stream('hi-IN')?.audioBytes > 3200, 'both voices at Sarvam');
 
   await press('.lang');
-  await until(async () => (await item('sarvam'))?.checked, 'Sarvam ticked');
-  assert.deepEqual([(await item('gemini-live-1')).off, (await item('gemini-live-1')).text], [true, 'Gemini Live 1Not set up']);
+  await until(async () => await item('ta'), 'the settings');
+  assert.equal(await item('backup'), null, 'no backup without a Gemini key');
   await shot('sarvam-only');
   await press('.lang');
 
@@ -125,27 +125,25 @@ test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions
   await close();
 });
 
-test('Gemini key only: Sarvam shows as not set up and can not be picked', async () => {
+test('Gemini key only: no translator to choose', async () => {
   await open({ GEMINI_API_KEY: 'g' });
   await press('.sw');
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await wait(500);
   await press('.lang');
-  await until(async () => (await item('sarvam'))?.off, 'Sarvam not set up');
-  assert.equal((await item('sarvam')).text, 'SarvamNot set up');
+  await until(async () => await item('ta'), 'the settings');
+  assert.equal(await item('backup'), null);
   await shot('sarvam-no-key');
-  await press('[data-code="sarvam"]');
-  assert.equal((await item('sarvam')).checked, false);
   await close();
 });
 
-test('both keys, Odia: Sarvam translates and is ticked', async () => {
+test('both keys, Odia: Sarvam translates, and the backup is greyed out', async () => {
   await open({ SARVAM_API_KEY: 'test-key', GEMINI_API_KEY: 'g' });
   await press('.lang');
   await press('[data-code="od"]');
   await press('.sw');
   await until(() => sarvam.stream('or-IN')?.audioBytes > 3200, 'the customer at Sarvam');
   await press('.lang');
-  await until(async () => (await item('sarvam'))?.checked, 'Sarvam ticked');
+  await until(async () => (await item('backup'))?.off, 'no backup for Odia');
   await close();
 });

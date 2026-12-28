@@ -1,6 +1,6 @@
 // Decides what happens on a call: when to connect to the translator on this computer,
-// and which voice the customer hears. Keeps no words and no audio, except the last 3 lines of the
-// call in memory for reconnecting and for the subtitles. The messages are described in docs/EXTENSION.md.
+// and which voice the customer hears. Keeps no audio. The call's lines are held in memory, for the subtitles
+// and (the last 3) for reconnecting, until translation goes off. The messages are described in docs/EXTENSION.md.
 
 // The translator on this computer, unless a hosted one was set up: chrome.storage.local `hosted` = { server, key }.
 const SERVER = 'ws://127.0.0.1:8080/ws';
@@ -16,7 +16,8 @@ const REFUSED = {
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
 const VOICES = ['female', 'male'];
-const MODELS = ['gemini-live-1', 'gemini-3.8-live', 'gemini-4-live-translate', 'sarvam'];
+const BACKUP_MODEL = 'gemini-live-1'; // the server moves on to 3.8 Live when Google refuses this one
+const MOST_LINES = 200; // of one call, for the conversation panel
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -36,10 +37,9 @@ const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', model: 'sarvam' }; // everything chosen in the popup
-let modelChosen = false; // until the owner picks a model, none is stored
+const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female' }; // chosen in the popup and remembered
 let captions = true; // subtitles, as chosen in the popup
-let lines = []; // the last lines of the call, for the subtitles; never stored
+let lines = []; // the call's lines, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
@@ -79,7 +79,7 @@ chrome.storage.onChanged?.addListener((changes, area) => {
 });
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model', 'captions', 'hosted']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'captions', 'hosted']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
@@ -125,7 +125,10 @@ function fromRelay(port, m) {
       break;
     case 'level':
       if (isCall && m.value > LOUD) call.loudAt = Date.now();
-      if (isCall) for (const p of relays.keys()) post(p, { type: 'level', value: m.value });
+      if (isCall) {
+        const who = m.who === 'owner' || m.who === 'customer' ? m.who : undefined;
+        for (const p of relays.keys()) post(p, { type: 'level', value: m.value, ...(who && { who }) });
+      }
       break;
     case 'mic-quiet':
       if (isCall && call.micQuiet !== m.quiet) {
@@ -143,10 +146,16 @@ function fromRelay(port, m) {
       }
       break;
     case 'set':
-      if (setLangs(m)) {
-        const { model, ...rest } = langs;
-        chrome.storage.local.set(modelChosen ? { ...rest, model } : rest);
-        if (call?.failed) Object.assign(call, { failed: '', on: true }); // choosing a language is trying again
+      {
+        const changed = setLangs(m);
+        if (changed) chrome.storage.local.set({ ...langs });
+        // The other translator is for this call only, so it is kept with the call.
+        const switched = call && typeof m.backup === 'boolean' && (isCall || relay.kind === 'popout') && call.backup !== m.backup;
+        if (switched) {
+          call.backup = m.backup;
+          save();
+        }
+        if ((changed || switched) && call?.failed) Object.assign(call, { failed: '', on: true }); // choosing is trying again
       }
       if (typeof m.captions === 'boolean') {
         captions = m.captions;
@@ -161,20 +170,18 @@ function fromRelay(port, m) {
           remember(call.id, false);
         }
         save();
-      } else if (!call && saved && typeof m.on === 'boolean') {
-        saved.on = m.on; // chosen while this worker was being restarted; the tab reports its call next
+      } else if (!call && saved) {
+        // Chosen while this worker was being restarted; the tab reports its call next.
+        if (typeof m.on === 'boolean') saved.on = m.on;
+        if (typeof m.backup === 'boolean') saved.backup = m.backup;
       }
       update();
       break;
   }
 }
 
-function setLangs({ customerLang, ownerLang, voice, model }) {
+function setLangs({ customerLang, ownerLang, voice }) {
   const before = Object.values(langs).join();
-  if (MODELS.includes(model)) {
-    langs.model = model;
-    modelChosen = true;
-  }
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
   if (VOICES.includes(voice)) langs.voice = voice;
@@ -182,14 +189,12 @@ function setLangs({ customerLang, ownerLang, voice, model }) {
 }
 
 /**
- * Who translates now: the owner's choice, but Sarvam when Gemini has no key or doesn't do the language. Never the
- * other way round, and the choice itself is kept.
+ * Who translates now: Sarvam, or Gemini where the owner switched the backup on for this call. Where the program has
+ * no Sarvam key, Gemini. Gemini doesn't do Odia.
  */
 function model() {
-  // Nobody picked Sarvam and there is no key for it, so Gemini translates.
-  if (!modelChosen && noKey.includes('sarvam')) return MODELS[0];
-  const gemini = langs.model !== 'sarvam' && !noKey.includes('sarvam');
-  return gemini && (noKey.includes(langs.model) || langs.customerLang === 'od') ? 'sarvam' : langs.model;
+  if (noKey.includes('sarvam')) return BACKUP_MODEL;
+  return call?.backup && !noKey.includes(BACKUP_MODEL) && langs.customerLang !== 'od' ? BACKUP_MODEL : 'sarvam';
 }
 
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
@@ -209,8 +214,8 @@ function followCall() {
     if (!call) {
       // A new call starts with translation off: the owner switches it on for a customer. Personal calls are never
       // sent anywhere unless the owner asks.
-      const known = id && saved?.id === id ? saved : { on: false, serverId: undefined };
-      call = { port, id, connected: false, on: known.on, context: [],
+      const known = id && saved?.id === id ? saved : { on: false, serverId: undefined, backup: false };
+      call = { port, id, connected: false, on: known.on, backup: Boolean(known.backup), context: [],
         serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, ownerGone: false, note: '', misses: 0, customerAt: 0, ownerAt: 0, muted: true };
     }
     call.port = port;
@@ -249,7 +254,7 @@ function remember(id, on) {
 function save() {
   if (!call.id) return;
   if (call.on) remember(call.id, true);
-  saved = { id: call.id, on: call.on, serverId: call.serverId };
+  saved = { id: call.id, on: call.on, serverId: call.serverId, ...(call.backup && { backup: true }) };
   chrome.storage.session.set({ call: saved });
 }
 
@@ -290,6 +295,7 @@ function show() {
       problem: !mine ? null : call.on || call.failed ? problem() : call.back ? 'Translation is off. Switch it on' : null,
       ...langs,
       model: model(),
+      backup: mine ? call.backup : false,
       ...(unavailable.length && { unavailable }),
       ...(noKey.length && { noKey }),
       popout,
@@ -652,7 +658,7 @@ function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   const problem = has('failed') ? 'failed' : '';
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
-  lines = [...lines.filter((other) => other.id !== turnId), line].slice(-3);
+  lines = [...lines.filter((other) => other.id !== turnId), line].slice(-MOST_LINES);
 }
 
 function playVoice(m) {

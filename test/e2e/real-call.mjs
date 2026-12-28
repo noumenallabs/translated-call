@@ -193,10 +193,10 @@ cpSync(fileURLToPath(new URL('../../extension/', import.meta.url)), dir, { recur
 const worker = readFileSync(join(dir, 'background.js'), 'utf8');
 let patched = worker.replace('127.0.0.1:8080', `127.0.0.1:${port}`);
 if (process.env.GEMINI_LIVE_MODEL) {
-  // As if the owner had picked it in the popup's model list, which wins over the server's own setting.
+  // The extension sends the model it wants, which wins over the server's own setting.
   const before = patched;
-  patched = patched.replace("model: 'sarvam' }", `model: ${JSON.stringify(process.env.GEMINI_LIVE_MODEL)} }`);
-  if (patched === before) throw new Error('could not set the popup model');
+  patched = patched.replace('const chosen = model();', `const chosen = ${JSON.stringify(process.env.GEMINI_LIVE_MODEL)};`);
+  if (patched === before) throw new Error('could not set the model');
 }
 writeFileSync(join(dir, 'background.js'), patched);
 context = await chromium.launchPersistentContext('', {

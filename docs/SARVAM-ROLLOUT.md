@@ -6,8 +6,8 @@ Keep customer traffic off until the gates below have evidence. Start with one la
 
 1. Use the same computer for Chrome and Node 22.18 or later. The extension connects to port 8080 on its own computer. A cloud test server cannot serve a shop owner's local browser through that address.
 2. Run `npm ci`. Put the Sarvam key in the ignored local `.env` or inject it securely. Keep the Gemini key if there is one, as the backup, leave mock settings off, and verify account credit, concurrency limits, region, permitted use and zero-day retention with Sarvam. Do not set a retention confirmation flag based only on local settings.
-3. Run `npm start` and pick Sarvam in the popup. (`npm run start:sarvam` turns Gemini off altogether.) Confirm the startup record shows `mockMode` false. This verifies local configuration only. The server uses Sarvam speech recognition, chat translation with Mayura fallback, and Sarvam speech synthesis.
-4. Load the extension following [the setup guide](../extension/README.md). Verify the popup shows Sarvam. Disclose cloud processing and obtain consent before enabling translation. The app does not do this automatically. A connection failure can restore the original voice. Use WhatsApp mute for privacy and end the call if its state is uncertain.
+3. Run `npm start` and leave "Use backup translator" off in the popup. (`npm run start:sarvam` turns Gemini off altogether.) Confirm the startup record shows `mockMode` false. This verifies local configuration only. The server uses Sarvam speech recognition, chat translation with Mayura fallback, and Sarvam speech synthesis.
+4. Load the extension following [the setup guide](../extension/README.md). Verify that "Use backup translator" is off. Disclose cloud processing and obtain consent before enabling translation. The app does not do this automatically. A connection failure can restore the original voice. Use WhatsApp mute for privacy and end the call if its state is uncertain.
 
 ## Release gates
 

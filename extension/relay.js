@@ -86,7 +86,7 @@
       state = message;
       show();
     } else if (message.type === 'level') {
-      view?.popup.level(message.value);
+      view?.popup.level(message.value, message.who);
     } else {
       toPage(message);
     }
@@ -211,6 +211,11 @@
     // The subtitles reach further than the pill, so a menu or dialog of WhatsApp's there hides them.
     const reach = point?.under ? [40, 120, 200] : [-pill - 40, -pill - 120, -pill - 200];
     if (point) point.quiet = reach.some((dy) => isCovered(doc, popup.host, call?.bar, point.x, point.bottom + dy));
+    // The conversation panel reaches further still, down the side of the window.
+    const side = point && popup.panel();
+    if (side) {
+      point.crowded = [side.top + 40, (side.top + side.bottom) / 2, side.bottom - 40].some((y) => isCovered(doc, popup.host, call?.bar, (side.left + side.right) / 2, y));
+    }
     popup.place(point);
   }
 

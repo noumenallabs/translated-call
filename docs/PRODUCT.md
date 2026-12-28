@@ -14,7 +14,7 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 
 **What it does not do**
 
-- Record calls or keep transcripts, names or audio.
+- Record calls or keep transcripts, names or audio. The lines on screen are held in memory only, until translation goes off.
 - Handle payments.
 - Hide from the customer that a translator is in use.
 

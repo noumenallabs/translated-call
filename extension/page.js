@@ -406,6 +406,8 @@
   }
 
   let loudest = 0;
+  const sides = { owner: 0, customer: 0 }; // the loudest of each since the last report, to say who is speaking
+  const SPEECH = 0.011; // about -39 dBFS
   let levelDue = 0;
   // The owner's microphone giving next to nothing for a while: a muted or wrong device, often a Bluetooth headset.
   const QUIET = 0.01; // about -40 dBFS: speech close to any working microphone is louder
@@ -432,10 +434,13 @@
     stats.heardPeak[from] = Math.max(stats.heardPeak[from], Math.round(loudness * 1000) / 1000);
     const isMuted = from === 'owner' && call.muted;
     loudest = Math.max(loudest, isMuted ? 0 : loudness, translation);
+    // While a translation plays, what the owner's microphone picks up may only be that.
+    if (!isMuted && !(from === 'owner' && translation > SPEECH)) sides[from] = Math.max(sides[from], loudness);
     if (performance.now() >= levelDue) {
       // -55 dBFS, a quiet room, is 0. -15 dBFS, a loud voice, is 1.
-      post({ type: 'level', value: Math.min(1, Math.max(0, (20 * Math.log10(loudest) + 55) / 40)) });
-      loudest = 0;
+      const who = sides.owner >= sides.customer ? 'owner' : 'customer';
+      post({ type: 'level', value: Math.min(1, Math.max(0, (20 * Math.log10(loudest) + 55) / 40)), ...(sides[who] > SPEECH && { who }) });
+      loudest = sides.owner = sides.customer = 0;
       levelDue = performance.now() + 60;
     }
     // Both sides are always heard, even while a translation plays: the translator drops an echo of one
