@@ -121,7 +121,7 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 - The customer's sound missing for 15 seconds, or the owner's for 5 while not muted: the popup says so, with the alert sound.
 - A microphone that gives next to nothing, also after changing it in the middle of a call (`mic-quiet`).
 - A speech connection that takes 5 seconds of speech and answers nothing is replaced, and what was said is sent again.
-- Gemini giving no answer: the line goes to Sarvam, and after three in a row so does the call.
+- Gemini giving no answer to a sentence: the owner is told. After three in a row Sarvam takes over the call, those sentences included.
 - The words of an echo begin while the voice still plays. The same words said after it are an answer, and are translated.
 
 ## Subtitles
