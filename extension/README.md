@@ -117,6 +117,7 @@ Every request to a service is noted in `metrics/requests.jsonl`, with its outcom
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
+| Connection dropped. A line may be lost | The translator was cut off in the middle of a line. Say your last line again, or ask the customer to. |
 | Skipped an echo | A voice came back through a microphone and was left out. If someone really said it, ask them to say it another way. |
 | Missed that. Ask them again | The customer's last sentence couldn't be translated. |
 | Translation stopped, Stopped. Reload the tab later | Reload WhatsApp Web after the call. |
