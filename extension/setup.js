@@ -11,11 +11,12 @@ const PROBLEMS = {
   update: 'Update the extension, then try again.',
 };
 const UNREACHABLE = 'Can’t reach the translator. Check your internet and try again.';
-const $ = (id) => document.getElementById(id);
+// Typed as an input, which has every property the screens use.
+const $ = (id) => /** @type {HTMLInputElement} */ (document.getElementById(id));
 
 function show(id) {
   for (const section of document.querySelectorAll('section')) section.hidden = section.id !== id;
-  $(id).querySelector('input, h1[tabindex]')?.focus();
+  /** @type {HTMLElement} */ ($(id).querySelector('input, h1[tabindex]'))?.focus();
 }
 
 // The same rule as background.js: only an encrypted connection may carry the key, except to this computer.

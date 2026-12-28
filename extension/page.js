@@ -306,6 +306,7 @@
   /* ---------- translated voices ---------- */
 
   /** Plays voices one after another. Without anywhere to play they wait, and go on from the same place later. */
+  /** @param {string} to @param {(end?: number) => void} [onPlan] */
   function createPlayer(to, onPlan = () => {}) {
     let place = null; // { ctx, node }
     let queue = []; // { id, last, samples, rate, source?, start? }
