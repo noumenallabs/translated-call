@@ -1,0 +1,17 @@
+{
+  // The extension is plain JavaScript; this checks it without a build step. These share one set of global names,
+  // background.js is checked on its own (tsconfig.worker.json).
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["chrome"]
+  },
+  "files": ["extension/page.js", "extension/popup.js", "extension/relay.js", "extension/setup.js", "types/extension.d.ts"]
+}

@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.extension.json",
+  "compilerOptions": { "lib": ["ES2023", "WebWorker"] },
+  "files": ["extension/background.js"]
+}

@@ -1,5 +1,5 @@
 # The hosted translator for several clients (docs/HOSTING.md). Not needed on the owner's own computer.
-FROM node:22-slim
+FROM node:26-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
