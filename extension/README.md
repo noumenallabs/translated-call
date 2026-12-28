@@ -93,6 +93,9 @@ Each call's cost is also kept in `metrics/metrics.jsonl` (`costInr`, `costUsd`).
 28 December 2026. Sarvam's price for its chat model is an introductory one, "through the end of 2026". The bill itself is in the
 Sarvam dashboard and Google AI Studio.
 
+It also keeps how long each step of a line took. `npm run timings` prints where the wait before the translation goes.
+Every request to a service is noted in `metrics/requests.jsonl`, with its outcome and cost, and `npm run costs` adds them up per day.
+
 ## If the popup shows a message
 
 | Message | What to do |
@@ -112,6 +115,7 @@ Sarvam dashboard and Google AI Studio.
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
+| Connection dropped. A line may be lost | The translator was cut off in the middle of a line. Say your last line again, or ask the customer to. |
 | Skipped an echo | A voice came back through a microphone and was left out. If someone really said it, ask them to say it another way. |
 | Missed that. Ask them again | The customer's last sentence couldn't be translated. |
 | Translation stopped, Stopped. Reload the tab later | Reload WhatsApp Web after the call. |

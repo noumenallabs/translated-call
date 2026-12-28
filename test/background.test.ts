@@ -377,6 +377,28 @@ it("gives the owner's voice back when the server isn't running, and translates o
   assert.equal(tab.last("state")!.problem, null);
 });
 
+it("says a line may be lost when the connection drops in the middle of one", async () => {
+  // A translation that never comes back, so the line is still on its way when the server goes.
+  const server = await startServer(() => ({
+    translator: createTranslator({ primary: { name: "stuck", kind: "llm", unavailable: () => null, translate: () => new Promise<string>(() => {}) }, timeoutMs: 60_000 }),
+  }));
+  const { tab } = await startCall(server);
+  const lost = () => tab.of("state").some((s) => s.problem === "Connection dropped. A line may be lost");
+  server.hears("stylist", "Hello");
+  await sleep(100);
+  await server.stop();
+  await until(lost, "the owner to be told");
+});
+
+it("says nothing about a lost line when the connection drops in a quiet moment", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  await server.stop();
+  await until(() => tab.of("state").some((s) => s.status === "connecting"), "the loss to be noticed");
+  await sleep(100);
+  assert.ok(!tab.of("state").some((s) => String(s.problem).includes("lost")));
+});
+
 it("stays off when the owner switches off while the server is gone", async () => {
   const server = await startServer();
   await server.stop();

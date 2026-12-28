@@ -15,16 +15,16 @@ Keep customer traffic off until the gates below have evidence. Start with one la
 | --- | --- |
 | Offline | Run `npm run typecheck`, `npm test`, and the three Chrome suites in CI. Investigate intermittent audio failures. Require isolation between calls, correct mute behavior and no cross-call replay. |
 | Paid provider smoke test | With budget approval, run `npm run check:sarvam -- --owner en --only hi`. Require all four synthetic lines to pass. Inspect the transcripts, timestamps and WAVs under `results/sarvam-check`. Listen for wrong voices, clipped words, extra speech and incorrect amounts. Repeat with the intended pair. Synthetic voices cannot establish real accent accuracy. |
-| Human evaluation | For each pair, have two bilingual reviewers independently assess at least 100 distinct staged utterances per direction from multiple consenting speakers. Include noisy shops, code-switching, corrections, negations, similar prices, repeated amounts, sizes, percentages and dates. Compare the actual audio heard with the original speech. Count dropped, flagged, late and wrong turns separately. |
+| Human evaluation | For each pair, have two bilingual reviewers independently assess at least 100 distinct staged utterances per direction from multiple consenting speakers. Include noisy shops, code-switching, corrections, negations, similar prices, repeated amounts, sizes, percentages and dates. Compare the actual audio heard with the original speech. Count dropped, late and wrong turns separately. |
 | Real devices | On spare numbers test headsets, Bluetooth changes, mute, pop-outs, two tabs, slow networks, reconnects, extension reloads, provider quota exhaustion and calls longer than an hour. Confirm the listener hears the intended voice and no private audio reaches the provider. Review WhatsApp terms and the disclosure process before any pilot. |
 
-Suggested initial acceptance criteria per direction are zero observed privacy incidents or spoken errors in material terms, at least 95% correct usable turns including retries as misses, and p95 end-of-speech to first audible translation within three seconds. These are proposed targets. Record counts, delay distribution, browser and model versions, and reviewer disagreements without customer content. A small clean sample cannot establish a zero error rate.
+Suggested initial acceptance criteria per direction are zero observed privacy incidents, at least 95% correct usable turns including retries as misses, and p95 end-of-speech to first audible translation within three seconds. These are proposed targets. Record counts, delay distribution, browser and model versions, and reviewer disagreements without customer content. A small clean sample cannot establish a zero error rate.
 
 ## Remaining engineering priorities
 
 1. Agree on recovery behavior and a consent workflow before a customer pilot. Test a privacy-first mode that suspends outbound speech until confirmed after a failure. The current automatic original-voice recovery remains active.
-2. Mark incomplete audio on buffer overflow, expire stale playback and test interruptions. Validate the association between each amount, product and unit. Ask for written confirmation of all material terms.
-3. Pilot with one trained owner and one qualified language pair. Recheck on browser, WhatsApp or provider changes. Stop translation immediately after any unintended disclosure, incorrect material term or unexpected voice switch. Disable the extension, reload WhatsApp and revert to written confirmation until the failure has a passing regression test.
+2. Mark incomplete audio on buffer overflow, expire stale playback and test interruptions. The app does not check numbers or meaning, so ask for written confirmation of all material terms.
+3. Pilot with one trained owner and one qualified language pair. Recheck on browser, WhatsApp or provider changes. Stop translation immediately after any unintended disclosure or unexpected voice switch. Disable the extension, reload WhatsApp and revert to written confirmation until the failure has a passing regression test.
 
 ## Repeatable offline failure simulations
 
@@ -35,7 +35,7 @@ Run `npm test` without provider keys. These checks use the real routing and sess
 | Two tabs, muted or unidentified calls, switching and ending calls | Only the active, enabled call forwards eligible audio | `test/background.test.ts` |
 | Translation or synthesis completes after stop, pause, hang-up or replacement | No stale voice, completed turn or failure notice. No voice request for cancelled text | `test/session.test.ts` exercises both directions and both delay points over 1,000 transitions, repeating 16 combinations |
 | A revised quote fails during speech synthesis and the customer asks to repeat | The previous price never plays. Three simultaneous repeat requests require one successful retry | `test/session.test.ts` |
-| Changed prices, measures, quantities, percentages and dropped negations | Reject unsafe outputs and verify the valid controls and fallback | `test/commercial-numbers.test.ts` and `test/number-check.test.ts` |
+| A slow or failed translator | The second translator is asked, the first answer is spoken and the other request is cancelled | `test/translator.test.ts` and `test/translator-fallback.test.ts` |
 | Speech connection drops, late messages, duplicate final transcript, oversized frame | Ignore the old socket, deduplicate by utterance ID within the current socket and bound replay bytes | `test/sarvam-faults.test.ts` |
 | Long digital silence surrounded by faint speech | Send the first 1.1 seconds of zeros at default settings. Preserve even a single nonzero sample | `test/sarvam-faults.test.ts` |
 

@@ -371,8 +371,14 @@ function dropLink() {
 
 function lost(l) {
   if (link !== l) return;
+  // A line someone was saying, or that was on its way, goes with the connection. The new one can't get it back.
+  const cut = l.pair && call.connected && (l.busy || l.voices.size > 0 || Date.now() - call.loudAt < 2 * SECOND);
   dropLink();
   call.downSince ||= l.heardAt;
+  if (cut) {
+    toPage({ type: 'tick', kind: 'alert' });
+    note('Connection dropped. A line may be lost');
+  }
   retryTimer = setTimeout(() => {
     retryTimer = undefined;
     update();
@@ -569,6 +575,7 @@ function fromServer(m) {
         save();
       }
       link.quiet = m.status === 'listening' || m.status === 'your_turn';
+      link.busy = ['shopper_speaking', 'translating', 'speaking_to_shopper', 'speaking_to_stylist'].includes(m.status);
       reconnectIfQuiet();
       break;
     case 'tts.audio':
