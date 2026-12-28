@@ -45,8 +45,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
-6. No text, names or audio are stored or logged. Only the two languages, the owner's voice and whether subtitles
-   are shown are remembered (`chrome.storage.local`).
+6. No text, names or audio are stored or logged. Only the two languages, the owner's voice, subtitle and reverse translation preferences, and optional hosted settings are remembered (`chrome.storage.local`).
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, on/off and whether the backup translator is on, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
@@ -97,11 +96,11 @@ To the page, `{ __tc: 'ext', type, ... }`:
 
 The relay forwards the page's messages as they are. After a reconnect `set` can arrive before `call`.
 If the port stays closed for 2 seconds the relay itself gives the owner's own voice back and shows "Translation stopped". It also sends `{ type: 'window', kind: 'tab' \| 'popout' }` when it connects,
-and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice?, backup?, captions? }`. The background sends the page's messages above plus:
+and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice?, backup?, captions?, verify? }`. The background sends the page's messages above plus:
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `backup: boolean`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the call's lines, at most 200, empty when subtitles are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `backup: boolean`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `verify: boolean`, `lines: []` (the call's lines, at most 200, empty when subtitles are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
 | `level` | `value`, `who?` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.
@@ -126,7 +125,7 @@ The CC button on the popup shows or hides the last 3 lines of the call, as bubbl
 conversation down the right side, where the window is at least 700 pixels wide and the call's buttons are at least 320 from its
 top; the card becomes its header, and the panel stops above the buttons. A menu or dialog of WhatsApp's there puts it away until it closes. A customer's line is the translation, with what
 was heard under it. The owner's line is what was heard, with "Customer hears" under it: the server translates what it spoke
-back into the owner's language (`turn.back`), one more text translation per line, only while subtitles are on. It uses the
+back into the owner's language (`turn.back`), one more text translation per eligible line when both CC and **Translate back** are on. The latter defaults on. Turn it off to keep ordinary subtitles without that request. Reverse translation cannot confirm what the listener heard. It uses the
 text translator even when a Gemini model does the voices, so with a Sarvam key that text goes to Sarvam. If it can't be
 translated back (for example with only a Gemini key), the line shows what was spoken as it is. A line shows once it is
 translated, so it can't stop a mistake before it is heard.
@@ -177,3 +176,11 @@ switches translation off with the reason if it gets `auth.refused`. Without it, 
 A client's copy names the server as `hosted_server` in its manifest. It takes only the key from storage, opens `setup.html` when it
 is installed or switched on before set up, and never uses a translator on the computer. Setup sends `auth` with `check: true`, which
 answers `auth.ok` without taking the key's seat.
+
+Changing the hosted server or key switches translation off, clears the old context and account state and requires explicit reactivation. A planned reconnect waits for the active tab's voice-end signal for the correct listener, up to the existing forced reconnect deadline. Acknowledgement means local playback finished. It cannot prove delivery over WhatsApp.
+
+## Provider retries and cost records
+
+Both text routes honor Retry-After even when used as fallback. A single request tests a recovering route after cooldown. Three transient failures within 30 seconds pause that route for 30 seconds. A 401 or 403 pauses the affected text route. A 402 pauses translation and synthesis on the same Sarvam key for 30 seconds. Voice requests respect the server delay and skip a retry that would wait more than three seconds. These policies apply within one server process.
+
+The local requests.jsonl report records late stream corrections separately. Run `npm run costs` to see reverse translation under `translate-back`, sum corrections and ignore repeated record IDs. The call summary remains a snapshot taken at hangup. A late correction appears on its arrival date. Provider invoices remain authoritative.

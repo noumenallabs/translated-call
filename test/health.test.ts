@@ -26,14 +26,14 @@ describe("service health", () => {
     assert.deepEqual([health.ready(), health.ready()], [true, true]);
   });
 
-  it("does not count failures far apart, a refused key or an odd line", () => {
+  it("does not count failures far apart or an odd line", () => {
     const t = clock();
     const health = createHealth(t.now);
     for (let i = 0; i < 5; i++) {
       health.fail("http_500");
       t.pass(20_000);
     }
-    for (const code of ["http_401", "http_402", "http_403", "http_400", "translation_error"]) health.fail(code);
+    for (const code of ["http_402", "http_400", "translation_error"]) health.fail(code);
     assert.ok(health.ready());
   });
 

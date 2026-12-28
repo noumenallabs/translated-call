@@ -2,6 +2,7 @@
 // translation services, records and limits. The server on the owner's own computer does not use this.
 
 import type { WebSocket } from "ws";
+import { createAccountHealth, type AccountHealth } from "../vendors/health.ts";
 import { z } from "zod";
 import type { AppConfig } from "../config.ts";
 import type { ClientMessage, ServerEvent } from "../session.ts";
@@ -28,7 +29,7 @@ export type GateOptions = {
   env?: NodeJS.ProcessEnv;
   /** Oldest extension version let in. */
   minVersion?: string;
-  vendorsFor: (config: AppConfig) => VendorBundle;
+  vendorsFor: (config: AppConfig, health: AccountHealth) => VendorBundle;
   /** One line per event, for monitoring: ids, codes and seconds only. */
   log?: (event: Record<string, unknown>) => void;
   authMs?: number;
@@ -52,6 +53,10 @@ export function createGate(opts: GateOptions) {
     return access;
   }
 
+  const healthByCredential = new Map<string, AccountHealth>();
+
+  // One high-water mark per seat. Never compare words or retain the audio.
+  const inputs = new Map<string, { id: string; seq: number }>();
   /** The open call of each access key. */
   const calls = new Map<string, { close: (reason: Refusal | "replaced") => void; flush: () => void }>();
   /** Call ids each client was given, so no client can continue another's. */
@@ -61,20 +66,23 @@ export function createGate(opts: GateOptions) {
     const slot = `${client.id}/${keyId}`;
     const mine = ownCalls.get(client.id) ?? new Set<string>();
     ownCalls.set(client.id, mine);
-    let from = Date.now();
+    const connectedAt = Date.now();
+    let activeSince: number | undefined;
     // Audio still allowed, in ms of speech. It refills with time and never holds more than the spare.
     let allowance = AUDIO_SPARE_MS;
-    let refilledAt = from;
+    let refilledAt = connectedAt;
     let second = 0;
     let messages = 0;
     let open = true;
+    let input: { id: string; seq: number } | undefined;
 
     const flush = () => {
       const now = Date.now();
-      const seconds = Math.round((now - from) / 1000);
-      if (!seconds) return;
+      if (activeSince === undefined || now <= activeSince) return;
+      const from = activeSince;
+      const seconds = (now - from) / 1000;
       const usage = { client: client.id, key: keyId, start: new Date(from).toISOString(), seconds };
-      from = now;
+      activeSince = now;
       log({ event: "usage", ...usage });
       try {
         if (config.metricsDir) appendUsage(config.metricsDir, usage);
@@ -97,6 +105,8 @@ export function createGate(opts: GateOptions) {
       open = false;
       timers.forEach(clearInterval);
       flush();
+      activeSince = undefined;
+      log({ event: "connection_closed", client: client.id, key: keyId, connectedMs: Date.now() - connectedAt });
       if (calls.get(slot) === entry) calls.delete(slot);
     };
 
@@ -126,11 +136,19 @@ export function createGate(opts: GateOptions) {
         if (++messages > MESSAGES_PER_SECOND) return tooFast();
         // Diagnostics are written to disk, injected text and greetings cost money: none is for the internet.
         if ((message.type as string) === "client.debug" || message.type === "demo.inject" || message.type === "call.greet") return null;
+        if (message.type === "call.start") {
+          const previous = inputs.get(slot);
+          const id = message.audioStreamId;
+          input = !id ? undefined : previous?.id === id ? previous : { id, seq: -1 };
+          if (input) inputs.set(slot, input);
+        }
         if (message.type === "call.start" && message.parentCallId && !mine.has(message.parentCallId)) {
           return { ...message, parentCallId: undefined };
         }
         if (message.type === "audio.chunk") {
           if (message.sampleRate !== 16000) return null;
+          if (input && message.seq <= input.seq) return null;
+          if (input) input.seq = message.seq;
           const at = Date.now();
           // Two sides, both talking all the time.
           allowance = Math.min(AUDIO_SPARE_MS, allowance + (at - refilledAt) * AUDIO_SPEED * 2);
@@ -141,6 +159,15 @@ export function createGate(opts: GateOptions) {
         return message;
       },
       onEvent(event: ServerEvent) {
+        if (!open) return;
+        // A socket can outlive several translation sessions.
+        if (event.type === "state") {
+          if (event.callActive && !event.paused) activeSince ??= Date.now();
+          else if (activeSince !== undefined) {
+            flush();
+            activeSince = undefined;
+          }
+        }
         if (event.type === "state" && event.callId) {
           mine.add(event.callId);
           if (mine.size > MAX_OWN_CALLS) mine.delete(mine.values().next().value!);
@@ -202,7 +229,10 @@ export function createGate(opts: GateOptions) {
           ws.close(1000);
           return give(null);
         }
-        const vendors = opts.vendorsFor({ ...config, store: { ...config.store, storeWords: client.storeWords ?? [] } });
+        const credential = sarvamApiKey ?? "";
+        const health = healthByCredential.get(credential) ?? createAccountHealth();
+        healthByCredential.set(credential, health);
+        const vendors = opts.vendorsFor({ ...config, store: { ...config.store, storeWords: client.storeWords ?? [] } }, health);
         give(seatFor(ws, client, keyId, vendors, config));
       };
       const timer = setTimeout(() => {

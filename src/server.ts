@@ -19,6 +19,7 @@ import { createMockVendors } from "./vendors/mock.ts";
 import type { SttEvent } from "./vendors/types.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
+import { createAccountHealth } from "./vendors/health.ts";
 import { createTranslator } from "./vendors/translator.ts";
 import type {
   SttProvider,
@@ -108,6 +109,7 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("call.start"),
     captions: z.boolean().optional(),
+    audioStreamId: z.uuid().optional(),
     parentCallId: z.string().min(1).max(64).optional(),
     shopperName: z.string().max(80).optional(),
     shopperGender: z.enum(["female", "male"]).optional(),
@@ -209,7 +211,7 @@ function isOurExtension(req: IncomingMessage): boolean {
   return loopback && !proxied && req.headers.origin === EXTENSION_ORIGIN;
 }
 
-export function buildDefaultVendors(config: AppConfig): VendorBundle {
+export function buildDefaultVendors(config: AppConfig, health = createAccountHealth()): VendorBundle {
   if (config.mockMode) {
     const mock = createMockVendors();
     return {
@@ -254,11 +256,12 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
   // Choosing Sarvam means Sarvam does every step, whatever other keys are set.
   return {
     stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
-    tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
+    tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey, health }),
     live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],
     translator: createTranslator({
       ...sarvamTranslators(config.sarvamApiKey),
+      health,
       timeoutMs: config.translatorTimeoutMs,
       storeWords: config.store.storeWords,
     }),

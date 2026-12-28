@@ -7,7 +7,7 @@ import { after, afterEach, before, describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
 import WebSocket from "ws";
 import { loadConfig, type AppConfig } from "../src/config.ts";
-import { findKey, newKey, readAccess, usageFile, writeAccess, type AccessFile } from "../src/hosted/access.ts";
+import { appendUsage, findKey, newKey, readAccess, usageFile, writeAccess, type AccessFile } from "../src/hosted/access.ts";
 import { createGate } from "../src/hosted/gate.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
@@ -165,6 +165,22 @@ describe("hosted server", () => {
     assert.equal(seat!.allow!({ type: "call.greet" }), null);
   });
 
+  it("drops duplicate audio across socket replacement without comparing speech", async () => {
+    const start = { type: "call.start", audioStreamId: "6f573215-f86d-456f-b331-a65c27f31965" } as const;
+    const frame = { type: "audio.chunk", direction: "stylist", seq: 1, sampleRate: 16000, pcmBase64: "AAA=" } as const;
+    const first = (await gate.admit(fakeSocket(keys.asha)))!;
+    first.allow!(start);
+    assert.ok(first.allow!(frame));
+    const second = (await gate.admit(fakeSocket(keys.asha)))!;
+    second.allow!(start);
+    assert.equal(second.allow!(frame), null);
+    assert.equal(first.allow!({ ...frame, seq: 2 }), null);
+    assert.ok(second.allow!({ ...frame, seq: 2 }));
+    const other = (await gate.admit(fakeSocket(keys.bina)))!;
+    other.allow!(start);
+    assert.ok(other.allow!(frame));
+  });
+
   it("closes a connection that sends audio far faster than speech", async () => {
     const c = connect(keys.asha);
     await c.find("session.ready");
@@ -186,7 +202,26 @@ describe("hosted server", () => {
   it("records each client's time, and no more than that", async () => {
     const c = connect(keys.bina);
     await c.find("session.ready");
-    await sleep(600);
+    const before = logged.length;
+    const active = () => logged.slice(before).filter(e => e.event === "usage" && e.client === "bina");
+    await sleep(550);
+    gate.flush();
+    assert.equal(active().length, 0, "idle connections are free");
+    c.send({ type: "call.start" });
+    await until(() => c.got.some(m => m.type === "state" && m.callActive), "active");
+    await sleep(40);
+    c.send({ type: "call.pause", paused: true });
+    await until(() => active().length === 1, "pause flush");
+    gate.flush();
+    assert.equal(active().length, 1);
+    c.send({ type: "call.pause", paused: false });
+    await until(() => c.got.filter(m => m.type === "state" && m.callActive).at(-1)?.paused === false, "resume");
+    await sleep(40);
+    c.send({ type: "call.end" });
+    await c.find("call.summary");
+    gate.flush();
+    assert.equal(active().length, 2);
+    assert.ok(active().every(e => e.seconds > 0));
     c.ws.close();
     const line = await until(() => existsSync(usageFile(dir)) && readFileSync(usageFile(dir), "utf8").split("\n").find((l) => l.includes("bina")), "usage");
     assert.deepEqual(Object.keys(JSON.parse(line as string)), ["client", "key", "start", "seconds"]);
@@ -215,6 +250,9 @@ describe("access file", () => {
       assert.deepEqual(findKey(readAccess(file), key, Date.parse("2027-01-31T19:00:00Z")), { ok: false, reason: "access_ended" });
       run("revoke", "asha", readAccess(file).clients[0].keys[0].id);
       assert.deepEqual(findKey(readAccess(file), key, 0), { ok: false, reason: "bad_key" });
+      appendUsage(folder, { client: "asha", key: "seat", start: "2027-01-31T23:59:59.750Z", seconds: 60.25 });
+      assert.match(run("usage", "2027-01"), /asha  1/);
+      assert.match(run("usage", "2027-02"), /asha  1/);
       run("remove", "asha");
       assert.deepEqual(readAccess(file).clients, []);
     } finally {

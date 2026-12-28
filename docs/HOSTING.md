@@ -62,7 +62,7 @@ that, not of the command.
 
 - Call timings and per-request cost records (`requests.jsonl`) are written only by the server on the owner's computer. Hosted
   calls do not write them yet.
-- The server writes one JSON line per event: `usage` (client, key id, start, seconds), `call_problem`, `refused`, `call_too_fast`,
+- The server writes one JSON line per event including `connection_closed` (connection duration in milliseconds), `usage` (client, key id, start, seconds), `call_problem`, `refused`, `call_too_fast`,
   `call_ended_by_server`. No words, audio, names of customers or keys.
 - `npm run access -- usage` adds up `metrics/usage.jsonl`. On Cloud Run that file is lost on restart: add up the `usage` log lines instead.
 - Alerts to create after deploying: an uptime check on `/`, and a log alert on `severity>=ERROR`.
@@ -73,3 +73,10 @@ that, not of the command.
 
 The store listing, a limit on connections per address, an admin website, and a spoken notice to the
 person called (removed on 24 December 2026; bringing it back is Hemanth's decision).
+
+
+## Interpreting usage
+
+New usage rows measure unpaused active call time in fractional seconds. Signing in, ringing before call.start, pauses and idle sockets do not accrue minutes. The CLI splits intervals at UTC month boundaries and rounds once per shop. Older records still reflect connection time. Neither measurement is a provider invoice.
+
+The extension sends a random audioStreamId and increasing frame sequence across hosted reconnects. The gate remembers the latest stream per access key and discards repeated or stale sequences. Old clients without the ID keep their existing behaviour. Worker restarts start a new stream. Deduplication and provider cooldowns are process-local, so keep the single-instance deployment constraint.

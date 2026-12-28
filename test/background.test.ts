@@ -92,13 +92,14 @@ type Storage = { local: Msg; session: Msg };
 const noStorage = (): Storage => ({ local: {}, session: {} });
 
 /** Starts the service worker. `kill` is Chrome stopping it: no goodbyes. */
-function startWorker(port: () => number, storage = noStorage(), hostedServer?: string) {
+function startWorker(port: () => number, storage = noStorage(), hostedServer?: string, changeOnStart = false) {
   const sent: Msg[] = [];
   const sockets = new Set<WebSocket>();
   const timers = new Set<NodeJS.Timeout>();
   const slow = new Map<number, () => void>();
   const connected: Array<(p: Relay) => void> = [];
   let alive = true;
+  let changeStorage: (changes: Msg, area: string) => void = () => {};
   const startedAt = Date.now();
 
   const area = (data: Msg) => ({
@@ -139,7 +140,7 @@ function startWorker(port: () => number, storage = noStorage(), hostedServer?: s
         getURL: (path: string) => `chrome-extension://id/${path}`,
       },
       tabs: { create: ({ url }: { url: string }) => openedTabs.push(url) },
-      storage: { local: area(storage.local), session: area(storage.session) },
+      storage: { local: area(storage.local), session: area(storage.session), onChanged: { addListener: (fn: typeof changeStorage) => { changeStorage = fn; if (changeOnStart) fn({ hosted: { newValue: null } }, "local"); } } },
     },
     WebSocket: ExtensionWebSocket,
     setTimeout: schedule(setTimeout),
@@ -152,6 +153,7 @@ function startWorker(port: () => number, storage = noStorage(), hostedServer?: s
   const worker = {
     openedTabs,
     sent,
+    changeHosted: (value: unknown) => changeStorage({ hosted: { newValue: value } }, "local"),
     sockets,
     storage,
     types: () => sent.map((m) => m.type).filter((t) => t !== "ping"),
@@ -948,4 +950,71 @@ it("a client's copy that isn't set up opens setup, and never uses a translator o
   assert.deepEqual(worker.openedTabs, ["chrome-extension://id/setup.html"]);
   assert.equal(worker.sockets.size, 0);
   assert.equal(tab.of("translate").some((m) => m.on), false, "the owner's own voice stays");
+});
+
+it("turns translation off when hosted settings change and does not restore it after restart", async () => {
+  const server = await startServer();
+  const storage = noStorage();
+  const { worker, tab } = await startCall(server, storage);
+  server.hears("stylist", "The price is ₹18,500.");
+  await until(() => tab.last("state")?.lines.length, "prior context");
+  worker.changeHosted(null);
+  await until(() => tab.last("translate")?.on === false, "translation off");
+  assert.equal(storage.session.call?.on, false);
+  const before = worker.count("audio.chunk");
+  tab.say("owner");
+  tab.say("customer");
+  assert.equal(worker.count("audio.chunk"), before);
+  tab.send({ type: "set", on: true });
+  await until(() => worker.count("call.start") === 2, "explicit restart");
+  const start = worker.sent.findLast(m => m.type === "call.start")!;
+  assert.deepEqual(start.context, []);
+  assert.equal(start.parentCallId, undefined);
+  worker.changeHosted(null);
+  worker.kill();
+  const restarted = startWorker(server.port, storage);
+  const again = restarted.open();
+  again.autoOn = false;
+  again.call("connected");
+  await until(() => again.last("translate"), "restart state");
+  assert.equal(again.last("translate")!.on, false);
+});
+
+it("does not restore an enabled call when hosted settings change during startup", async () => {
+  const server = await startServer();
+  const storage = noStorage();
+  storage.session.call = { id: "call-1", on: true };
+  const worker = startWorker(server.port, storage, undefined, true);
+  const tab = worker.open();
+  tab.autoOn = false;
+  tab.call("connected");
+  await until(() => tab.last("translate"), "startup state");
+  assert.equal(tab.last("translate")!.on, false);
+  assert.equal(worker.count("call.start"), 0);
+});
+
+it("keeps local captions enabled when reverse verification is disabled", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  assert.equal(worker.sent.find((m) => m.type === "call.start")?.captions, true);
+  tab.send({ type: "set", verify: false });
+  await until(() => worker.sent.some((m) => m.type === "call.captions" && m.on === false), "verification disabled");
+  assert.equal(tab.last("state")?.captions, true);
+  assert.equal(tab.last("state")?.verify, false);
+  assert.equal(worker.storage.local.verify, false);
+});
+
+it("defers planned reconnect until queued playback ends on the right side", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  tab.playsVoices = false;
+  server.hears("stylist", "The price is ₹18,500.");
+  const last = await until(() => tab.of("voice").find(m => m.last), "last chunk");
+  await sleep(50);
+  worker.after(50 * MINUTE);
+  tab.send({ type: "voice-end", to: "owner", id: last.id });
+  await sleep(50);
+  assert.equal(worker.count("call.start"), 1);
+  tab.send({ type: "voice-end", to: "customer", id: last.id });
+  await until(() => worker.count("call.start") === 2, "reconnect after playback");
 });

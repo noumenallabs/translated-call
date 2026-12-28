@@ -5,10 +5,11 @@ import { outcomeOf } from "../accounting.ts";
 import type { OnCost } from "../prices.ts";
 import type { TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
-import { createHealth } from "./health.ts";
+import { createAccountHealth, type AccountHealth } from "./health.ts";
 import type { TranslationFlag, TranslationResult, TranslatorService } from "./types.ts";
 
 export type CreateTranslatorOptions = {
+  health?: AccountHealth;
   primary: Candidate;
   fallback?: Candidate;
   /** For the whole line, however many translators are asked. */
@@ -122,7 +123,7 @@ async function callWithTimeout(
 
 export function createTranslator(opts: CreateTranslatorOptions): TranslatorService {
   const { primary, fallback, timeoutMs = 4000, hedgeMs = 1200, storeWords = [] } = opts;
-  const health = createHealth();
+  const account = opts.health ?? createAccountHealth();
 
   return {
     async translate(req): Promise<TranslationResult> {
@@ -162,15 +163,23 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       }
 
       const attempt = async (candidate: Candidate, signal: AbortSignal): Promise<Attempt> => {
+        const sarvam = candidate.name.startsWith("sarvam-");
+        const refusal = sarvam && account.refused();
+        if (refusal) return { error: refusal };
+        const health = account.route(candidate.name);
+        if (!health.ready()) return { error: "cooldown" };
+        const epoch = health.generation();
         try {
           const left = timeoutMs - (Date.now() - startMs);
           const output = await callWithTimeout(candidate, input, left, signal, req.onCost, req.onRequest);
-          if (candidate === primary) health.ok();
+          if (epoch === health.generation()) health.ok();
           return { output };
         } catch (err) {
           const error = err instanceof Error ? err.message : "translation_error";
           const { retryAfterMs } = (err ?? {}) as { retryAfterMs?: number };
-          if (candidate === primary) {
+          // A late response cannot clear a newer cooldown or release another probe.
+          if (sarvam && !signal.aborted) account.refuse(error);
+          if (epoch === health.generation() || error === "http_429") {
             if (signal.aborted) health.release();
             else health.fail(error, retryAfterMs);
           }
@@ -178,34 +187,31 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         }
       };
 
-      // While the first translator is failing, the second goes first and the first stands in for it.
-      const [lead, other] = fallback && !health.ready() ? [fallback, primary] : [primary, fallback];
-      const role = (candidate: Candidate) => (candidate === primary ? "primary" : "fallback");
       const flags: TranslationFlag[] = [];
       const firstController = new AbortController();
       const secondController = new AbortController();
       const signalFor = (controller: AbortController) => req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal;
-      const first = attempt(lead, signalFor(firstController));
-      let result = other ? await within(first, hedgeMs) : await first;
-      let fallbackUsed = lead !== primary;
-      let errorParts = result && "error" in result ? [`${role(lead)}:${result.error}`] : [];
+      const first = attempt(primary, signalFor(firstController));
+      let result = fallback ? await within(first, hedgeMs) : await first;
+      let fallbackUsed = false;
+      let errorParts = result && "error" in result ? [`primary:${result.error}`] : [];
       const sameSarvamAccount = primary.name.startsWith("sarvam-") && fallback?.name.startsWith("sarvam-");
       const exhausted = result && "error" in result && result.error === "http_402";
-      if (other && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
+      if (fallback && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
         // Slow or failed: ask the other one too, and take the first answer.
-        const second = attempt(other, signalFor(secondController));
+        const second = attempt(fallback, signalFor(secondController));
         const answers = await firstGood([first, second]);
         result = answers.find(isGood) ?? null;
         const secondWon = answers[1] !== null && result === answers[1];
         if (result) {
-          fallbackUsed = (secondWon ? other : lead) !== primary;
+          fallbackUsed = secondWon;
           if (secondWon) firstController.abort();
           else secondController.abort();
         } else {
           const [a, b] = answers as Array<{ error: string }>;
           result = a!;
           fallbackUsed = true;
-          errorParts = [`${role(lead)}:${a!.error}`, `${role(other)}:${b!.error}`];
+          errorParts = [`primary:${a!.error}`, `fallback:${b!.error}`];
         }
       }
       if (fallbackUsed) flags.push("fallback");
@@ -214,7 +220,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       const durationMs = Math.max(0, Date.now() - startMs);
 
       if ("error" in result) {
-        if (!errorParts.length) errorParts = [`${role(lead)}:${result.error}`];
+        if (!errorParts.length) errorParts = [`primary:${result.error}`];
         return {
           sourceText,
           translatedText: "",

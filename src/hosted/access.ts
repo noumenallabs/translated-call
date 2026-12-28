@@ -70,7 +70,7 @@ export function newKey(client: Client, label: string): { key: string; id: string
   return { key, id };
 }
 
-/** Time one connection was open with translation on. No words, names or numbers. */
+/** Active unpaused translation time in fractional seconds. No words, names or numbers. */
 export type Usage = { client: string; key: string; start: string; seconds: number };
 
 export const usageFile = (dir: string) => join(dir, "usage.jsonl");

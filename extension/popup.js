@@ -353,6 +353,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
       // The other translator is offered only where the program has both keys.
       const two = !state.noKey?.includes('sarvam') && !state.noKey?.includes(BACKUP_MODEL);
       const odia = state.customerLang === 'od';
+      const verification = `<button class="item backup" role="menuitemcheckbox" tabindex="-1" aria-checked="${state.verify !== false}" data-key="verify" data-code="verify"><span>Translate back<small>Extra cost with subtitles on.</small></span><i aria-hidden="true"></i></button>`;
       const backup = !two ? '' : `<hr><button class="item backup" role="menuitemcheckbox" tabindex="-1" aria-checked="${state.backup && !odia}"${odia ? ' aria-disabled="true"' : ''} data-key="backup" data-code="backup"><span>Use backup translator<small>${odia ? 'Not for Odia.' : 'This call only. Costs over twice as much.'}</small></span><i aria-hidden="true"></i></button>`;
       menu = doc.createElement('div');
       menu.className = 'menu';
@@ -360,7 +361,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
       menu.setAttribute('aria-label', 'Languages and voice');
       menu.innerHTML = `<div role="group" aria-label="Customer speaks"><div class="head" aria-hidden="true">Customer speaks</div><div class="chips">${CUSTOMER_LANGS.map(([code, name]) =>
         item('customerLang', code, name, code === state.customerLang, state.unavailable?.includes(code) ? 'Not available' : '')).join('')}</div></div>
-<hr>${choice('ownerLang', 'You speak', OWNER_LANGS)}${choice('voice', 'Your voice', VOICES)}${backup}`;
+<hr>${choice('ownerLang', 'You speak', OWNER_LANGS)}${choice('voice', 'Your voice', VOICES)}<hr>${verification}${backup}`;
       focusBefore = shadow.activeElement ?? doc.activeElement;
       root.prepend(menu);
       lang.setAttribute('aria-expanded', 'true');
@@ -383,7 +384,8 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
         if (item.getAttribute('aria-disabled') === 'true') return;
         const { key, code } = item.dataset;
         closeMenu(true);
-        if (key === 'backup') onSet({ backup: !state.backup });
+        if (key === 'verify') onSet({ verify: state.verify === false });
+        else if (key === 'backup') onSet({ backup: !state.backup });
         else if (state[key] !== code) onSet({ [key]: code });
       } else if (e.target.closest('.lang')) {
         if (menu) closeMenu(true);

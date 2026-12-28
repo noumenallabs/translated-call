@@ -41,6 +41,9 @@ test('toggle, language choice and closing by mouse', async () => {
   await page.getByRole('menuitemcheckbox', { name: /backup translator/, checked: false }).click();
   assert.deepEqual((await sets(page)).at(-1), { backup: true });
   await button.click();
+  await page.getByRole('menuitemcheckbox', { name: /Translate back/, checked: true }).click();
+  assert.deepEqual((await sets(page)).at(-1), { verify: false });
+  await button.click();
   await page.getByRole('menuitemradio', { name: 'Kannada' }).click();
   assert.deepEqual((await sets(page)).at(-1), { customerLang: 'kn' });
   assert.equal(await page.getByRole('menu').count(), 0);

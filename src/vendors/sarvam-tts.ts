@@ -1,7 +1,7 @@
 // Sarvam Bulbul v4 Flash HTTP Streaming TTS provider (SPEC 7.5).
 // Linear PCM 24kHz mono with loudness normalization targeting -16 LUFS without clipping.
 // Privacy: never logs synthesized text content.
-import { retryAfterMs } from "./health.ts";
+import { retryAfterMs, type AccountHealth } from "./health.ts";
 import { spokenText } from "../prices.ts";
 import type { TtsChunk, TtsProvider } from "./types.ts";
 
@@ -18,6 +18,7 @@ const MAX_GAIN_LINEAR = Math.pow(10, 24 / 20); // +24 dB cap so near-silence isn
 const MIN_GAIN_LINEAR = 0.05;
 
 export type CreateSarvamTtsOptions = {
+  health?: AccountHealth;
   apiKey: string;
   apiUrl?: string;
   model?: string;
@@ -141,6 +142,10 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
         return;
       }
 
+      const refusal = opts.health?.refused();
+      if (refusal) throw Object.assign(new Error("Sarvam TTS HTTP " + refusal.slice(-3)), { notDispatched: true });
+      const wait = opts.health?.voiceWait();
+      if (wait) throw Object.assign(new Error("Sarvam TTS HTTP 429"), { retryAfterMs: wait, notDispatched: true });
       const res = await fetchImpl(apiUrl, {
         method: "POST",
         headers: {
@@ -165,7 +170,10 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
         // Never include response text or input text in errors. An empty balance may come as 429 rather than 402.
         const empty = (await res.text().catch(() => "")).includes("insufficient_quota");
         const error = new Error(`Sarvam TTS HTTP ${empty ? 402 : res.status}`);
-        throw Object.assign(error, { retryAfterMs: retryAfterMs(res.headers.get("retry-after")) });
+        const delay = retryAfterMs(res.headers.get("retry-after"));
+        if (!empty && res.status === 429) opts.health?.busyVoice(delay ?? 600);
+        else opts.health?.refuse(`http_${empty ? 402 : res.status}`);
+        throw Object.assign(error, { retryAfterMs: delay });
       }
 
       const cost = spokenText(text, model);

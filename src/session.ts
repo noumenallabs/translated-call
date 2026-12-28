@@ -159,6 +159,7 @@ export type ClientMessage =
   | {
       type: "call.start";
       captions?: boolean;
+      audioStreamId?: string;
       parentCallId?: string;
       shopperName?: string;
       shopperGender?: Gender;
@@ -175,7 +176,7 @@ export type ClientMessage =
   | { type: "call.stop_voice" }
   | { type: "call.end" }
   | { type: "call.duck_original"; enabled: boolean }
-  /** The popup's subtitles are shown: also send `turn.back` for the owner's lines. */
+  /** Reverse translation is enabled: also send `turn.back` for the owner's lines. */
   | { type: "call.captions"; on: boolean }
   | {
       type: "audio.chunk";
@@ -373,6 +374,9 @@ const SPOKE_MS = 1_200;
 const WORDS_AFTER_QUIET_MS = 5_000;
 const WORDS_AFTER_START_MS = 16_000;
 
+type StreamTotal = Pick<RequestRecord, "stage" | "service" | "direction" | "callId"> &
+  Required<Cost> & { id: string; flushed?: boolean; sequence: number };
+
 export class CallSession {
   private readonly store: StoreConfig;
   private readonly mockMode: boolean;
@@ -469,7 +473,7 @@ export class CallSession {
   private cost: Required<Cost> = { inr: 0, usd: 0 };
   private costBefore: Required<Cost> = { inr: 0, usd: 0 };
   /** What each side's speech and live streams have cost, written down when the call ends. */
-  private streamed = new Map<string, Pick<RequestRecord, "stage" | "service" | "direction" | "inr" | "usd">>();
+  private streamed = new Map<string, StreamTotal>();
   private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
@@ -548,7 +552,7 @@ export class CallSession {
         context: [],
         signal: abort.signal,
         onCost: this.counter(),
-        onRequest: this.requestLog("stylist"),
+        onRequest: this.requestLog("stylist", true),
       });
       text = result.displayText;
     } catch {
@@ -573,24 +577,29 @@ export class CallSession {
   private streamCounter(stage: "speech" | "live", service: string, direction: Direction): (cost: Cost) => void {
     const count = this.counter();
     const key = `${stage} ${service} ${direction}`;
-    const sum = this.streamed.get(key) ?? { stage, service, direction, inr: 0, usd: 0 };
+    const sum = this.streamed.get(key) ?? { stage, service, direction, inr: 0, usd: 0, id: randomUUID(), sequence: 0, callId: this.callId };
     this.streamed.set(key, sum);
     return (cost) => {
-      sum.inr! += cost.inr ?? 0;
-      sum.usd! += cost.usd ?? 0;
+      if (sum.flushed) {
+        appendRequest(this.metricsDir ?? "", { callId: sum.callId, stage, service, direction, outcome: "ok", id: `${sum.id}:${++sum.sequence}`, adjustment: true, ...cost });
+      } else {
+        sum.inr += cost.inr ?? 0;
+        sum.usd += cost.usd ?? 0;
+      }
       count(cost);
     };
   }
 
   /** For the translator to say what it asked for, noted against the call it was asked in. */
-  private requestLog(direction: Direction): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
+  private requestLog(direction: Direction, reverse = false): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
     const callId = this.callId;
-    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request });
+    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request, reverse });
   }
 
   private recordStreams(): void {
     for (const sum of this.streamed.values()) {
-      if (sum.inr || sum.usd) appendRequest(this.metricsDir ?? "", { callId: this.callId, outcome: "ok", ...sum });
+      appendRequest(this.metricsDir ?? "", { ...sum, outcome: "ok" });
+      sum.flushed = true;
     }
     this.streamed.clear();
   }
@@ -1032,7 +1041,7 @@ export class CallSession {
         this.loopGuard.reset();
         this.liveHeard = [];
 
-        this.callId = `call-${randomUUID().slice(0, 8)}`;
+        this.callId = `call-${randomUUID()}`;
         this.parentCallId =
           typeof msg.parentCallId === "string" && msg.parentCallId.trim()
             ? msg.parentCallId.trim()
@@ -1278,7 +1287,7 @@ export class CallSession {
     if (this.callActive && this.turnMetrics.length > 0 && !this.metricsPersistedForCall) {
       const endMs = this.now();
       const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
-      const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+      const callId = this.callId || `call-${randomUUID()}`;
       const startMs = this.startMs || endMs;
       const turnsSnapshot = [...this.turnMetrics];
       const metrics = summarizeCall(
@@ -1369,7 +1378,7 @@ export class CallSession {
       name: this.shopperName,
     });
     const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
-    const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+    const callId = this.callId || `call-${randomUUID()}`;
     const startMs = this.startMs || endMs;
     const turnsSnapshot = [...this.turnMetrics];
 
@@ -1683,7 +1692,7 @@ export class CallSession {
   private reportAccountProblem(error: unknown, direction: Direction): boolean {
     // A translation's error lists each attempt. One that failed for another reason shows the key and credit work.
     const attempts = (error instanceof Error ? error.message : String(error ?? "")).split(";");
-    const statuses = attempts.map((attempt) => /http[ _](402|403)\b/i.exec(attempt)?.[1]);
+    const statuses = attempts.map((attempt) => /http[ _](401|402|403)\b/i.exec(attempt)?.[1]);
     if (!statuses.every(Boolean)) return false;
     const status = statuses.includes("402") ? "402" : "403";
     this.emit({
@@ -2223,10 +2232,18 @@ export class CallSession {
       let final = false;
       let busy = false;
       let asked = VOICE_RETRY_MS;
-      const speak = () => this.speak({ ...opts, onFirstChunk: () => { final = true; opts.onFirstChunk?.(); }, onRefused: () => { final = true; }, onBusy: (ms) => { busy = true; asked = Math.min(VOICE_RETRY_MAX_MS, Math.max(VOICE_RETRY_MS, ms ?? 0)); } });
+      const speak = () => this.speak({
+        ...opts,
+        onFirstChunk: () => { final = true; opts.onFirstChunk?.(); },
+        onRefused: () => { final = true; },
+        onBusy: (ms) => {
+          busy = true;
+          asked = Math.max(VOICE_RETRY_MS, ms ?? 0);
+        },
+      });
       // The words are known, so a voice that failed before a sound came is asked for once more, not the speaker.
       if (await speak()) return true;
-      if (final) return false;
+      if (final || asked > VOICE_RETRY_MAX_MS) return false;
       if (busy) await new Promise((resolve) => setTimeout(resolve, asked));
       return speak();
     });
@@ -2360,13 +2377,14 @@ export class CallSession {
     } catch (error) {
       // Stopped by the owner or the call ending, the signal is aborted and the request didn't fail.
       const stopped = this.callGen !== gen || this.voiceGen !== vGen;
-      if (!stopped) outcome = error instanceof Error && error.message === "tts_stopped" ? "timeout" : outcomeOf(error);
+      if (error instanceof Error && "notDispatched" in error) outcome = "skipped";
+      else if (!stopped) outcome = error instanceof Error && error.message === "tts_stopped" ? "timeout" : outcomeOf(error);
       const refused = this.callGen === gen && this.reportAccountProblem(error, opts.direction);
       if (refused || (error instanceof Error && error.message === "tts_stopped")) opts.onRefused?.();
       if (error instanceof Error && /HTTP 429/.test(error.message)) opts.onBusy?.((error as { retryAfterMs?: number }).retryAfterMs);
       return false;
     } finally {
-      appendRequest(this.metricsDir ?? "", {
+      if (outcome !== "skipped") appendRequest(this.metricsDir ?? "", {
         callId, stage: "voice", service: this.tts.name ?? "voice", direction: opts.direction, outcome,
         ms: this.now() - askedAt, letters: [...opts.text].length, ...spent,
       });

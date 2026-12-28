@@ -75,10 +75,18 @@ function run(): void {
     }
   } else if (command === "usage") {
     const month = id ?? new Date().toISOString().slice(0, 7);
-    const seconds = new Map<string, number>();
-    for (const u of usage()) if (u.start.startsWith(month)) seconds.set(u.client, (seconds.get(u.client) ?? 0) + u.seconds);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error("Expected YYYY-MM");
+    const start = Date.parse(month + "-01T00:00:00Z");
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + 1);
+    const milliseconds = new Map<string, number>();
+    for (const u of usage()) {
+      const from = Date.parse(u.start);
+      const overlap = Math.min(from + Math.round(u.seconds * 1000), end.getTime()) - Math.max(from, start);
+      if (overlap > 0) milliseconds.set(u.client, (milliseconds.get(u.client) ?? 0) + overlap);
+    }
     console.log(`Translated minutes in ${month} (UTC):`);
-    for (const [name, total] of seconds) console.log(`  ${name}  ${Math.ceil(total / 60)}`);
+    for (const [name, total] of milliseconds) console.log(`  ${name}  ${Math.ceil(total / 60_000)}`);
   } else {
     console.log(HELP);
     if (command) process.exitCode = 1;

@@ -51,6 +51,7 @@ const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
 const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female' }; // chosen in the popup and remembered
+let verify = true; // reverse translation verification
 let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the call's lines, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
@@ -83,24 +84,38 @@ function setHosted(stored) {
   badHosted = Boolean(value) && !ok; // never fall back to a translator on this computer
 }
 
+let hostedChanged = false;
 chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.hosted) return;
+  hostedChanged = true;
+  saved = null;
+  chrome.storage.session.remove('call');
   setHosted(changes.hosted.newValue);
   if (call) {
     call.failed = '';
-    hangUp();
+    call.on = false;
+    call.serverId = undefined;
+    call.context = [];
+    call.input = undefined;
+    call.cost = null;
+    call.backup = false;
+    noKey = [];
+    unavailable = [];
+    remember(call.id, false);
+    save();
     update();
   }
 });
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'captions', 'hosted']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'captions', 'verify', 'hosted']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
-  setHosted(local.hosted);
+  if (!hostedChanged) setHosted(local.hosted);
   captions = local.captions !== false;
-  saved = session.call ?? null;
+  verify = local.verify !== false;
+  saved = hostedChanged ? null : session.call ?? null;
 }, () => {});
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -145,6 +160,13 @@ function fromRelay(port, m) {
         for (const p of relays.keys()) post(p, { type: 'level', value: m.value, ...(who && { who }) });
       }
       break;
+    case 'voice-end':
+      // Only the active tab can acknowledge audio that this connection actually sent.
+      if (isCall && link && link.playing.get(m.id) === m.to) {
+        link.playing.delete(m.id);
+        reconnectIfQuiet();
+      }
+      break;
     case 'mic-quiet':
       if (isCall && call.micQuiet !== m.quiet) {
         call.micQuiet = m.quiet;
@@ -171,6 +193,10 @@ function fromRelay(port, m) {
           save();
         }
         if ((changed || switched) && call?.failed && !notSetUp()) Object.assign(call, { failed: '', on: true }); // choosing is trying again
+      }
+      if (typeof m.verify === 'boolean') {
+        verify = m.verify;
+        chrome.storage.local.set({ verify });
       }
       if (typeof m.captions === 'boolean') {
         captions = m.captions;
@@ -311,10 +337,10 @@ function show() {
       ...langs,
       model: model(),
       backup: mine ? call.backup : false,
-      ...(unavailable.length && { unavailable }),
-      ...(noKey.length && { noKey }),
+      unavailable,
+      noKey,
       popout,
-      captions,
+      captions, verify,
       lines: mine && call.on && captions ? lines : [],
       cost: (mine && call.cost) || null,
     };
@@ -385,7 +411,7 @@ function connect() {
   }
 
   const ws = new WebSocket(hosted?.server ?? SERVER);
-  const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
+  const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(), playing: new Map(),
     due: false, drops: { shopper: [], stylist: [] } };
   link = l;
   ws.onmessage = (e) => {
@@ -505,7 +531,7 @@ function hangUp() {
 }
 
 function reconnectIfQuiet() {
-  if (link?.due && link.voices.size === 0 && (!link.pair || link.quiet) && !(Date.now() - call.loudAt < 2 * SECOND)) reconnect();
+  if (link?.due && link.voices.size === 0 && link.playing.size === 0 && (!link.pair || link.quiet) && !(Date.now() - call.loudAt < 2 * SECOND)) reconnect();
 }
 
 function reconnect() {
@@ -522,9 +548,9 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
-  if (pair && pair.captions !== captions) {
-    pair.captions = captions;
-    send({ type: 'call.captions', on: captions });
+  if (pair && pair.captions !== (captions && verify)) {
+    pair.captions = captions && verify;
+    send({ type: 'call.captions', on: captions && verify });
   }
   const { customerLang, ownerLang, voice } = langs;
   const chosen = model();
@@ -537,18 +563,23 @@ function startSession() {
     if (pair.customerLang === customerLang) closeVoices(link);
     else toPage({ type: 'stop' });
     link.voices.clear();
+    link.playing.clear();
   }
-  link.pair = { customerLang, ownerLang, voice, model: chosen, captions };
+  link.pair = { customerLang, ownerLang, voice, model: chosen, captions: captions && verify };
   link.open = false;
   link.started = false;
   link.quiet = false;
   call.customerAt = call.ownerAt = Date.now();
+  // Sequence numbers survive a socket reconnect. A worker restart creates a fresh
+  // input stream because the worker never persists or replays microphone data.
+  if (hosted) call.input ??= { id: crypto.randomUUID(), seq: 0 };
   send({
     type: 'call.start',
+    ...(call.input && { audioStreamId: call.input.id }),
     pair: { shopper: customerLang, stylist: ownerLang },
     stylistGender: voice,
     model: chosen,
-    captions,
+    captions: captions && verify,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
@@ -582,7 +613,7 @@ function sendAudio({ from, pcm }) {
   send({
     type: 'audio.chunk',
     direction: from === 'customer' ? 'shopper' : 'stylist',
-    seq: ++link.seq,
+    seq: call.input ? ++call.input.seq : ++link.seq,
     sampleRate: 16000,
     pcmBase64: pcm,
   });
@@ -691,7 +722,12 @@ function playVoice(m) {
     }
   }
   call.downSince = 0;
-  if (m.isFinal) link.voices.delete(m.turnId);
+  if (m.isFinal) {
+    link.voices.delete(m.turnId);
+    // The final chunk may still be queued behind an earlier line or a muted mic.
+    link.playing.set(m.turnId, to);
+    if (link.playing.size > 64) link.playing.delete(link.playing.keys().next().value);
+  }
   else link.voices.set(m.turnId, to);
   toPage(voice);
 }
