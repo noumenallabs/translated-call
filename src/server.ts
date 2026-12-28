@@ -230,7 +230,7 @@ function buildDefaultVendors(config: AppConfig): VendorBundle {
 
   // Choosing Sarvam means Sarvam does every step, whatever other keys are set.
   return {
-    stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey, keyterms: config.store.storeWords }),
+    stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
     tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
     live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],

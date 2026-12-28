@@ -405,7 +405,6 @@ describe("the interpreter model", () => {
       target: "hi",
       speaker: "stylist",
       speakerGender: "male",
-      storeWords: ["zari"],
       onEvent: (e) => events.push(e),
     });
     await until(() => g.sockets[0]?.received.length === 1);
@@ -416,7 +415,7 @@ describe("the interpreter model", () => {
     const text = setup.systemInstruction.parts[0].text;
     assert.match(text, /speaking English\. Say the same thing in everyday spoken Hindi/);
     assert.match(text, /a man/);
-    assert.match(text, /zari/);
+    assert.doesNotMatch(text, /shop words/); // a list of them is something the model can recite
 
     const ws = g.sockets[0]!.ws;
     g.say(ws, { inputTranscription: { text: "one" } });

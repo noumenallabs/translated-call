@@ -74,8 +74,6 @@ export type LiveOpenOptions = {
   /** "stylist" is the owner, "shopper" the customer. */
   speaker: Role;
   speakerGender: Gender;
-  /** Names of the shop's things, to be kept as they are. */
-  storeWords?: string[];
   /** The owner's choice for this call, in place of the translator's own model. */
   model?: string;
   onEvent: (e: LiveEvent) => void;
@@ -98,7 +96,6 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): str
     `Everything you hear is ${who} speaking ${LANG_NAME[o.source]}.`,
     `Say the same thing in everyday spoken ${LANG_NAME[o.target]}, ${how}.`,
     `The speaker is a ${o.speakerGender === "female" ? "woman" : "man"}: use matching verb forms.`,
-    ...(o.storeWords?.length ? [`Keep these shop words as they are: ${o.storeWords.join(", ")}.`] : []),
     "When a number or price is said, keep it exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
     "Speak only the translated words: no explanations, notes, brackets or repeating of what you heard.",

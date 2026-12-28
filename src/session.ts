@@ -624,7 +624,6 @@ export class CallSession {
       target: dst,
       speaker: direction,
       speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
-      storeWords: this.store.storeWords,
       model: this.liveModel,
       onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
     });

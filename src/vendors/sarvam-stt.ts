@@ -42,7 +42,6 @@ export type CreateSarvamSttOptions = {
   wsUrl?: string;
   model?: string;
   /** Words to listen for. The service takes 50. */
-  keyterms?: string[];
   mode?: "transcribe" | "translate" | "verbatim" | "translit" | "codemix";
   streamType?: "fast" | "balanced" | "simulated";
   silenceDurationMs?: number;
@@ -103,8 +102,7 @@ function buildSttUrl(baseUrl: string, languageCode: string, opts: CreateSarvamSt
   url.searchParams.set("endpointing", "vad");
   url.searchParams.set("silence_duration_ms", String(opts.silenceDurationMs ?? DEFAULT_SILENCE_MS));
   url.searchParams.set("min_speech_duration_ms", String(opts.minSpeechDurationMs ?? 250));
-  const keyterms = opts.keyterms?.filter((w) => w.length <= 64).slice(0, 50);
-  if (keyterms?.length) url.searchParams.set("keyterms", JSON.stringify(keyterms));
+  // No word hints (keyterms): on unclear sound Saaras writes a hinted word that nobody said, such as a saree name.
   return url.toString();
 }
 
