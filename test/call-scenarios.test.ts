@@ -143,6 +143,38 @@ describe("a call with faults", () => {
     assert.equal(c.requests(VOICE), 1);
   });
 
+  it("a translator that keeps failing is left alone, and the lines still go through", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ status: 503 }, { status: 503 }, { status: 503 }];
+    const stream = await c.owner();
+    for (let line = 1; line <= 5; line++) {
+      stream.hear(LINE);
+      await until(() => c.requests(VOICE) === line, `line ${line}`);
+    }
+    assert.deepEqual([c.requests(CHAT), c.requests(BACKUP)], [3, 5]);
+  });
+
+  it("a paused translator is still asked when the backup fails", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ status: 429, retryAfter: 60 }];
+    const stream = await c.owner();
+    stream.hear(LINE);
+    await until(() => c.requests(VOICE) === 1, "the first line");
+    fake!.state.faults[BACKUP] = [{ status: 500 }];
+    stream.hear(LINE);
+    await until(() => c.requests(VOICE) === 2, "the second line");
+    assert.deepEqual([c.requests(CHAT), c.requests(BACKUP)], [2, 2]);
+  });
+
+  it("a voice refused as too fast waits as long as it is asked to", async () => {
+    const c = await call();
+    fake!.state.faults[VOICE] = [{ status: 429, retryAfter: 1 }];
+    const started = Date.now();
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    assert.ok(Date.now() - started >= 950, "asked again too soon");
+  });
+
   it("records every request with its outcome and cost, and no words", async () => {
     const c = await call();
     fake!.state.faults[CHAT] = [{ delayMs: 3000 }];

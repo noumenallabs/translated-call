@@ -290,7 +290,7 @@ type SpeakOptions = {
   /** No credit, a refused key or a service that hangs: asking again only makes everyone wait. */
   onRefused?: () => void;
   /** Too much was asked for at once: soon it isn't. */
-  onBusy?: () => void;
+  onBusy?: (retryAfterMs?: number) => void;
 };
 
 const MAX_CONTEXT_TURNS = 3;
@@ -330,6 +330,8 @@ const HOLD_SPEAKING_MS = 6_000;
 const HOLD_ENDED_MS = 1_500;
 /** Before a voice is asked for again after the service said it was busy. */
 const VOICE_RETRY_MS = 600;
+/** A service may ask for longer. Past this, the line would be too late to be of use. */
+const VOICE_RETRY_MAX_MS = 3_000;
 /** Pieces of one line, at most. */
 const MAX_PIECES = 4;
 
@@ -2220,11 +2222,12 @@ export class CallSession {
     return inTurn(async () => {
       let final = false;
       let busy = false;
-      const speak = () => this.speak({ ...opts, onFirstChunk: () => { final = true; opts.onFirstChunk?.(); }, onRefused: () => { final = true; }, onBusy: () => { busy = true; } });
+      let asked = VOICE_RETRY_MS;
+      const speak = () => this.speak({ ...opts, onFirstChunk: () => { final = true; opts.onFirstChunk?.(); }, onRefused: () => { final = true; }, onBusy: (ms) => { busy = true; asked = Math.min(VOICE_RETRY_MAX_MS, Math.max(VOICE_RETRY_MS, ms ?? 0)); } });
       // The words are known, so a voice that failed before a sound came is asked for once more, not the speaker.
       if (await speak()) return true;
       if (final) return false;
-      if (busy) await new Promise((resolve) => setTimeout(resolve, VOICE_RETRY_MS));
+      if (busy) await new Promise((resolve) => setTimeout(resolve, asked));
       return speak();
     });
   }
@@ -2360,7 +2363,7 @@ export class CallSession {
       if (!stopped) outcome = error instanceof Error && error.message === "tts_stopped" ? "timeout" : outcomeOf(error);
       const refused = this.callGen === gen && this.reportAccountProblem(error, opts.direction);
       if (refused || (error instanceof Error && error.message === "tts_stopped")) opts.onRefused?.();
-      if (error instanceof Error && /HTTP 429/.test(error.message)) opts.onBusy?.();
+      if (error instanceof Error && /HTTP 429/.test(error.message)) opts.onBusy?.((error as { retryAfterMs?: number }).retryAfterMs);
       return false;
     } finally {
       appendRequest(this.metricsDir ?? "", {
