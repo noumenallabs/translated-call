@@ -59,3 +59,11 @@ test("never drops a reply that only resembles the line, or a short one", () => {
     assert.equal(guard.isEcho("shopper", reply, 1_500), false, reply);
   }
 });
+
+test("the same words begun after the voice has ended are an answer, not its echo", () => {
+  const guard = createLoopGuard();
+  guard.recordPlayed("shopper", LINE, 1_000, 2_000); // until 3,000
+  assert.equal(guard.isEcho("shopper", LINE, 5_500, 1_400), true, "began while it played");
+  assert.equal(guard.isEcho("shopper", LINE, 5_500, 3_500), true, "the phone network is a little late");
+  assert.equal(guard.isEcho("shopper", LINE, 6_500, 4_300), false);
+});

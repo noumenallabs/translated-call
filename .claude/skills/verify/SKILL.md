@@ -18,7 +18,7 @@ npm run dev:mock         # server on 127.0.0.1:8080 with no API keys
 ## By change
 
 - Anything that affects a call: check it against "Rules that must hold" in `docs/EXTENSION.md`.
-- Numbers or prices: `test/numbers.test.ts` and `test/number-check.test.ts` must cover the new case.
+- Reading numbers (line timing and echo): `test/numbers.test.ts` must cover the new case.
 - Languages: the popup list must match `src/languages.ts`. New wording needs a native speaker; say so.
 
 ## What this cannot show

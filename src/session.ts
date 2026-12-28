@@ -5,16 +5,14 @@ import {
   renderTemplate,
   type StoreConfig,
 } from "./config.ts";
-import { createLoopGuard } from "./loop-guard.ts";
+import { createLoopGuard, ECHO_LAG_MS } from "./loop-guard.ts";
 import {
   appendMetricsJsonl,
   summarizeCall,
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, type LockedNumber, lockNumbers, normKey, sameReadNumbers } from "./numbers.ts";
-import { addsWords } from "./added.ts";
-import { sameAnswer } from "./meaning.ts";
+import { lockNumbers } from "./numbers.ts";
 import type { Cost } from "./prices.ts";
 import {
   CUSTOMER_LINES,
@@ -38,7 +36,7 @@ import type {
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
-import { cutPrice, isOpen, join } from "./line.ts";
+import { isOpen, join } from "./line.ts";
 import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
@@ -54,7 +52,6 @@ export type SessionStatus =
   | "ended";
 
 export type TurnFlag =
-  | "check_number"
   | "fallback"
   | "failed"
   | "loop_dropped"
@@ -111,7 +108,6 @@ export type ServerEvent =
       sourceText: string;
       translatedText: string;
       displayText: string;
-      numbers: LockedNumber[];
       flags: TurnFlag[];
       durationMs: number;
       fallbackUsed: boolean;
@@ -137,7 +133,7 @@ export type ServerEvent =
     }
   | {
       type: "tick";
-      kind: "your_turn" | "check_number" | "alert";
+      kind: "your_turn" | "alert";
     }
   | {
       type: "notice";
@@ -147,7 +143,7 @@ export type ServerEvent =
       direction?: Direction;
       /** With voice_failed: the lines that were not heard. */
       turnIds?: string[];
-      /** With translation_failed: held back because of its numbers; the service itself works. */
+      /** With translation_failed: the translator was too slow; the service itself works. */
       reason?: TranslationResult["reason"];
     }
   | {
@@ -235,6 +231,8 @@ type LiveLine = {
   chunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }>;
   /** Sends audio once the listener's earlier voices are done. */
   play: (chunk: { pcm16: Buffer; sampleRate: number; isFinal: boolean }) => void;
+  /** When the voices before it are done. */
+  turn: Promise<void>;
   /** Gives the listener's voice queue back. */
   done: () => void;
 };
@@ -286,49 +284,13 @@ type SpeakOptions = {
   cacheForRepeat?: boolean;
   callGen: number;
   voiceGen: number;
+  slot?: VoiceSlot;
   onFirstChunk?: () => void;
   /** No credit, a refused key or a service that hangs: asking again only makes everyone wait. */
   onRefused?: () => void;
+  /** Too much was asked for at once: soon it isn't. */
+  onBusy?: () => void;
 };
-
-const CLOCK_TIME = /(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])/g;
-
-const HINDI_HOURS = "एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह".split(" ");
-const HINDI_CLOCK = new RegExp(
-  `(?:(साढे|सवा|पौने) )?(डेढ|ढाई|छः|छे|${HINDI_HOURS.join("|")}) बजे`.normalize("NFC"),
-  "g",
-);
-
-function hindiClockToDigits(text: string): string {
-  return normKey(text).replace(HINDI_CLOCK, (_, part: string | undefined, word: string) => {
-    if (word === normKey("डेढ")) return "1:30 बजे";
-    if (word === "ढाई") return "2:30 बजे";
-    const hour = word === "छः" || word === "छे" ? 6 : HINDI_HOURS.indexOf(word) + 1;
-    if (part === normKey("साढे")) return `${hour}:30 बजे`;
-    if (part === "सवा") return `${hour}:15 बजे`;
-    if (part === "पौने") return `${hour === 1 ? 12 : hour - 1}:45 बजे`;
-    return `${hour}:00 बजे`;
-  });
-}
-
-/**
- * The number check for a line made without placeholders. Clock times that both sides write as
- * digits are compared exactly and set aside; checkNumbers only reads them loosely.
- */
-export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): boolean {
-  const times = (text: string) =>
-    [...text.matchAll(CLOCK_TIME)].map((m) => `${Number(m[1])}:${m[2]}`).sort().join(" ");
-  const before = times(heard);
-  // Hindi may say the time in words ("साढ़े पाँच बजे"); read those as digits first.
-  if (before && !times(said) && dst === "hi") said = hindiClockToDigits(said);
-  const after = times(said);
-  if (before && after) {
-    if (before !== after) return false;
-    heard = heard.replace(CLOCK_TIME, " ");
-    said = said.replace(CLOCK_TIME, " ");
-  }
-  return checkNumbers(said, [], heard, src, dst) && sameReadNumbers(heard, said, src, dst);
-}
 
 const MAX_CONTEXT_TURNS = 3;
 const DEFAULT_TURN_TAKING_CAP_MS = 1500;
@@ -363,16 +325,27 @@ function costFor(callId: string, parentCallId = ""): Required<Cost> {
 /** How long an unfinished line waits for more words, and for words already being said. */
 const HOLD_MS = 900;
 const HOLD_SPEAKING_MS = 6_000;
+/** And for the words of speech that has just ended. A knock ends too, and brings none. */
+const HOLD_ENDED_MS = 1_500;
+/** Before a voice is asked for again after the service said it was busy. */
+const VOICE_RETRY_MS = 600;
 /** Pieces of one line, at most. */
 const MAX_PIECES = 4;
 
-type HeldLine = { text: string; lang: Lang; pieces: number; unclear: boolean; timer?: NodeJS.Timeout };
+type HeldLine = { text: string; lang: Lang; pieces: number; startedAt?: number; timer?: NodeJS.Timeout };
 
-/**
- * A whole line waiting to be translated, with the language it was heard in. `unclear`: a pause cut a price in it. It
- * is said as heard, and the owner is told to check it.
- */
-type WaitingLine = { text: string; lang: Lang; unclear: boolean };
+/** A whole line waiting to be translated, with the language it was heard in. */
+type WaitingLine = {
+  text: string;
+  lang: Lang;
+  /** When its speaker began, when the speech service says so. */
+  startedAt?: number;
+  /** The place in the listener's voice queue of a live engine's line, which this one is said in instead. */
+  slot?: VoiceSlot;
+};
+
+/** A place in a listener's voice queue. `turn` comes when the voices before it are done. */
+type VoiceSlot = { turn: Promise<void>; done: () => void };
 
 /** Speech this loud (16-bit RMS), this much of it, should come back as words. */
 const LOUD_RMS = 650;
@@ -413,6 +386,8 @@ export class CallSession {
   private readonly turnTakingCapMs: number;
   private readonly now: () => number;
   private readonly loopGuard = createLoopGuard();
+  /** Speech of each side whose words haven't come yet: when it began, and ended. */
+  private utterances: Record<Direction, Array<{ start: number; end?: number }>> = { shopper: [], stylist: [] };
   private readonly promiseNothingKept: boolean;
 
   private callId = "";
@@ -689,13 +664,15 @@ export class CallSession {
    * heard before the customer could have heard it from us. Then it is the owner's own voice, come back through the
    * other phone in whatever letters it was written down. One word is never enough.
    */
-  private ownerJustSaid(translation: string, inEnglish: boolean): boolean {
+  private ownerJustSaid(translation: string, inEnglish: boolean, startedAt?: number): boolean {
     const words = wordsOf(translation);
     if (words.length < 2) return false;
     // "Okay, thank you" is what both of them say.
     const english = inEnglish && words.length > 3;
     return this.ownerLines.some((line) => {
       if (this.now() - line.at > OWNER_ECHO_MS) return false;
+      // Begun once the owner had finished: an answer, however many of the owner's words are in it.
+      if (startedAt !== undefined && startedAt > line.at) return false;
       if (!english && line.voicedAt !== undefined && this.customerHeardAt > line.voicedAt) return false;
       const said = new Set(line.words);
       const fresh = words.filter((w) => !said.has(w));
@@ -711,12 +688,21 @@ export class CallSession {
     this.liveHeard.push({ who, kind, words: wordsOf(text), asks: text.includes("?"), until: kind === "played" ? busyUntil + durationMs : now });
   }
 
-  /** `heardAt` is when the speaker had finished, or the first of its translation came. */
-  private isLiveEcho(direction: Direction, text: string, heardAt: number): boolean {
+  /**
+   * `heardAt` is when the speaker had finished, or the first of its translation came. `startedAt` is when they began, if
+   * that is known: an echo begins while the voice still plays, and an answer after it, though it may use the same words
+   * ("Is this pure silk?" "This is pure silk").
+   */
+  private isLiveEcho(direction: Direction, text: string, heardAt: number, startedAt?: number, customersLanguage = false): boolean {
     const words = wordsOf(text);
-    if (words.length < ECHO_CHECK_WORDS) return false;
     this.liveHeard = this.liveHeard.filter((e) => this.now() - e.until <= 4 * ECHO_WINDOW_MS);
+    const during = (e: { until: number }) => startedAt === undefined || startedAt <= e.until + ECHO_LAG_MS[direction];
+    // The customer's own voice from the laptop's speaker, heard in the customer's language, however short.
+    if (customersLanguage && startedAt !== undefined && this.liveHeard.some((e) =>
+      e.kind === "said" && e.who !== direction && during(e) && words.every((w) => e.words.includes(w)))) return true;
+    if (words.length < ECHO_CHECK_WORDS) return false;
     return this.liveHeard.some((e) => {
+      if (!during(e)) return false;
       // Anything played, to this speaker or as their own translation to the listener, and what the
       // other side said. Only the speaker's own earlier words may be repeated.
       if (e.kind === "said" && e.who === direction) return false;
@@ -745,6 +731,14 @@ export class CallSession {
       if (!this.liveLines[direction]) this.liveStats.emptyEnd[direction]++;
     }
 
+    if (ev.type === "unanswered") {
+      if (direction === "stylist") {
+        this.emit({ type: "tick", kind: "alert" });
+        this.emit({ type: "notice", level: "warn", code: "not_heard", message: "No answer came for that speech.", direction });
+      } else this.emitFailure("translation_failed", direction);
+      return;
+    }
+
     if (ev.type === "failed") {
       this.liveStreams[direction]?.close();
       delete this.liveStreams[direction];
@@ -769,6 +763,9 @@ export class CallSession {
         direction,
       });
       this.openSttStream(direction);
+      // What Gemini hadn't answered yet.
+      const stream = direction === "shopper" ? this.shopperStream : this.stylistStream;
+      for (const pcm of ev.unanswered ?? []) stream?.sendAudio(pcm);
       return;
     }
 
@@ -812,7 +809,12 @@ export class CallSession {
 
     delete this.liveLines[direction];
     const { sourceText, translatedText } = ev;
-    if (!line) return; // Transcribed but nothing to say, e.g. already in the listener's language.
+    if (!line) {
+      // Heard, and nothing said for it. Sarvam says it, or passes it on when it is in the listener's language already.
+      if (translatedText || !/\p{L}|\p{N}/u.test(sourceText)) return;
+      if (this.pipeline) void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang });
+      return;
+    }
     const stopped = line.voiceGen !== this.voiceGen;
     const sampleRate = line.chunks[0]?.sampleRate ?? 24000;
     if (this.isLiveEcho(direction, sourceText, line.startedMs)) {
@@ -839,7 +841,6 @@ export class CallSession {
         sourceText,
         translatedText,
         displayText: translatedText,
-        numbers: [],
         flags: ["loop_dropped"],
         durationMs: this.now() - line.startedMs,
         fallbackUsed: false,
@@ -849,24 +850,20 @@ export class CallSession {
       this.emitState();
       return;
     }
-    // The engine cannot lock numbers, so compare what was heard with what was said. Without a transcript nothing can be.
-    const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
-    const adds = addsWords(sourceText, translatedText, srcLang, dstLang);
-    const wrongMeaning = adds || !sameAnswer(sourceText, translatedText, srcLang, dstLang);
-    const failed = !translatedText || wrong || wrongMeaning;
+    const failed = !translatedText;
     // The words heard are known, so Sarvam translates those. Nobody has to say them again.
     if (failed && this.pipeline && /\p{L}|\p{N}/u.test(sourceText)) {
-      line.done();
-      if (!stopped) void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang, unclear: false });
+      // In its own place, so that it isn't heard after the line that followed it.
+      if (stopped) line.done();
+      else void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang, slot: line });
       return;
     }
     const voiceMs = (line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0) / sampleRate) * 1000;
     this.rememberLine(direction, "said", sourceText);
     this.rememberLine(listener, "played", translatedText, voiceMs);
-    // With no Sarvam, the owner hears the line all the same, marked where a number is off. The customer doesn't, nor
-    // does anyone hear added words.
-    const blocked = adds || (listener === "shopper" && failed);
-    const flags: TurnFlag[] = [...(wrong ? ["check_number" as const] : []), ...(blocked ? ["failed" as const] : [])];
+    // With no Sarvam and no words for what was said, the customer hears nothing of it.
+    const blocked = listener === "shopper" && failed;
+    const flags: TurnFlag[] = blocked ? ["failed"] : [];
     if (!stopped) {
       if (!blocked) line.chunks.forEach(line.play);
       // Close the voice the client has queued under this turnId.
@@ -876,18 +873,7 @@ export class CallSession {
       line.play(closing);
     }
     line.done();
-    if (blocked) {
-      this.emitFailure("translation_failed", direction, wrong ? "number" : wrongMeaning ? "meaning" : undefined);
-    } else if (wrong) {
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "check_number",
-        message: "Check number on this turn.",
-        direction,
-      });
-    }
+    if (blocked) this.emitFailure("translation_failed", direction);
 
     const elapsed = this.now() - line.startedMs;
     this.turnMetrics.push({
@@ -896,8 +882,7 @@ export class CallSession {
       seq: line.seq,
       direction,
       timings: { totalMs: elapsed },
-      flagged: wrong || blocked,
-      numberFlag: wrong,
+      flagged: blocked,
       failed: blocked,
       fallbackUsed: false,
     });
@@ -911,7 +896,6 @@ export class CallSession {
       sourceText,
       translatedText,
       displayText: translatedText,
-      numbers: [],
       flags,
       durationMs: elapsed,
       fallbackUsed: false,
@@ -950,12 +934,14 @@ export class CallSession {
     lang: Lang,
     voiceGen: number,
     callGen: number,
-  ): Pick<LiveLine, "play" | "done"> {
+  ): Pick<LiveLine, "play" | "turn" | "done"> {
     type Chunk = { pcm16: Buffer; sampleRate: number; isFinal: boolean };
     const waiting: Chunk[] = [];
     let open = false;
     let done!: () => void;
     const finished = new Promise<void>((resolve) => { done = resolve; });
+    let come!: () => void;
+    const turn = new Promise<void>((resolve) => { come = resolve; });
     const send = ({ pcm16, sampleRate, isFinal }: Chunk) => {
       if (this.disposed || !this.callActive || this.callGen !== callGen || this.voiceGen !== voiceGen) return;
       this.emit({
@@ -971,10 +957,11 @@ export class CallSession {
     };
     void this.inTurn(listener, () => {
       open = true;
+      come();
       waiting.splice(0).forEach(send);
       return finished;
     });
-    return { play: (chunk) => (open ? send(chunk) : void waiting.push(chunk)), done };
+    return { play: (chunk) => (open ? send(chunk) : void waiting.push(chunk)), turn, done };
   }
 
   public async handleMessage(msg: ClientMessage): Promise<void> {
@@ -990,6 +977,7 @@ export class CallSession {
         this.callGen += 1;
         this.closeSttStreams();
         this.dropLines();
+        this.utterances = { shopper: [], stylist: [] };
         this.loopGuard.reset();
         this.liveHeard = [];
 
@@ -1446,6 +1434,8 @@ export class CallSession {
       }
 
       case "speech_start": {
+        const spoken = this.utterances[ev.direction];
+        if (!spoken.length || spoken.at(-1)!.end !== undefined) spoken.push({ start: this.now() });
         this.wait(ev.direction);
         if (ev.direction === "shopper") {
           this.shopperSpeaking = true;
@@ -1456,6 +1446,9 @@ export class CallSession {
       }
 
       case "speech_end": {
+        const spoken = this.utterances[ev.direction].at(-1);
+        if (spoken) spoken.end = this.now();
+        this.hold(ev.direction, Math.max(this.holdMs, HOLD_ENDED_MS));
         if (ev.direction === "shopper") {
           this.shopperSpeaking = false;
           if (this.pendingShopperWait) {
@@ -1489,6 +1482,7 @@ export class CallSession {
 
       case "final": {
         const text = (ev.text ?? "").trim();
+        const startedAt = this.beganAt(ev.direction);
         if (!text) return;
         this.reconnecting = false;
         if (ev.direction === "shopper") {
@@ -1502,10 +1496,10 @@ export class CallSession {
         const held = this.held[ev.direction];
         clearTimeout(held?.timer);
         const line: HeldLine = {
-          text: held ? join(held.text, text, lang) : text,
+          text: held ? join(held.text, text) : text,
           lang,
           pieces: (held?.pieces ?? 0) + 1,
-          unclear: held ? held.unclear || cutPrice(held.text, text, lang) : false,
+          startedAt: held ? held.startedAt : startedAt,
         };
         this.held[ev.direction] = line;
         if (this.holdMs > 0 && line.pieces < MAX_PIECES && isOpen(line.text, lang)) {
@@ -1516,6 +1510,13 @@ export class CallSession {
         return;
       }
     }
+  }
+
+  /** When the speech began whose words have just come: the last that ended. Sounds before it had no words. */
+  private beganAt(direction: Direction): number | undefined {
+    const spoken = this.utterances[direction];
+    const at = spoken.findLastIndex((u) => u.end !== undefined);
+    return spoken.splice(0, at < 0 ? 1 : at + 1).at(-1)?.start;
   }
 
   private hold(direction: Direction, ms: number): void {
@@ -1542,7 +1543,7 @@ export class CallSession {
       this.customerHeardAt = this.now();
     }
 
-    await this.queueLine(direction, { text: held.text, lang: held.lang, unclear: held.unclear });
+    await this.queueLine(direction, { text: held.text, lang: held.lang, startedAt: held.startedAt });
   }
 
   /** Lines of one direction queue while one is processed. */
@@ -1550,7 +1551,7 @@ export class CallSession {
     const waiting = this.pendingQueue[direction];
     waiting.push(line);
     if (waiting.length > MAX_WAITING_LINES) {
-      waiting.shift();
+      waiting.shift()?.slot?.done();
       this.emitFailure("translation_failed", direction);
     }
     if (!this.flushingDirection[direction]) {
@@ -1571,32 +1572,22 @@ export class CallSession {
         this.flushingDirection === flushing
       ) {
         const line = this.takeLines(direction);
-        if (!line.text) continue;
-        await this.processFinalTurn(direction, line, gen);
+        try {
+          if (line.text) await this.processFinalTurn(direction, line, gen);
+        } finally {
+          line.slot?.done();
+        }
       }
     } finally {
       flushing[direction] = false;
     }
   }
 
-  /**
-   * The next of the waiting lines, merged with those after it in the same language (SPEC 7.5). A line with a price
-   * that isn't clear, or that would get one by the merge, goes alone, so only that line is marked.
-   */
+  /** The next of the waiting lines, merged with those after it in the same language (SPEC 7.5). */
   private takeLines(direction: Direction): WaitingLine {
-    const clear = (text: string) => !lockNumbers(text, lang).doubts?.length;
     const waiting = this.pendingQueue[direction];
     const line = { ...waiting.shift()! };
-    const { lang } = line;
-    while (waiting[0]?.lang === lang && !line.unclear && clear(line.text) && !waiting[0].unclear && clear(waiting[0].text)) {
-      const both = `${line.text} ${waiting[0].text}`;
-      if (!clear(both)) {
-        if (!cutPrice(line.text, waiting[0].text, lang)) break;
-        line.unclear = true;
-      }
-      line.text = both;
-      waiting.shift();
-    }
+    while (waiting[0]?.lang === line.lang && !line.slot && !waiting[0].slot) line.text = `${line.text} ${waiting.shift()!.text}`;
     return { ...line, text: line.text.trim() };
   }
 
@@ -1633,7 +1624,7 @@ export class CallSession {
 
   private async processFinalTurn(
     direction: Direction,
-    { text: sourceText, lang: srcLang, unclear }: WaitingLine,
+    { text: sourceText, lang: srcLang, startedAt, slot }: WaitingLine,
     gen = this.callGen,
   ): Promise<void> {
     if (this.disposed || !this.callActive || this.callGen !== gen) return;
@@ -1648,7 +1639,8 @@ export class CallSession {
       direction === "shopper" ? this.stylistGender : this.shopperGender;
 
     // 1. Loop guard check on both directions (SPEC 6.4).
-    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs) || this.isLiveEcho(direction, sourceText, turnStartMs)) {
+    if (this.loopGuard.isEcho(direction, sourceText, turnStartMs, startedAt) ||
+      this.isLiveEcho(direction, sourceText, turnStartMs, startedAt, direction === "stylist" && srcLang === dstLang)) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
@@ -1676,7 +1668,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: [],
         flags: ["loop_dropped"],
         durationMs: this.now() - turnStartMs,
         fallbackUsed: false,
@@ -1684,10 +1675,6 @@ export class CallSession {
       });
       return;
     }
-
-    // A price that can be read in two ways, like "four five", is said as it was heard. The owner is told to check it,
-    // and can type it in the chat: the two people sort it out, so nobody is made to repeat a line.
-    const priceUnsure = unclear || !!lockNumbers(sourceText, srcLang).doubts?.length;
 
     // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
     if (direction === "stylist") {
@@ -1754,7 +1741,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: [],
         flags: ["failed"],
         durationMs: elapsed,
         fallbackUsed: false,
@@ -1780,20 +1766,7 @@ export class CallSession {
 
     const translateMs = this.now() - translateStart;
     const flags: TurnFlag[] = [...result.flags];
-    if (priceUnsure && !flags.includes("failed") && !flags.includes("check_number")) flags.push("check_number");
-    const hasCheckNumber = flags.includes("check_number");
     const hasFailed = flags.includes("failed");
-
-    if (hasCheckNumber) {
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "check_number",
-        message: "Check number on this turn.",
-        direction,
-      });
-    }
 
     if (hasFailed) {
       const elapsed = this.now() - turnStartMs;
@@ -1807,7 +1780,6 @@ export class CallSession {
           totalMs: elapsed,
         },
         flagged: true,
-        numberFlag: hasCheckNumber,
         failed: true,
         fallbackUsed: result.fallbackUsed,
       });
@@ -1823,7 +1795,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: result.numbers,
         flags,
         durationMs: elapsed,
         fallbackUsed: result.fallbackUsed,
@@ -1837,7 +1808,7 @@ export class CallSession {
     // The owner's own words, come back through the other phone. In Latin letters more of them may differ, as that is
     // English and not the language picked for the customer. A customer who really says something in English is heard.
     const english = !/[\u0900-\u0D7F]/.test(sourceText) && repeats(sourceText, result.translatedText);
-    if (direction === "shopper" && this.ownerJustSaid(result.translatedText, english)) {
+    if (direction === "shopper" && this.ownerJustSaid(result.translatedText, english, startedAt)) {
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
@@ -1857,7 +1828,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: result.numbers,
         flags: ["loop_dropped"],
         durationMs: this.now() - turnStartMs,
         fallbackUsed: result.fallbackUsed,
@@ -1889,7 +1859,6 @@ export class CallSession {
       sourceText,
       translatedText: result.translatedText,
       displayText: result.displayText,
-      numbers: result.numbers,
       flags,
       durationMs: elapsedBeforeTts,
       fallbackUsed: result.fallbackUsed,
@@ -1904,7 +1873,7 @@ export class CallSession {
     // 5. Output audio direction: each line plays to the other side, in that side's language.
     const playbackDirection: Direction = direction === "stylist" ? "shopper" : "stylist";
 
-    if (playbackDirection === "shopper" && (this.shopperSpeaking || this.pendingShopperWait)) {
+    if (!slot && playbackDirection === "shopper" && (this.shopperSpeaking || this.pendingShopperWait)) {
       // Turn-taking (SPEC 7.6): wait while shopper is speaking, capped at 1.5s if no new text arrives.
       // A line may not overtake the ones already waiting.
       this.enqueueShopperPlayback(result.translatedText, turnId);
@@ -1917,8 +1886,7 @@ export class CallSession {
           translateMs,
           totalMs: this.now() - turnStartMs,
         },
-        flagged: hasCheckNumber,
-        numberFlag: hasCheckNumber,
+        flagged: false,
         fallbackUsed: result.fallbackUsed,
       });
       return;
@@ -1942,6 +1910,7 @@ export class CallSession {
       cacheForRepeat: playbackDirection === "shopper",
       callGen: gen,
       voiceGen,
+      slot,
       onFirstChunk: () => {
         ttsFirstChunkMs = this.now() - ttsStart;
       },
@@ -1965,8 +1934,7 @@ export class CallSession {
         ttsFirstAudioMs: ttsFirstChunkMs,
         totalMs,
       },
-      flagged: hasCheckNumber || !ok,
-      numberFlag: hasCheckNumber,
+      flagged: !ok,
       failed: !ok,
       fallbackUsed: result.fallbackUsed,
     });
@@ -2159,11 +2127,17 @@ export class CallSession {
   }
 
   private synthesizeAndEmit(opts: SpeakOptions): Promise<boolean> {
-    return this.inTurn(opts.direction, async () => {
+    const { slot } = opts;
+    const inTurn = slot ? async (say: () => Promise<boolean>) => { await slot.turn; return say(); } : (say: () => Promise<boolean>) => this.inTurn(opts.direction, say);
+    return inTurn(async () => {
       let final = false;
-      const speak = () => this.speak({ ...opts, onFirstChunk: () => { final = true; opts.onFirstChunk?.(); }, onRefused: () => { final = true; } });
+      let busy = false;
+      const speak = () => this.speak({ ...opts, onFirstChunk: () => { final = true; opts.onFirstChunk?.(); }, onRefused: () => { final = true; }, onBusy: () => { busy = true; } });
       // The words are known, so a voice that failed before a sound came is asked for once more, not the speaker.
-      return (await speak()) || (!final && speak());
+      if (await speak()) return true;
+      if (final) return false;
+      if (busy) await new Promise((resolve) => setTimeout(resolve, VOICE_RETRY_MS));
+      return speak();
     });
   }
 
@@ -2186,6 +2160,7 @@ export class CallSession {
     let totalSamples = 0;
     let sampleRate = 24000;
     let firstSeen = false;
+    let firstAt = 0;
 
     this.status =
       opts.isGreeting
@@ -2225,6 +2200,7 @@ export class CallSession {
         }
         if (!firstSeen) {
           firstSeen = true;
+          firstAt = this.now();
           if (opts.direction === "shopper") for (const line of this.ownerLines) line.voicedAt ??= this.now();
           opts.onFirstChunk?.();
         }
@@ -2273,12 +2249,17 @@ export class CallSession {
       if (totalSamples > 0) {
         const actualDurationMs = Math.round((totalSamples / sampleRate) * 1000);
         this.loopGuard.recordPlayed(opts.direction, opts.text, this.now(), actualDurationMs);
+        // Its end was a guess until now, and says whether what is heard next is its echo or an answer.
+        const played = this.liveHeard.filter((e) => e.kind === "played" && e.who === opts.direction);
+        const at = played.findLastIndex((e) => e.words.join(" ") === wordsOf(opts.text).join(" "));
+        if (at >= 0) played[at]!.until = Math.max(firstAt, played[at - 1]?.until ?? 0) + actualDurationMs;
       }
 
       return totalSamples > 0;
     } catch (error) {
       const refused = this.callGen === gen && this.reportAccountProblem(error, opts.direction);
       if (refused || (error instanceof Error && error.message === "tts_stopped")) opts.onRefused?.();
+      if (error instanceof Error && /HTTP 429/.test(error.message)) opts.onBusy?.();
       return false;
     } finally {
       this.activeTtsAborts.delete(abort);

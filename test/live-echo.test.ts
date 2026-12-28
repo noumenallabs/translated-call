@@ -154,3 +154,59 @@ test("live: an echo is dropped while the voice plays or just after, also when a 
   assert.equal(await heardAfter(4000, line, "यह साड़ी कांचीपुरम की शुद्ध रेशम है"), true);
   assert.equal(await heardAfter(12_000, line, "यह साड़ी कांचीपुरम की शुद्ध रेशम है"), false);
 });
+
+/** The Sarvam way, with speech that starts when the test says so and voices of 0.3 s. */
+async function pipeline(shopper = "hi") {
+  const config = loadConfig({ MOCK_MODE: "1", METRICS_DIR: "" });
+  const mock = createMockVendors();
+  const hear: Record<string, (e: any) => void> = {};
+  const events: ServerEvent[] = [];
+  const session = new CallSession({
+    store: config.store, mockMode: false,
+    stt: { openStream: (o) => ((hear[o.direction] = o.onEvent), { sendAudio() {}, flush() {}, close() {} }) },
+    tts: { async *synthesize() { yield { pcm16: Buffer.alloc(14_400, 1), sampleRate: 24_000, isFinal: true }; }, ping: async () => 1 },
+    translator: { translate: async (r) => {
+      const said = r.src === "en" ? "यह साड़ी शुद्ध रेशम की है" : "Is this saree pure silk?";
+      return { sourceText: r.text, translatedText: said, displayText: said, numbers: [], flags: [], durationMs: 1, fallbackUsed: false };
+    } },
+    emit: (e) => events.push(e),
+  });
+  await session.handleMessage({ type: "call.start", pair: { shopper, stylist: "en" } } as never);
+  await session.handleMessage({ type: "call.greeting_done" } as never);
+  const starts = (direction: string) => hear[direction]!({ type: "speech_start", direction });
+  const ends = (direction: string, text: string, language: string) => {
+    hear[direction]!({ type: "speech_end", direction });
+    hear[direction]!({ type: "final", direction, text, language });
+  };
+  const last = () => events.filter((e): e is Extract<ServerEvent, { type: "turn.final" }> => e.type === "turn.final").at(-1)!;
+  return { session, starts, ends, last };
+}
+
+test("an answer in the question's own words is said when it begins after the voice, and dropped as an echo when it doesn't", async () => {
+  for (const [pause, flags] of [[700, []], [50, ["loop_dropped"]]] as const) {
+    const c = await pipeline();
+    c.starts("shopper");
+    c.ends("shopper", "क्या यह साड़ी शुद्ध रेशम की है?", "hi-IN");
+    await wait(pause);
+    c.starts("stylist");
+    await wait(30);
+    c.ends("stylist", "This saree is pure silk", "en-IN");
+    await wait(60);
+    assert.equal(c.last().direction, "stylist");
+    assert.deepEqual(c.last().flags, flags);
+    await c.session.dispose();
+  }
+});
+
+test("a price is waited for while its speaker goes on, though the pause inside it was long", async () => {
+  const c = await pipeline();
+  c.starts("stylist");
+  c.ends("stylist", "I can give it for two thousand", "en-IN");
+  await wait(600);
+  c.starts("stylist"); // still inside the wait
+  await wait(1500);
+  c.ends("stylist", "eight hundred rupees", "en-IN");
+  await wait(1200); // it ends on a price again
+  assert.equal(c.last().sourceText, "I can give it for two thousand eight hundred rupees");
+  await c.session.dispose();
+});

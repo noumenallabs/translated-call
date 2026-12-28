@@ -672,22 +672,6 @@ describe("CallSession", () => {
   const codes = (events: ServerEvent[]) => events.flatMap((e) => (e.type === "notice" ? [e.code] : []));
   const alerts = (events: ServerEvent[]) => events.filter((e) => e.type === "tick" && e.kind === "alert").length;
 
-  it("speaks nothing and alerts the owner when every translation has a wrong price", async () => {
-    const translator = createTranslator({
-      primary: { name: "p", kind: "llm", unavailable: () => null, translate: async () => "कीमत पाँच हज़ार रुपये" },
-      fallback: { name: "f", kind: "mt", unavailable: () => null, translate: async () => "ठीक है" },
-    });
-    const { session, events } = makeSession({ translator });
-    await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
-    await say(session, "stylist", "500 rupees");
-    assert.equal(events.some((e) => e.type === "tts.audio"), false);
-    assert.deepEqual(events.filter((e) => e.type === "notice"), [
-      { type: "notice", level: "error", code: "translation_failed", message: "Please say that again.", direction: "stylist", reason: "number" },
-    ]);
-    assert.equal(alerts(events), 1);
-    await session.dispose();
-  });
-
   it("opens the customer's side as soon as the extension says so, with no greeting", async () => {
     const { session, events } = makeSession({ tts: quiet });
     const send = (m: Parameters<CallSession["handleMessage"]>[0]) => session.handleMessage(m);
@@ -883,7 +867,7 @@ const flushed = (t: TestContext) => {
 describe("whole lines and unclear prices", () => {
   const spoken = (events: ServerEvent[]) => events.flatMap((e) => (e.type === "turn.final" ? [e] : []));
 
-  it("joins a price cut in two by a pause, and speaks it once", async () => {
+  it("joins the pieces of a price cut in two by a pause, and speaks them once", async () => {
     const { session, events, mock } = makeSession({ holdMs: 30 });
     await session.handleMessage({ type: "call.start" });
     mock.inject("stylist", "ఈ చీర ధర రెండు వేల", { partial: false, emitVad: false });
@@ -891,7 +875,7 @@ describe("whole lines and unclear prices", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     const turns = spoken(events);
     assert.equal(turns.length, 1);
-    assert.match(turns[0].sourceText, /2,800/);
+    assert.match(turns[0].sourceText, /రెండు వేల ఎనిమిది వందల/);
     await session.dispose();
   });
 
@@ -912,16 +896,6 @@ describe("whole lines and unclear prices", () => {
     await session.handleMessage({ type: "call.end" });
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(spoken(events).length, 0);
-    await session.dispose();
-  });
-
-  it("says a price that can be read in two ways as it was heard, and tells the owner to check it", async () => {
-    const { session, events } = makeSession();
-    await session.handleMessage({ type: "call.start" });
-    await session.handleMessage({ type: "demo.inject", direction: "stylist", text: "దీని చివరి ధర ఫోర్ ఫైవ్" });
-    assert.ok(spoken(events)[0].flags.includes("check_number"));
-    assert.ok(events.some((e) => e.type === "notice" && e.code === "check_number"));
-    assert.equal(events.some((e) => e.type === "tts.audio"), true);
     await session.dispose();
   });
 });

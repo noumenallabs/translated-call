@@ -1,7 +1,7 @@
 // Decides whether what was heard is a whole line. The speech service ends a line at every short pause, also in the
 // middle of a price: "two thousand ... eight hundred". Such a piece waits for the words that belong to it.
 import type { Lang } from "./languages.ts";
-import { countsThings, lockNumbers, normKey, spokenNumbers, type Spoken } from "./numbers.ts";
+import { lockNumbers, normKey, spokenNumbers, type Spoken } from "./numbers.ts";
 
 /** Words that never end a sentence. */
 const OPEN: Partial<Record<Lang, string>> = {
@@ -68,48 +68,10 @@ function endingNumber(text: string, lang: Lang) {
   return open && !/[\p{L}\p{N}]/u.test(text.slice(last.end)) ? last : undefined;
 }
 
-/** The one price that two pieces make, when the second is plainly the rest of the first: "2,000" and "800 rupees". */
-function wholePrice(first: string, next: string, lang: Lang): string | undefined {
-  const a = endingAmount(first, lang);
-  const b = amounts(next, lang)[0];
-  if (!a || !b || /[\p{L}\p{N}]/u.test(next.slice(0, b.start))) return undefined;
-  // After a "?", only a second piece that is also a question finishes the price. Anything else is left as heard,
-  // and the number check holds it.
-  if (/[?？]\s*$/.test(first) && !/[?？]\s*$/.test(next)) return undefined;
-  const scale = [100_000, 1000].find((s) => a.value % s === 0);
-  if (!scale || b.value < 100 || b.value >= scale || b.ambiguous) return undefined;
-  const sum = new Intl.NumberFormat("en-IN").format(a.value + b.value);
-  const rupees = b.currency || /^(?:₹|Rs)/i.test(first.slice(a.start)) || /^(?:₹|Rs)/i.test(next.slice(b.start));
-  return `${first.slice(0, a.start)}${rupees ? "₹" : ""}${sum}${next.slice(b.end)}`;
-}
-
-/**
- * True when a pause fell between two numbers that may be one price, and it isn't clear which: "eighteen" and
- * "five hundred" may be 18,500, or two numbers. Such a line is not spoken; the price has to be said again.
- */
-export function cutPrice(first: string, next: string, lang: Lang): boolean {
-  // A question is answered or asked again, not finished: "Is it 2000?" "800 is too little."
-  if (/[?？]\s*$/.test(first) || wholePrice(first, next, lang) !== undefined) return false;
-  const a = endingNumber(first, lang);
-  const b = spokenNumbers(next, lang)[0];
-  if (!a || a.sized || !b || /[\p{L}\p{N}]/u.test(next.slice(0, b.start).replace(/Rs\.?/i, ""))) return false;
-  // "two" then "thousand" is one price, but "500" then "दो ना" is not.
-  if (!b.scaled && (smallWord(a) || smallWord(b))) return false;
-  return !countsThings(next.slice(b.end));
-}
-
-/**
- * Puts a piece and what followed it together. "2,000" and "800 rupees" is one price; "it's two thousand" and
- * "five are left" is not.
- */
-export function join(first: string, next: string, lang: Lang): string {
-  const whole = wholePrice(first, next, lang);
-  if (whole !== undefined) return whole;
-  const opened = first.replace(/[\s.,।…]+$/u, "");
-  const b = amounts(next, lang)[0];
-  if (!endingAmount(first, lang) || !b || /[\p{L}\p{N}]/u.test(next.slice(0, b.start))) return `${opened} ${lowerFirst(next)}`;
-  if (/[?？]\s*$/.test(first) && !/[?？]\s*$/.test(next)) return `${first} ${next}`;
-  return `${opened}. ${next}`;
+/** Puts a piece and what followed it together. The pause that cut them leaves no full stop. */
+export function join(first: string, next: string): string {
+  if (/[?？]\s*$/.test(first)) return `${first} ${next}`;
+  return `${first.replace(/[\s.,।…]+$/u, "")} ${lowerFirst(next)}`;
 }
 
 const lowerFirst = (text: string) => (/^[A-Z][a-z]/.test(text) && !/^I\b/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);

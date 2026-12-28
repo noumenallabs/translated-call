@@ -23,7 +23,6 @@ export type TurnMetrics = {
   direction: MetricsDirection;
   timings: TurnStageTimings;
   flagged: boolean;
-  numberFlag?: boolean;
   failed?: boolean;
   loopDropped?: boolean;
   fallbackUsed: boolean;
@@ -40,7 +39,6 @@ export type CallMetrics = {
   turns: number;
   p50DelayMs: number;
   p95DelayMs: number;
-  numberFlags: number;
   failedTurns: number;
   loopDrops: number;
   /** What the services charged, before tax: Sarvam in rupees, Google in dollars. */
@@ -98,7 +96,6 @@ export function summarizeCall(
     turns: turns.length,
     p50DelayMs: Math.round(percentile(delays, 50)),
     p95DelayMs: Math.round(percentile(delays, 95)),
-    numberFlags: turns.filter((t) => t.numberFlag === true).length,
     failedTurns: turns.filter((t) => t.failed === true).length,
     loopDrops: turns.filter((t) => t.loopDropped === true).length,
   };
@@ -136,7 +133,6 @@ function sanitizeRecord(record: MetricsRecord): CallMetrics | (TurnMetrics & { t
       turns: finiteNum(r.turns),
       p50DelayMs: finiteNum(r.p50DelayMs),
       p95DelayMs: finiteNum(r.p95DelayMs),
-      numberFlags: finiteNum(r.numberFlags),
       failedTurns: finiteNum(r.failedTurns),
       loopDrops: finiteNum(r.loopDrops),
       ...(r.costInr !== undefined && { costInr: finiteNum(r.costInr) }),
@@ -159,7 +155,6 @@ function sanitizeRecord(record: MetricsRecord): CallMetrics | (TurnMetrics & { t
     flagged: Boolean(t.flagged),
     fallbackUsed: Boolean(t.fallbackUsed),
   };
-  if (typeof t.numberFlag === "boolean") out.numberFlag = t.numberFlag;
   if (typeof t.failed === "boolean") out.failed = t.failed;
   if (typeof t.loopDropped === "boolean") out.loopDropped = t.loopDropped;
   return out;

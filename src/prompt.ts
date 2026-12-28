@@ -8,6 +8,9 @@ export type Gender = "female" | "male";
 /** What the translator is told each protocol role is. */
 const ROLE_NAME: Record<Role, string> = { shopper: "customer", stylist: "shop owner" };
 
+/** Nobody says it: taken for a woman, a man was spoken to as one. */
+export const CUSTOMER_GENDER = "The customer may be a man or a woman: use respectful forms that fit both.";
+
 export type Turn = { role: Role; lang: Lang; text: string };
 
 export type TranslateInput = {
@@ -29,9 +32,9 @@ export function systemPrompt(x: TranslateInput): string {
   const storeWords = x.storeWords.filter((word) => line.includes(word.toLowerCase()));
   return [
     `You are the live interpreter on a video call in India between a customer and a shop owner.`,
-    `The speaker is a ${x.speakerGender} ${ROLE_NAME[x.speakerRole]}; the listener is a ${x.listenerGender} ${ROLE_NAME[x.listenerRole]}.`,
+    `The speaker is a ${x.speakerRole === "stylist" ? `${x.speakerGender} ` : ""}${ROLE_NAME[x.speakerRole]}; the listener is a ${x.listenerRole === "stylist" ? `${x.listenerGender} ` : ""}${ROLE_NAME[x.listenerRole]}. ${CUSTOMER_GENDER}`,
     `Translate the line from ${LANG_NAME[x.src]} into ${LANG_NAME[x.dst]}, as a person would say it aloud: short, warm, polite.`,
-    `Address the listener respectfully (${LANG_NAME[x.dst]}: ${RESPECT_FORMS[x.dst]}). Use verb forms that match the speaker's and listener's gender.`,
+    `Address the listener respectfully (${LANG_NAME[x.dst]}: ${RESPECT_FORMS[x.dst]}). Use verb forms that match the shop owner's gender.`,
     ...(storeWords.length
       ? [`Keep these store words as they are, only spelled in the target script: ${storeWords.join(", ")}.`]
       : []),

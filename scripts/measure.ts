@@ -180,8 +180,7 @@ export async function measure(opts: MeasureOptions): Promise<Measured[]> {
         const quiet = turns().some((t) => !heardVoices.has(t.turnId));
         if (row.said) {
           // A price that can be read in two ways is said as it was heard, and has to come with a word to the owner.
-          const flagged = line.kind === "unclear" && told.some((n) => n.code === "check_number");
-          row.outcome = flagged || sameNumbers(line, row.said) ? "right" : quiet && told.length ? "held back" : "wrong number";
+          row.outcome = sameNumbers(line, row.said) ? "right" : quiet && told.length ? "held back" : "wrong number";
           // Part of the line was held back, and what was spoken has a number the line doesn't: that is wrong all the same.
           if (row.outcome === "held back" && addsNumber(line, row.said)) row.outcome = "wrong number";
           const first = voices()[0]!;

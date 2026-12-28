@@ -20,8 +20,8 @@ import { fakeSarvam, FakeStt } from "./fake-sarvam.ts";
 const PRICE = "The price is ₹18,500.";
 const PRICE_HI = "इसकी कीमत ₹18,500 है।";
 const TRANSLATIONS = {
-  "The price is #.": "इसकी कीमत # है।",
-  "इसकी कीमत # है।": "The price is #.",
+  [PRICE]: PRICE_HI,
+  [PRICE_HI]: PRICE,
   "Do you like this blue one with the border?": "क्या आपको बॉर्डर वाली यह नीली पसंद है?",
   "क्या आपको बॉर्डर वाली यह नीली पसंद है?": "Do you like this blue one with the border?",
 };
@@ -188,22 +188,20 @@ describe("Sarvam as the chosen model", () => {
 });
 
 describe("Sarvam in every language the app offers", () => {
-  // Each side's price line, answered with the other side's own line, so numbers are locked in every script.
+  // Each side's price line, answered with the other side's own line, so numbers pass through in every script.
   const lines = Object.fromEntries(LANGS.map((l) => [l, DEMO_LINES[l].price]));
 
   for (const owner of OWNER_LANGS) {
     for (const customer of CUSTOMER_LANGS) {
       it(`${owner} and ${customer}, both ways`, async () => {
-        const masked = (line: string) => line.replace("₹18,500", "#");
+        // A different price, or repeating the line just played to them would rightly count as its echo.
+        const reply = (line: string) => line.replace("18,500", "2,300");
         const c = await call({ SARVAM_API_KEY: "k" }, "sarvam", { customer, owner }, {
-          [masked(lines[owner]!)]: masked(lines[customer]!),
-          [masked(lines[customer]!)]: masked(lines[owner]!),
+          [lines[owner]!]: lines[customer]!,
+          [reply(lines[customer]!)]: reply(lines[owner]!),
         });
         const mine = await until(() => fake!.stream(owner === "te" ? "te-IN" : "auto"), "the owner's stream");
         const theirs = await until(() => fake!.stream(sttCode(customer)), "the customer's stream");
-        // The owner's line is in their language; the translator's answer is picked by the line it was given.
-        // A different price, or repeating the line just played to them would rightly count as its echo.
-        const reply = (line: string) => line.replace("18,500", "2,300");
         mine.hear(lines[owner]!);
         await until(() => c.spoken("shopper").some((e) => e.type === "tts.audio" && e.isFinal), "a voice for the customer");
         theirs.hear(reply(lines[customer]!));
@@ -224,10 +222,11 @@ describe("The real-service check", () => {
   it("reports both ways of a pair, the price and the voices, run against the stand-in", async () => {
     const owner = linesFor("en", "owner");
     const customer = linesFor("hi", "customer");
-    const masked = (line: string) => line.replace(/₹[\d,]+/, "#");
+    const asSaid = (line: string) => line.replace("2,300", "18,500");
+    const asHeard = (line: string) => line.replace("18,500", "2,300");
     fake = fakeSarvam(Object.fromEntries([0, 1].flatMap((i) => [
-      [masked(owner[i]!), masked(customer[i]!)],
-      [masked(customer[i]!), masked(owner[i]!)],
+      [owner[i]!, asSaid(customer[i]!)],
+      [customer[i]!, asHeard(owner[i]!)],
     ])));
     const waiting: Record<string, string[]> = { auto: [...owner], "hi-IN": [...customer] };
     fake.state.hears = (language) => waiting[language]!.shift();

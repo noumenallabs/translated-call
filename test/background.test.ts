@@ -478,6 +478,8 @@ it("reconnects on purpose before the 55th minute, between two lines", async () =
 it("says so when the customer isn't heard at all, and stops saying so when they are", async () => {
   const server = await startServer();
   const { tab } = await startCall(server);
+  const talking = setInterval(() => tab.say("owner"), 50);
+  cleanups.push(() => clearInterval(talking));
   await until(() => tab.last("state")!.problem === "Can't hear the customer", "problem");
   assert.equal(tab.last("translate")!.on, true);
   tab.say("customer");
@@ -696,22 +698,6 @@ it("gives a second drop the same patience as the first", async () => {
   assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
 });
 
-it("doesn't switch off because lines were held back for their numbers", async () => {
-  const server = await startServer((mock) => {
-    const wrong = { ...mock.primaryTranslator, translate: async () => "नब्बे हज़ार रुपये" };
-    return { translator: createTranslator({ primary: wrong, fallback: wrong, timeoutMs: 2000, storeWords: [] }) };
-  });
-  const { tab } = await startCall(server);
-  for (let i = 1; i <= 4; i++) {
-    server.hears("stylist", `The price of number ${i} is ₹18,500 today.`);
-    await until(() => tab.of("tick").length === i, "alert");
-    await sleep(60);
-  }
-  assert.equal(tab.last("state")!.problem, "Not translated. Say it another way");
-  assert.equal(tab.last("translate")!.on, true);
-  assert.equal(tab.of("voice").every((m) => m.id.startsWith("greet-")), true);
-});
-
 it("tells the owner when a line is left out as an echo", async () => {
   const played = "यह साड़ी कांचीपुरम की शुद्ध रेशम है";
   const server = await startServer(() => ({
@@ -727,7 +713,8 @@ it("tells the owner when a line is left out as an echo", async () => {
   server.hears("shopper", played);
   await until(() => tab.last("state")!.problem === "Skipped an echo", "the note");
   assert.equal(tab.of("voice").some((m) => m.to === "owner"), false);
-  await until(() => tab.last("state")!.problem === null, "the note going away");
+  for (let i = 0; i < 20; i++, await sleep(50)) for (const who of ["owner", "customer"] as const) tab.say(who);
+  assert.equal(tab.last("state")!.problem, null, "the note goes away");
 });
 
 it("does not forward owner audio when mute is unknown or true", async () => {
@@ -838,4 +825,77 @@ it("says nothing on coming back to a call the owner had switched off", async () 
   await sleep(100);
   assert.equal(tab.last("state")!.problem, null);
   assert.equal(tab.of("tick").length, before);
+});
+
+it("says so when the owner's microphone stops sending, not while they are muted", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  const talking = setInterval(() => tab.say("customer"), 50);
+  cleanups.push(() => clearInterval(talking));
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: true });
+  await sleep(900);
+  assert.equal(tab.last("state")!.problem, "Your microphone is muted or unavailable");
+  assert.equal(tab.of("tick").some((m) => m.kind === "alert"), false);
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false });
+  await sleep(50);
+  assert.equal(tab.last("state")!.problem, null);
+  await until(() => tab.last("state")!.problem === "Can't hear your microphone", "problem");
+  assert.ok(tab.of("tick").some((m) => m.kind === "alert"));
+  tab.say("owner");
+  await until(() => tab.last("state")!.problem === null, "cleared");
+});
+
+/** Both microphones on a call send sound all the time. */
+function keepsSending(tab: Relay) {
+  const timer = setInterval(() => { tab.say("customer"); tab.say("owner"); }, 50);
+  cleanups.push(() => clearInterval(timer));
+}
+
+it("tells a muted owner that the customer hasn't heard their last line yet", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  keepsSending(tab);
+  server.hears("stylist", "This saree is pure silk");
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: true });
+  await until(() => tab.last("state")!.problem === "Unmute. The customer has not heard your last words", "the note");
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false });
+  await until(() => tab.last("state")!.problem === null, "cleared");
+});
+
+it("waits with its planned reconnect until nobody is speaking", async () => {
+  const server = await startServer();
+  const { worker, tab } = await startCall(server);
+  const talking = setInterval(() => tab.send({ type: "level", value: 0.7 }), 30);
+  cleanups.push(() => clearInterval(talking));
+  await sleep(50);
+  worker.after(50 * MINUTE);
+  await sleep(600);
+  assert.equal(worker.count("call.start"), 1);
+  clearInterval(talking);
+  await until(() => worker.count("call.start") === 2, "new session");
+});
+
+it("says to update when the program refuses the start of a call, and shrugs off any later refusal", async () => {
+  const { WebSocketServer } = await import("ws");
+  for (const starts of [false, true]) {
+    const old = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => old.once("listening", r));
+    cleanups.push(() => new Promise((r) => { old.clients.forEach((c) => c.terminate()); old.close(r); }));
+    old.on("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "session.ready" }));
+      ws.on("message", (data) => {
+        const { type } = JSON.parse(data.toString());
+        if (type !== "call.start") return;
+        if (starts) ws.send(JSON.stringify({ type: "state", callId: "c1", status: "listening" }));
+        ws.send(JSON.stringify({ type: "notice", code: "invalid_message" }));
+      });
+    });
+    const worker = startWorker(() => (old.address() as { port: number }).port);
+    const tab = worker.open();
+    tab.call("connected");
+    await until(() => worker.count("call.start"), "start");
+    await sleep(60);
+    assert.equal(tab.last("state")!.problem, starts ? null : "Update the translator");
+    assert.equal(tab.last("translate")!.on, starts);
+  }
 });

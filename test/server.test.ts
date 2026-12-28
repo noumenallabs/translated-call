@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +11,7 @@ import WebSocket from "ws";
 import { loadConfig } from "../src/config.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
-import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
+import { createGatewayServer, EXTENSION_ORIGIN, whyPortIsTaken, type GatewayServerHandle } from "../src/server.ts";
 import type { ServerEvent } from "../src/session.ts";
 
 let handle: GatewayServerHandle;
@@ -61,6 +63,40 @@ describe("server on the owner's computer", () => {
     for (const path of ["/index.html", "/s/demo", "/api/store", "/..%2fpackage.json"]) {
       assert.equal((await fetch(`http://127.0.0.1:${port}${path}`)).status, 404, path);
     }
+  });
+
+  it("says who has the port when it can't start", async () => {
+    assert.match(await whyPortIsTaken(port), /already running/);
+    const other = createServer((_req, res) => res.end("<h1>Something else</h1>"));
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    assert.match(await whyPortIsTaken((other.address() as AddressInfo).port), /Another program/);
+    other.close();
+  });
+
+  it("starts from a linked folder too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tc-link-"));
+    try {
+      symlinkSync(process.cwd(), join(dir, "app"), "junction");
+      // The port is taken, so it says that and ends. Before, it ended and said nothing.
+      const env = { ...process.env, MOCK_MODE: "1", PORT: String(port), METRICS_DIR: "" };
+      const said = await new Promise<string>((resolve) => {
+        execFile(process.execPath, [join(dir, "app", "src", "server.ts")], { env, timeout: 15_000 }, (_error, _out, err) => resolve(err));
+      });
+      assert.match(said, /already running/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps WhatsApp's id for the call out of the technical log", async () => {
+    const { ws } = await openWs();
+    ws.send(JSON.stringify({ type: "client.debug", stats: { call: { id: "SECRET-ID", state: "connected" } } }));
+    const file = join(metricsDir, "debug.jsonl");
+    for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 10));
+    const log = readFileSync(file, "utf8");
+    assert.match(log, /"state":"connected"/);
+    assert.doesNotMatch(log, /SECRET-ID/);
+    ws.close();
   });
 
   it("listens on this computer only", () => {

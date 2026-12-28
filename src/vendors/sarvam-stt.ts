@@ -20,6 +20,14 @@ const DEFAULT_SILENCE_RMS_THRESHOLD = 300;
 const DEFAULT_SILENCE_MS = 600;
 /** Without a connection for this long, the service is out of reach and the owner gets their own voice back. */
 const DEFAULT_GIVE_UP_MS = 6000;
+/** A connection has come about once it held this long: one that is refused also opens first. */
+const HELD_MS = 1000;
+/** Speech sent for this long without a word back: the connection is dead, though nothing says so. */
+const DEFAULT_DEAF_MS = 5000;
+const SPEECH_RMS = 650;
+/** More than this waiting to go out (about 5 s of sound): the internet here is too slow. */
+const SLOW_BYTES = 215_000;
+const SAY_SLOW_EVERY_MS = 10_000;
 /** Audio that stops this long in the middle of speech, as on muting, will not bring the pause that ends the line. */
 const AUDIO_GAP_MS = 700;
 const FATAL_CLOSE_CODES = new Set([4000]);
@@ -36,6 +44,7 @@ const WORKED_AFTER_MS = 10_000; // a connection that lasted this long was not re
 
 export type WebSocketLike = {
   readyState: number;
+  bufferedAmount?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: "open" | "message" | "error" | "close", listener: (ev: any) => void): void;
@@ -61,6 +70,8 @@ export type CreateSarvamSttOptions = {
   /** How long to go on trying to connect. */
   giveUpMs?: number;
   silenceRmsThreshold?: number;
+  /** How much speech may go unanswered before the connection is taken for dead. */
+  deafMs?: number;
   now?: () => number;
   createWebSocket?: (url: string, protocols: string[]) => WebSocketLike;
 };
@@ -124,6 +135,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
     keepaliveMs = DEFAULT_KEEPALIVE_MS,
     silenceRmsThreshold = DEFAULT_SILENCE_RMS_THRESHOLD,
     giveUpMs = DEFAULT_GIVE_UP_MS,
+    deafMs = DEFAULT_DEAF_MS,
     now = () => Date.now(),
     createWebSocket = (url, protocols) => new WebSocket(url, protocols) as unknown as WebSocketLike,
   } = opts;
@@ -139,6 +151,14 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let hardCapTimer: ReturnType<typeof setTimeout> | null = null;
       let replayBytes = 0;
       const replayBuffer: ReplayFrame[] = [];
+
+      let heldTimer: ReturnType<typeof setTimeout> | null = null;
+      /** Speech sent since the service last said anything, and how much of it is too much. It doubles, as it may be music. */
+      let unansweredMs = 0;
+      let deafAfterMs = deafMs;
+      let saidSlowAt = 0;
+      /** When the last line's speech ended: what came after it belongs to the next. */
+      let speechEndedAt: number | null = null;
 
       let refusals = 0;
       let openedAt: number | null = null;
@@ -237,6 +257,8 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       };
 
       const markSpeechStart = (ts: number, notify: boolean) => {
+        // The service's word is passed on also when the sound itself had already shown it here.
+        if (notify) emit({ type: "speech_start", direction });
         if (speechActive) return;
         speechActive = true;
         speechStartMs = ts;
@@ -245,9 +267,6 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           if (!closed && speechActive) endTurn();
         }, hardCapMs);
         hardCapTimer.unref?.();
-        if (notify) {
-          emit({ type: "speech_start", direction });
-        }
       };
 
       const clearKeepalive = () => {
@@ -276,10 +295,13 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           return;
         }
         const ev = msg.event;
+        if (ev !== "error") unansweredMs = 0;
+        if (ev === "transcript.partial" || ev === "transcript.final") deafAfterMs = deafMs;
         if (ev === "vad.speech_start") {
           setShortPause(false);
           markSpeechStart(now(), true);
         } else if (ev === "vad.speech_end") {
+          speechEndedAt = now();
           resetTurnState();
           setShortPause(false);
           emit({ type: "speech_end", direction });
@@ -293,9 +315,10 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           }
           resetTurnState();
           setShortPause(false);
-          // Avoid replaying audio that already produced a final transcript if the socket drops next.
-          replayBuffer.length = 0;
-          replayBytes = 0;
+          // Audio that has become words isn't sent again if the connection drops next. A sentence begun since is.
+          const until = speechEndedAt ?? now();
+          speechEndedAt = null;
+          while (replayBuffer.length && replayBuffer[0].ts <= until) replayBytes -= replayBuffer.shift()!.data.length;
           emit({ type: "final", direction, text: msg.text, ...(typeof msg.language === "string" && { language: msg.language }) });
         } else if (ev === "error") {
           // Expose only error code / fatal marker, never transcript text.
@@ -308,7 +331,8 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
 
       const stopGivingUp = () => {
         if (giveUpTimer) clearTimeout(giveUpTimer);
-        giveUpTimer = null;
+        if (heldTimer) clearTimeout(heldTimer);
+        giveUpTimer = heldTimer = null;
       };
 
       const close = () => {
@@ -382,7 +406,10 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         socket.addEventListener("open", () => {
           if (closed || ws !== socket) return;
           openedAt = now();
-          stopGivingUp();
+          if (heldTimer) clearTimeout(heldTimer);
+          heldTimer = setTimeout(stopGivingUp, Math.min(HELD_MS, giveUpMs / 6));
+          heldTimer.unref?.();
+          unansweredMs = 0;
           // What was said while connecting: the first words of the call, or those during a drop.
           pruneReplayBuffer(openedAt);
           for (const frame of replayBuffer) {
@@ -411,6 +438,8 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         socket.addEventListener("close", (ev: { code?: number }) => {
           if (ws !== socket) return;
           clearKeepalive();
+          if (heldTimer) clearTimeout(heldTimer);
+          heldTimer = null;
           ws = null;
           if (closed) return;
           const code = typeof ev?.code === "number" ? ev.code : 0;
@@ -468,6 +497,31 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           // Track continuous speech duration locally (SPEC 7.2).
           const rms = computeRms(buf);
           const isSilent = rms < silenceRmsThreshold;
+          if (rms >= SPEECH_RMS && ws?.readyState === 1) {
+            if ((ws.bufferedAmount ?? 0) > SLOW_BYTES) {
+              if (ts - saidSlowAt >= SAY_SLOW_EVERY_MS) {
+                saidSlowAt = ts;
+                emit({ type: "error", direction, error: "slow_upload" });
+              }
+            } else unansweredMs += (buf.length / BYTES_PER_SAMPLE / STT_SAMPLE_RATE) * 1000;
+            if (unansweredMs >= deafAfterMs) {
+              // A laptop that changed its Wi-Fi keeps a connection that goes nowhere. What was said is sent to a new one.
+              deafAfterMs *= 2;
+              unansweredMs = 0;
+              const dead = ws;
+              ws = null;
+              clearKeepalive();
+              resetTurnState();
+              emit({ type: "reconnecting", direction });
+              connect();
+              try {
+                dead.close(1000, "no answer");
+              } catch {
+                // it is gone
+              }
+              return;
+            }
+          }
 
           // The 6 s and 12 s are of speech without a real pause. Counted from any earlier sound, such as a click that
           // brought no words, they would cut the next sentence into pieces.

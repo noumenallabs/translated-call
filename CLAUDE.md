@@ -11,7 +11,7 @@ Translates WhatsApp Web calls. A Chrome extension (`extension/`) captures the ca
 
 - In the server's messages the owner is `stylist` and the customer is `shopper`.
 - `src/languages.ts` is the source for languages, voices and greetings. The popup's list must match it.
-- `src/numbers.ts` protects prices and sizes. Add a test for every change to it.
+- `src/numbers.ts` reads numbers for line timing and echo. It does not check translations. Add a test for every change to it.
 
 ## Checks
 

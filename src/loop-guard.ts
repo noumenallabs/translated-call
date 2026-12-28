@@ -14,14 +14,19 @@ export type LoopDirection = "shopper" | "stylist";
 
 export type LoopGuard = {
   recordPlayed(direction: LoopDirection, text: string, nowMs?: number, durationMs?: number): void;
-  /** True when the transcript is an echo and must be dropped. */
-  isEcho(direction: LoopDirection, text: string, nowMs?: number): boolean;
+  /**
+   * True when the transcript is an echo and must be dropped. `startedMs` is when its speaker began: after the voice had
+   * ended it is a person, who may well say the same words to agree.
+   */
+  isEcho(direction: LoopDirection, text: string, nowMs?: number, startedMs?: number): boolean;
   reset(): void;
 };
 
 // The page plays the line a little later than we send it, and the transcript follows the pause after it.
 const ECHO_TAIL_MS = 4_000;
 const MIN_WORDS = 7;
+/** How much later than we think a voice may still be heard there: the customer's comes over the phone network. */
+export const ECHO_LAG_MS: Record<LoopDirection, number> = { shopper: 800, stylist: 200 };
 
 type PlayedEntry = { norm: string; playedAtMs: number; endsAtMs: number };
 
@@ -51,11 +56,12 @@ export function createLoopGuard(): LoopGuard {
       history[direction].push({ norm, playedAtMs: startsAtMs, endsAtMs: startsAtMs + Math.max(0, durationMs) });
     },
 
-    isEcho(direction, text, nowMs = Date.now()): boolean {
+    isEcho(direction, text, nowMs = Date.now(), startedMs?: number): boolean {
       if (text.trim().split(/\s+/).length < MIN_WORDS) return false;
       const norm = normalize(text);
       return history[direction].some(
-        (entry) => entry.norm === norm && nowMs >= entry.playedAtMs && nowMs <= entry.endsAtMs + ECHO_TAIL_MS,
+        (entry) => entry.norm === norm && nowMs >= entry.playedAtMs && nowMs <= entry.endsAtMs + ECHO_TAIL_MS &&
+          (startedMs === undefined || startedMs <= entry.endsAtMs + ECHO_LAG_MS[direction]),
       );
     },
 

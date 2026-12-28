@@ -20,11 +20,11 @@ function makeCandidate(
 }
 
 describe("createTranslator", () => {
-  it("locks numbers, passes last 3 context turns/genders/storeWords, and restores digits + ₹", async () => {
+  it("passes the line as said, with the last 3 context turns, genders and store words", async () => {
     let seenInput: TranslateInput | undefined;
     const primary = makeCandidate("p", async (x) => {
       seenInput = x;
-      return `దీని ధర ${x.text.includes("⟦N1⟧") ? "⟦N1⟧" : ""} మరియు ⟦N2⟧ మీటర్లు.`;
+      return "దీని ధర ₹18,500 మరియు 5.5 మీటర్లు.";
     });
 
     const tr = createTranslator({
@@ -59,10 +59,10 @@ describe("createTranslator", () => {
       seenInput.context.map((t) => t.text),
       ["t2", "t3", "t4"],
     );
-    assert.deepEqual(seenInput.placeholders, ["N1", "N2"]);
+    assert.equal(seenInput.text, "इसकी कीमत ₹18,500 है और 5.5 मीटर लंबाई।");
+    assert.deepEqual(seenInput.placeholders, []);
     assert.equal(res.fallbackUsed, false);
     assert.deepEqual(res.flags, []);
-    assert.equal(res.numbers.length, 2);
     assert.match(res.displayText, /₹18,500/);
     assert.match(res.displayText, /5\.5/);
     assert.match(res.translatedText, /₹18,500/);
@@ -156,40 +156,6 @@ describe("createTranslator", () => {
   const ask = (tr: ReturnType<typeof createTranslator>, text: string, src: Lang = "en", dst: Lang = "hi") =>
     tr.translate({ direction: "stylist", src, dst, speakerGender: "female", listenerGender: "female", text, context: [] });
 
-  it("never returns a translation with a lost, changed, repeated or invented number", async () => {
-    const cases: Array<[text: string, wrong: string]> = [
-      ["500 rupees", "पाँच हज़ार"],
-      ["700 rupees", "ठीक है"],
-      ["100 rupees", "900 नहीं, ⟦N1⟧"],
-      ["100 rupees", "नौ सौ नहीं, ⟦N1⟧"],
-      ["100 rupees", "⟦N1⟧ और ⟦N1⟧"],
-      ["100 rupees", "⟦N1⟧ ⟦N9⟧"],
-      ["100 rupees", "⟦N1⟧ हज़ार"],
-      ["100 rupees", "⟦N1"],
-      ["it is ready", "₹५०० में तैयार है"],
-    ];
-    for (const [text, wrong] of cases) {
-      const primary = makeCandidate("p", async () => wrong);
-      const alone = await ask(createTranslator({ primary }), text);
-      assert.deepEqual([alone.flags, alone.translatedText, alone.error], [["failed"], "", "primary:numbers_changed"], wrong);
-
-      const fallback = makeCandidate("f", async (x) => `जी ${x.text}`);
-      const saved = await ask(createTranslator({ primary, fallback }), text);
-      assert.deepEqual([saved.flags, saved.fallbackUsed], [["fallback"], true], wrong);
-
-      const both = await ask(createTranslator({ primary, fallback: primary }), text);
-      assert.deepEqual([both.flags, both.translatedText], [["failed"], ""], wrong);
-    }
-  });
-
-  it("flags an amount in words that couldn't be locked, and speaks it only with a number", async () => {
-    const say = (out: string) => ask(createTranslator({ primary: makeCandidate("p", async () => out) }), "पाचशे रुपये", "mr", "en");
-    assert.deepEqual((await say("500 rupees")).flags, ["check_number"]);
-    assert.deepEqual((await say("five hundred rupees")).flags, ["check_number"]);
-    assert.deepEqual((await say("5,000 rupees")).flags, ["failed"]);
-    assert.deepEqual((await say("rupees")).flags, ["failed"]);
-  });
-
   it("doesn't wait for a translator that ignores its signal", async () => {
     const primary = makeCandidate("p", () => new Promise(() => {}));
     const tr = createTranslator({ primary, timeoutMs: 20 });
@@ -223,7 +189,6 @@ describe("createTranslator", () => {
 
 describe("what the Sarvam runs showed", () => {
   const line = { src: "hi" as const, dst: "en" as const, direction: "shopper" as const, speakerGender: "female" as const, listenerGender: "female" as const, context: [] };
-  const says = (reply: string) => ({ name: "fake", kind: "llm" as const, unavailable: () => null, translate: async () => reply });
 
   it("names only the store words the line has, so the list is not recited", () => {
     const input = { src: "en" as const, dst: "ta" as const, speakerRole: "stylist" as const, speakerGender: "female" as const, listenerRole: "shopper" as const, listenerGender: "female" as const, placeholders: [], context: [], storeWords: ["Kanjeevaram", "pallu"] };
@@ -237,22 +202,6 @@ describe("what the Sarvam runs showed", () => {
     assert.doesNotMatch(translateOnly(input), /Pure silk|zari|warm|⟦/);
   });
 
-  it("asks the plain translator when the chat model adds words, and never holds the line for it", async () => {
-    const owner = { ...line, src: "en" as const, dst: "hi" as const, direction: "stylist" as const };
-    const added = "यह शुद्ध सिल्क है और हम घर पर मुफ़्त पहुँचा देंगे।";
-    const said = async (first: string, second?: string) => {
-      const t = createTranslator({ primary: says(first), ...(second && { fallback: says(second) }) });
-      const { translatedText, flags } = await t.translate({ ...owner, text: "It is silk." });
-      return [translatedText, flags];
-    };
-    assert.deepEqual(await said(added, "यह सिल्क है।"), ["यह सिल्क है।", ["fallback"]]);
-    assert.deepEqual(await said("यह सिल्क है।", added), ["यह सिल्क है।", []]);
-    assert.deepEqual(await said(added, `${added} ${added}`), [added, []], "the shorter one");
-    assert.deepEqual(await said(added), [added, []], "nobody else to ask");
-    const customer = createTranslator({ primary: says("Yes, please send me that saree today."), fallback: says("Yes, that.") });
-    assert.equal((await customer.translate({ ...line, text: "हाँ वो" })).translatedText, "Yes, that.");
-  });
-
   it("takes the chat model's translation, and not its talk about it", () => {
     assert.equal(chatReply("प्योर सिल्क जी।", "Pure silk అండి.", "hi"), "प्योर सिल्क जी।");
     assert.equal(chatReply('{"text": "Hello"}', "नमस्ते", "en"), "Hello");
@@ -260,7 +209,7 @@ describe("what the Sarvam runs showed", () => {
     assert.throws(() => chatReply(`Hello. ${"We also have many other things. ".repeat(5)}`, "नमस्ते", "en"));
   });
 
-  it("gives Mayura the digits and checks them as it gives them back", async () => {
+  it("gives Mayura the line as it was said", async () => {
     let asked = "";
     const mayura = { name: "m", kind: "mt" as const, unavailable: () => null, translate: async (x: TranslateInput) => { asked = x.text; return "कीमत 2,500 रुपये है।"; } };
     const result = await createTranslator({ primary: mayura, storeWords: [] }).translate({ ...line, src: "en", dst: "hi", text: "The price is ₹2,500." });

@@ -224,7 +224,6 @@ export async function runCheck(opts: CheckOptions): Promise<{ lines: CheckLine[]
                 : result.flags.length ? `turn flagged: ${result.flags.join(" ")}`
                 : !complete || !hasAudio ? "translated audio was incomplete or silent"
                 : judge(line, result.said)
-                : notice.code === "translation_failed" && notice.reason === "number" ? "held back: the price did not come through"
                 : `${notice.code}: ${result.flags.join(" ") || notice.message}`;
               // Its own failure says nothing about the translator's line.
               if (opts.dictate) {

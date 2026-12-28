@@ -18,8 +18,11 @@ const RETRY_DELAYS = [500, 1000, 2000];
 // from it, or once the connection has held this long: a server that keeps crashing also accepts connections.
 const PATIENCE = 4 * SECOND;
 const CUSTOMER_UNHEARD = 15 * SECOND;
+// The owner's microphone sends sound all the time, silence too: none at all means it stopped.
+const OWNER_UNHEARD = 5 * SECOND;
 const NOTE_SHOWN = 6 * SECOND;
 const RECONNECT_WHEN_QUIET = 50 * MINUTE;
+const LOUD = 0.4; // of the popup's bars: someone is speaking
 const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
@@ -88,6 +91,7 @@ function fromRelay(port, m) {
       if (isCall) sendAudio(m);
       break;
     case 'level':
+      if (isCall && m.value > LOUD) call.loudAt = Date.now();
       if (isCall) for (const p of relays.keys()) post(p, { type: 'level', value: m.value });
       break;
     case 'mic-quiet':
@@ -174,12 +178,14 @@ function followCall() {
       // sent anywhere unless the owner asks.
       const known = id && saved?.id === id ? saved : { on: false, serverId: undefined };
       call = { port, id, connected: false, on: known.on, context: [],
-        serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, note: '', misses: 0, customerAt: 0 };
+        serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, ownerGone: false, note: '', misses: 0, customerAt: 0, ownerAt: 0, muted: true };
     }
     call.port = port;
     call.id = id ?? call.id;
     call.connected = state === 'connected';
+    if (call.muted && muted === false) call.ownerAt = Date.now();
     call.muted = muted !== false;
+    if (!call.muted) call.waits = false;
     if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
     call.raw = Boolean(raw);
     save();
@@ -270,10 +276,12 @@ function problem() {
   return call.failed
     || (call.raw && "Can't use this microphone")
     || call.offline
+    || (call.muted && call.waits && 'Unmute. The customer has not heard your last words')
     || (call.muted && 'Your microphone is muted or unavailable')
+    || (call.ownerGone && "Can't hear your microphone")
+    || call.note // for a few seconds, so ahead of what may stay for the whole call
     || (call.unheard && "Can't hear the customer")
     || (call.micQuiet && "Can't hear your microphone")
-    || call.note
     || null;
 }
 
@@ -334,7 +342,8 @@ function connect() {
       if (Date.now() - l.heardAt > SERVER_SILENT) lost(l);
       else {
         send({ type: 'ping' });
-        checkCustomerHeard();
+        checkHeard();
+        reconnectIfQuiet();
       }
     }, PING_EVERY),
     setTimeout(() => {
@@ -398,6 +407,7 @@ function works() {
 /** The sound is there because the owner may be talking, and their own voice stops here. */
 function resume() {
   call.offline = '';
+  call.ownerAt = Date.now(); // nothing was sent while their own voice was back
   toPage({ type: 'tick', kind: 'alert' });
   show();
 }
@@ -419,12 +429,14 @@ function hangUp() {
   call.offline = '';
   call.downSince = 0;
   call.unheard = false;
+  call.ownerGone = false;
+  call.waits = false;
   call.note = '';
   call.misses = 0;
 }
 
 function reconnectIfQuiet() {
-  if (link?.due && link.voices.size === 0 && (!link.pair || link.quiet)) reconnect();
+  if (link?.due && link.voices.size === 0 && (!link.pair || link.quiet) && !(Date.now() - call.loudAt < 2 * SECOND)) reconnect();
 }
 
 function reconnect() {
@@ -459,8 +471,9 @@ function startSession() {
   }
   link.pair = { customerLang, ownerLang, voice, model: chosen, captions };
   link.open = false;
+  link.started = false;
   link.quiet = false;
-  call.customerAt = Date.now();
+  call.customerAt = call.ownerAt = Date.now();
   send({
     type: 'call.start',
     pair: { shopper: customerLang, stylist: ownerLang },
@@ -483,6 +496,12 @@ function sendAudio({ from, pcm }) {
       call.unheard = false;
       show();
     }
+  } else {
+    call.ownerAt = Date.now();
+    if (call.ownerGone) {
+      call.ownerGone = false;
+      show();
+    }
   }
   const allowed = from === 'customer' ? link?.open : link?.pair;
   const side = from === 'customer' ? 'customer' : 'owner';
@@ -502,9 +521,13 @@ function sendAudio({ from, pcm }) {
 
 const audioStats = { sent: { owner: 0, customer: 0 }, held: { owner: 0, customer: 0 } };
 
-function checkCustomerHeard() {
-  if (!link.pair || call.unheard || Date.now() - call.customerAt < CUSTOMER_UNHEARD) return;
-  call.unheard = true;
+function checkHeard() {
+  if (!link.pair || !call.connected) return;
+  const unheard = !call.unheard && Date.now() - call.customerAt >= CUSTOMER_UNHEARD;
+  const ownerGone = !call.ownerGone && !call.muted && !call.offline && Date.now() - call.ownerAt >= OWNER_UNHEARD;
+  if (!unheard && !ownerGone) return;
+  call.unheard ||= unheard;
+  call.ownerGone ||= ownerGone;
   toPage({ type: 'tick', kind: 'alert' });
   show();
 }
@@ -534,6 +557,7 @@ function fromServer(m) {
       update();
       break;
     case 'state':
+      if (m.callId) link.started = true;
       if (m.callId && m.callId !== call.serverId) {
         call.serverId = m.callId;
         save();
@@ -551,7 +575,6 @@ function fromServer(m) {
       } else {
         call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
       }
-      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped')) note('');
       show();
       break;
     case 'cost':
@@ -576,8 +599,7 @@ function fromServer(m) {
 function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   if (flags.includes('loop_dropped')) return; // the app hearing itself: nobody spoke
   const has = (flag) => flags.includes(flag);
-  const problem = has('failed') ? 'failed'
-    : has('check_number') ? 'check' : '';
+  const problem = has('failed') ? 'failed' : '';
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
   lines = [...lines.filter((other) => other.id !== turnId), line].slice(-3);
@@ -586,14 +608,20 @@ function addLine({ turnId, direction, sourceText, translatedText, flags }) {
 function playVoice(m) {
   const to = m.direction === 'shopper' ? 'customer' : 'owner'; // who should hear it
   const voice = { type: 'voice', to, id: m.turnId, pcm: m.pcmBase64, sampleRate: m.sampleRate, last: m.isFinal };
-  if (to === 'customer') call.misses = 0;
+  if (to === 'customer') {
+    call.misses = 0;
+    if (call.muted && !call.waits) {
+      call.waits = true; // the page plays it once they unmute
+      show();
+    }
+  }
   call.downSince = 0;
   if (m.isFinal) link.voices.delete(m.turnId);
   else link.voices.set(m.turnId, to);
   toPage(voice);
 }
 
-function noticed({ code, direction, message, reason, turnIds = [] }) {
+function noticed({ code, direction, message, turnIds = [] }) {
   switch (code) {
     case 'language_unavailable':
       fail('Language not available');
@@ -616,12 +644,12 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
     case 'not_heard':
       note("Didn't catch that. Say it again");
       break;
-    case 'check_number':
-      note('Check the number');
+    case 'invalid_message':
+      // It refused even the start: the program and the extension are from different versions.
+      if (link.pair && !link.started) fail('Update the translator');
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
-      else if (reason === 'number' || reason === 'meaning') note('Not translated. Say it another way'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {
@@ -643,7 +671,8 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
     }
     case 'stt_error':
       // These closes are final: the server doesn't try again.
-      if (message === 'invalid_subscription_key') fail('Check your Sarvam key');
+      if (message === 'slow_upload') note('Your internet is slow');
+      else if (message === 'invalid_subscription_key') fail('Check your Sarvam key');
       else if (/quota|credit/.test(message)) fail('Sarvam credit is used up');
       else if (message.startsWith('ws_closed_') && !call.failed) fail("Speech service isn't working");
       break;

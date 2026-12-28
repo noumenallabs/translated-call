@@ -7,7 +7,7 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 **What good looks like**
 
 - The customer hears their own language and needs nothing but WhatsApp.
-- Prices, sizes and quantities are never changed by translation. A doubtful number is said as heard and flagged to the owner, who can type it in the chat.
+- What the translation vendor returns is spoken. The app does not check numbers or meaning; prices can be sent in the chat.
 - Only what was said is translated. Nothing is added, on either side.
 - If translation fails, the call goes on in the owner's own voice within seconds. Never a silent call.
 - The owner controls it with one switch, which starts off on every call.
@@ -18,6 +18,6 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - Handle payments.
 - Hide from the customer that a translator is in use.
 
-**When goals conflict:** correct numbers first, then an unbroken call, then speed, then a more natural voice. (assumed)
+**When goals conflict:** an unbroken call first, then speed, then a more natural voice. (assumed)
 
 `docs/EXTENSION.md` has the rules that must hold. `docs/SPEC.md` describes the first design, and parts of it no longer apply.
