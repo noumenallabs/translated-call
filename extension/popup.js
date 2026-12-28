@@ -13,6 +13,9 @@ const MODELS = [['gemini-live-1', 'Gemini Live 1'], ['gemini-3.8-live', 'Gemini 
   const REST = [9, 17, 23, 14, 20, 8]; // the bars standing still
   const EDGE = 8; // closest to the window's edge
   const CAPTIONS_MIN = 60; // less room than this shows no subtitles
+  /** Sarvam's part in rupees and Gemini's in dollars, as each is billed. */
+  const money = ({ inr, usd }) =>
+    [inr > 0 && `₹${inr.toFixed(2)}`, usd > 0 && `~$${usd.toFixed(usd < 1 ? 3 : 2)}`].filter(Boolean).join(' + ');
   const nameOf = (list, code) => list.find(([c]) => c === code)?.[1] ?? '';
 
   // Colours are WhatsApp's dark call screen, which is dark in both themes.
@@ -36,7 +39,8 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
 .tri{margin-left:4px}
 .off .lang{color:#9aa4a6}
 .msg{color:#ffd279;max-width:260px;overflow:hidden;text-overflow:ellipsis}
-.narrow .swap,.narrow .own{display:none}
+.cost{flex:none;margin-right:12px;font-size:13px;color:#9aa4a6;font-variant-numeric:tabular-nums;white-space:nowrap}
+.narrow .swap,.narrow .own,.narrow .cost{display:none}
 .narrow .lang{margin:0 4px 0 2px;padding:0 6px}
 .narrow .cc{margin-right:8px}
 .narrow .msg{max-width:calc(100vw - 180px);font-size:13px;line-height:16px;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
@@ -106,6 +110,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     shadow.innerHTML = `<style>${CSS}</style><div class="root"><div class="pop off" role="group" aria-label="Call translation">
 <div class="wave" aria-hidden="true">${'<b></b>'.repeat(REST.length)}</div>
 <button class="lang" aria-haspopup="menu" aria-expanded="false"><span class="cust"></span><span class="swap">${icon(SWAP, 18)}</span><span class="own"></span><span class="msg" hidden></span><svg class="tri" aria-hidden="true" width="10" height="5" viewBox="0 0 10 5" fill="currentColor"><path d="M0 0h10L5 5z"/></svg></button>
+<span class="cost" title="Spent on this call so far, before tax. The dollar part, for Gemini, is an estimate." hidden></span>
 <button class="cc" aria-label="Subtitles" aria-pressed="true" hidden>CC</button>
 <button class="sw" role="switch" aria-checked="false" aria-label="Translate this call"></button>
 </div><span class="sr" role="status"></span></div>`;
@@ -357,6 +362,8 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
       pop.classList.toggle('busy', state.on && !live && !state.problem);
       toggle.setAttribute('aria-checked', String(state.on));
       cc.hidden = !state.on;
+      $('.cost').textContent = state.cost ? money(state.cost) : '';
+      $('.cost').hidden = !state.cost;
       cc.setAttribute('aria-pressed', String(state.captions !== false));
       drawCaptions();
       const customer = nameOf(CUSTOMER_LANGS, state.customerLang);

@@ -68,6 +68,17 @@ the list says **Not set up** beside it. Keep your Gemini key: with both, the lis
 chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. It has not yet been tried with a real key. Sarvam charges by use:
 about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2026). New accounts get ₹100 free.
 
+## What the call costs
+
+The popup shows what the call has cost so far, like **₹4.12** or **~$0.041**. Sarvam's part is in rupees and Gemini's in dollars,
+as each is billed, before tax. It goes on counting when you change the language or the model, and starts again with the next call.
+
+- **Sarvam** is counted from the sound, words and tokens it is sent, at its pay-as-you-go prices. On another plan it charges less.
+- **Gemini** is an estimate, from the counts Google sends, at its paid prices. A key on Google's free tier isn't charged.
+
+Each call's cost is also kept in `metrics/metrics.jsonl` (`costInr`, `costUsd`). The prices are in `src/prices.ts`, as they were on
+28 December 2026. The bill itself is in the Sarvam dashboard and Google AI Studio.
+
 ## If the popup shows a message
 
 | Message | What to do |

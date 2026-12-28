@@ -37,6 +37,7 @@ See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer c
 | `src/session.ts` | One call: turn-taking, echo guard |
 | `src/languages.ts` | Languages, voices and fixed lines |
 | `src/numbers.ts` | Keeps prices and sizes intact |
+| `src/prices.ts` | What the services charge, for the cost in the popup |
 | `src/vendors/`, `src/candidates/` | Speech and translation services, and mocks of them |
 | `config/store.example.json` | Voices, speaking speeds, words to keep untranslated |
 | `scripts/`, `test-set/` | Comparing translators (below) |

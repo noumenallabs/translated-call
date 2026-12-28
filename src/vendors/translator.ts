@@ -11,6 +11,7 @@ import {
 } from "../numbers.ts";
 import { addsWords } from "../added.ts";
 import { sameAnswer } from "../meaning.ts";
+import type { OnCost } from "../prices.ts";
 import type { TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
 import type { TranslationFlag, TranslationResult, TranslatorService } from "./types.ts";
@@ -73,6 +74,7 @@ async function callWithTimeout(
   input: TranslateInput,
   timeoutMs: number,
   outerSignal?: AbortSignal,
+  onCost?: OnCost,
 ): Promise<string> {
   const controller = new AbortController();
   let timedOut = false;
@@ -94,7 +96,7 @@ async function callWithTimeout(
   try {
     // Not every candidate stops when told to, so don't wait for it either.
     const raw = await Promise.race([
-      candidate.translate(input, controller.signal),
+      candidate.translate(input, controller.signal, onCost),
       new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })),
     ]);
     const trimmed = raw.trim();
@@ -194,7 +196,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
           // A plain translation model rewrites the placeholders, so it gets the digits and they are masked again.
           const plain = candidate.kind === "mt";
           const left = timeoutMs - (Date.now() - startMs);
-          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(input.text, numbers) } : input, left, signal);
+          const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(input.text, numbers) } : input, left, signal, req.onCost);
           const output = plain ? maskAgain(reply, numbers) : reply;
           if (!checkNumbers(output, numbers, masked, req.src, req.dst)) return { error: "numbers_changed" };
           return { output, agrees: sameAnswer(masked, output, req.src, req.dst), adds: addsWords(masked, output, req.src, req.dst) };

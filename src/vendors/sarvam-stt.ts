@@ -1,6 +1,7 @@
 // Sarvam Saaras v4 Realtime Streaming STT provider (SPEC 7.2).
 // Uses Node 22 global WebSocket with subprotocol auth so no `ws` dependency is needed.
 // Privacy: never logs transcript text or raw audio.
+import { heardSecond } from "../prices.ts";
 import type { SttEvent, SttProvider, SttStream } from "./types.ts";
 
 export const DEFAULT_SARVAM_STT_WS_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws";
@@ -128,7 +129,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
   const maxReplayBytes = STT_SAMPLE_RATE * BYTES_PER_SAMPLE * Math.ceil(replayBufferMs / 1000);
 
   return {
-    openStream({ direction, languageCode, onEvent }): SttStream {
+    openStream({ direction, languageCode, onEvent, onCost }): SttStream {
       let ws: WebSocketLike | null = null;
       let closed = false;
       let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,6 +154,17 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let shortPause = false;
       let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
       let gapTimer: ReturnType<typeof setTimeout> | null = null;
+
+      // Sarvam charges for the sound it gets on a connection, by the started second.
+      let sentBytes = 0;
+      const sendSound = (socket: WebSocketLike, data: Buffer) => {
+        if (socket.readyState !== 1) return;
+        sendAudioFrame(socket, data);
+        const seconds = (bytes: number) => Math.ceil(bytes / (STT_SAMPLE_RATE * BYTES_PER_SAMPLE));
+        const before = seconds(sentBytes);
+        sentBytes += data.length;
+        for (let s = before; s < seconds(sentBytes); s++) onCost?.(heardSecond(languageCode === "auto"));
+      };
 
       const emit = (event: SttEvent) => {
         if (!closed) onEvent(event);
@@ -203,7 +215,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       /** Ends the turn now: the server hears a pause long enough to end it. */
       const endTurn = () => {
         setShortPause(true);
-        if (ws) sendAudioFrame(ws, Buffer.alloc(STT_SAMPLE_RATE * BYTES_PER_SAMPLE * ((pauseFlushMs + 150) / 1000)));
+        if (ws) sendSound(ws, Buffer.alloc(STT_SAMPLE_RATE * BYTES_PER_SAMPLE * ((pauseFlushMs + 150) / 1000)));
         resetTurnState();
       };
 
@@ -336,6 +348,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         openedAt = null;
         lastErrorCode = "";
         shortPause = false;
+        sentBytes = 0;
 
         socket.addEventListener("open", () => {
           if (closed || ws !== socket) return;
@@ -344,7 +357,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           // What was said while connecting: the first words of the call, or those during a drop.
           pruneReplayBuffer(openedAt);
           for (const frame of replayBuffer) {
-            sendAudioFrame(socket, frame.data);
+            sendSound(socket, frame.data);
           }
           clearKeepalive();
           keepaliveTimer = setInterval(() => {
@@ -416,7 +429,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           pushReplayBuffer(buf, ts);
 
           if (ws && ws.readyState === 1) {
-            sendAudioFrame(ws, buf);
+            sendSound(ws, buf);
           } else if (idle) {
             idle = false;
             connect(); // sends what is buffered once open

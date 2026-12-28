@@ -102,7 +102,7 @@ and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (the model chosen in the popup, sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the last 3 lines for the subtitles, empty when they are off) |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (the model chosen in the popup, sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the last 3 lines for the subtitles, empty when they are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
 | `level` | `value` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.
@@ -124,6 +124,20 @@ translated, so it can't stop a mistake before it is heard.
 
 The words stay in `background.js`'s memory until the call ends or translation is switched off. They go to the popup
 over the extension's own port, never to the page, and are drawn in a closed shadow root that WhatsApp's page can't read.
+
+## Cost
+
+Each service says what it charged as it happens (`onCost`), at the prices in `src/prices.ts`, and the session adds it up per call,
+across reconnects and changes of language or model (`cost`, with the total so far). Rupees and dollars are never turned into each other.
+
+- Sarvam: seconds of sound sent on each connection, rounded up, with 10% more when it finds the language itself (its FAQ says so, its
+  price page doesn't); the tokens in the chat model's reply; characters for Mayura and the voice. The translator that lost
+  the race counts for Mayura and not for the chat model, whose reply never came.
+- Gemini Live: `usageMetadata`, once per answer. The prompt holds everything said in the session so far and is charged again for every
+  answer, so a long call costs more per line. Google also charges for transcripts, and only what it lists is counted.
+- Gemini 4 Live Translate: 25 tokens for each second heard and spoken, as Google's own price per minute has it.
+
+Neither has been compared with a real bill yet.
 
 ## Reaching the server
 

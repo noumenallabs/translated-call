@@ -15,6 +15,7 @@ import {
 import { checkNumbers, type LockedNumber, lockNumbers, normKey, sameReadNumbers } from "./numbers.ts";
 import { addsWords } from "./added.ts";
 import { sameAnswer } from "./meaning.ts";
+import type { Cost } from "./prices.ts";
 import {
   CUSTOMER_LINES,
   greetingFor,
@@ -88,6 +89,8 @@ export type ServerEvent =
       lastTurnMs: number | null;
       reconnecting?: boolean;
     }
+  /** What the call has cost so far, before tax: Sarvam's part in rupees, Google's in dollars. */
+  | { type: "cost"; inr: number; usd: number }
   | {
       type: "chime";
       reason: "stylist_turn_end" | "repeat";
@@ -347,6 +350,16 @@ function noticesFor(callId: string, parentCallId = ""): Set<Lang> {
   return notices;
 }
 
+/** What each call has cost so far, across its reconnects and changes of language or model. Kept like the notices above. */
+const costByCall = new Map<string, Required<Cost>>();
+
+function costFor(callId: string, parentCallId = ""): Required<Cost> {
+  const cost = costByCall.get(parentCallId) ?? { inr: 0, usd: 0 };
+  costByCall.set(callId, cost);
+  if (costByCall.size > MAX_REMEMBERED_CALLS) costByCall.delete(costByCall.keys().next().value!);
+  return cost;
+}
+
 /** How long an unfinished line waits for more words, and for words already being said. */
 const HOLD_MS = 900;
 const HOLD_SPEAKING_MS = 6_000;
@@ -456,6 +469,8 @@ export class CallSession {
   private held: Partial<Record<Direction, HeldLine>> = {};
   private ownerLines: Array<{ words: string[]; at: number; voicedAt?: number }> = [];
   private customerHeardAt = 0;
+  private cost: Required<Cost> = { inr: 0, usd: 0 };
+  private costBefore: Required<Cost> = { inr: 0, usd: 0 };
   private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
@@ -533,6 +548,7 @@ export class CallSession {
         text: turn.translatedText,
         context: [],
         signal: abort.signal,
+        onCost: this.counter(),
       });
       text = result.displayText;
     } catch {
@@ -542,6 +558,16 @@ export class CallSession {
     }
     if (abort.signal.aborted || this.disposed || !this.callActive || this.callGen !== gen) return;
     this.emit({ type: "turn.back", turnId: turn.turnId, text });
+  }
+
+  /** For the services to say what they charge, as it happens. What comes late still belongs to the call it was for. */
+  private counter(): (cost: Cost) => void {
+    const { cost } = this;
+    return ({ inr = 0, usd = 0 }) => {
+      cost.inr += inr;
+      cost.usd += usd;
+      if (cost === this.cost && this.callActive && !this.disposed) this.emit({ type: "cost", ...cost });
+    };
   }
 
   private emitState(): void {
@@ -572,6 +598,7 @@ export class CallSession {
     const stream = this.stt.openStream({
       direction,
       languageCode,
+      onCost: this.counter(),
       onEvent: (ev: SttEvent) => {
         if (this.callGen === gen) void this.handleSttEvent(ev);
       },
@@ -623,6 +650,7 @@ export class CallSession {
       speaker: direction,
       speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
       model: this.liveModel,
+      onCost: this.counter(),
       onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
     });
     return true;
@@ -971,6 +999,8 @@ export class CallSession {
             ? msg.parentCallId.trim()
             : undefined;
         this.notices = noticesFor(this.callId, this.parentCallId);
+        this.cost = costFor(this.callId, this.parentCallId);
+        this.costBefore = { ...this.cost };
         this.metricsPersistedForCall = false;
         this.startMs = this.now();
         this.callActive = true;
@@ -1309,6 +1339,8 @@ export class CallSession {
       turnsSnapshot,
       this.parentCallId,
     );
+    metrics.costInr = Math.round((this.cost.inr - this.costBefore.inr) * 100) / 100;
+    metrics.costUsd = Math.round((this.cost.usd - this.costBefore.usd) * 10_000) / 10_000;
 
     const metricsSaved = this.metricsDir
       ? this.persistCallMetrics(metrics, turnsSnapshot)
@@ -1684,6 +1716,7 @@ export class CallSession {
         text: sourceText,
         context: [...this.context],
         signal: translateAbort.signal,
+        onCost: this.counter(),
       });
     } catch {
       // Cancelled by Stop Voice, End, or a new call.start: drop silently.
@@ -2175,6 +2208,7 @@ export class CallSession {
             voice: opts.voice,
             pace: opts.pace,
             signal: abort.signal,
+            onCost: this.counter(),
           }),
         abort,
       );

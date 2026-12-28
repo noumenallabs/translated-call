@@ -217,3 +217,23 @@ test('subtitles', async () => {
   assert.equal(await page.getByRole('button', { name: 'Subtitles' }).count(), 0);
   await page.close();
 });
+
+test('shows what the call has cost, each service in its own currency', async () => {
+  const page = await open();
+  const cost = () => page.evaluate(() => {
+    const el = popup.host.shadowRoot.querySelector('.cost');
+    return el.getBoundingClientRect().width ? el.textContent : null;
+  });
+  assert.equal(await cost(), null, 'nothing before anything is spent');
+  for (const [spent, shown] of [
+    [{ inr: 3.456, usd: 0 }, '₹3.46'], [{ inr: 0, usd: 0.0214 }, '~$0.021'], [{ inr: 1.2, usd: 1.5 }, '₹1.20 + ~$1.50'],
+  ]) {
+    await page.evaluate((next) => popup.update({ cost: next }), spent);
+    assert.equal(await cost(), shown);
+  }
+  await page.evaluate(() => popup.update({ on: false }));
+  assert.equal(await cost(), '₹1.20 + ~$1.50', 'still there when translation is switched off');
+  await page.evaluate(() => popup.update({ cost: null }));
+  assert.equal(await cost(), null, 'gone with the next call');
+  await page.close();
+});
