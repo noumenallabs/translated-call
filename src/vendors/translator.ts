@@ -5,6 +5,7 @@ import { outcomeOf } from "../accounting.ts";
 import type { OnCost } from "../prices.ts";
 import type { TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
+import { createHealth } from "./health.ts";
 import type { TranslationFlag, TranslationResult, TranslatorService } from "./types.ts";
 
 export type CreateTranslatorOptions = {
@@ -17,7 +18,7 @@ export type CreateTranslatorOptions = {
   storeWords?: string[];
 };
 
-type Attempt = { output: string } | { error: string };
+type Attempt = { output: string } | { error: string; retryAfterMs?: number };
 
 const isGood = (a: Attempt | null): a is { output: string } => !!a && "output" in a;
 
@@ -55,6 +56,8 @@ function sanitizeErrorCode(err: unknown, timedOut: boolean): string {
       if (httpMatch) return `http_${httpMatch[1]}`;
     }
   }
+  // What fetch throws when the service can't be reached.
+  if (err instanceof TypeError) return "network";
   return "translation_error";
 }
 
@@ -107,7 +110,8 @@ async function callWithTimeout(
     }
     return trimmed;
   } catch (err) {
-    throw new Error(sanitizeErrorCode(err, timedOut));
+    const { retryAfterMs } = (err ?? {}) as { retryAfterMs?: number };
+    throw Object.assign(new Error(sanitizeErrorCode(err, timedOut)), { retryAfterMs });
   } finally {
     clearTimeout(timer);
     if (outerSignal) {
@@ -118,6 +122,7 @@ async function callWithTimeout(
 
 export function createTranslator(opts: CreateTranslatorOptions): TranslatorService {
   const { primary, fallback, timeoutMs = 4000, hedgeMs = 1200, storeWords = [] } = opts;
+  const health = createHealth();
 
   return {
     async translate(req): Promise<TranslationResult> {
@@ -159,45 +164,57 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       const attempt = async (candidate: Candidate, signal: AbortSignal): Promise<Attempt> => {
         try {
           const left = timeoutMs - (Date.now() - startMs);
-          return { output: await callWithTimeout(candidate, input, left, signal, req.onCost, req.onRequest) };
+          const output = await callWithTimeout(candidate, input, left, signal, req.onCost, req.onRequest);
+          if (candidate === primary) health.ok();
+          return { output };
         } catch (err) {
-          return { error: err instanceof Error ? err.message : "translation_error" };
+          const error = err instanceof Error ? err.message : "translation_error";
+          const { retryAfterMs } = (err ?? {}) as { retryAfterMs?: number };
+          if (candidate === primary) {
+            if (signal.aborted) health.release();
+            else health.fail(error, retryAfterMs);
+          }
+          return { error };
         }
       };
 
+      // While the first translator is failing, the second goes first and the first stands in for it.
+      const [lead, other] = fallback && !health.ready() ? [fallback, primary] : [primary, fallback];
+      const role = (candidate: Candidate) => (candidate === primary ? "primary" : "fallback");
       const flags: TranslationFlag[] = [];
       const firstController = new AbortController();
       const secondController = new AbortController();
       const signalFor = (controller: AbortController) => req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal;
-      const first = attempt(primary, signalFor(firstController));
-      let result = fallback ? await within(first, hedgeMs) : await first;
-      let fallbackUsed = false;
-      let errorParts = result && "error" in result ? [`primary:${result.error}`] : [];
+      const first = attempt(lead, signalFor(firstController));
+      let result = other ? await within(first, hedgeMs) : await first;
+      let fallbackUsed = lead !== primary;
+      let errorParts = result && "error" in result ? [`${role(lead)}:${result.error}`] : [];
       const sameSarvamAccount = primary.name.startsWith("sarvam-") && fallback?.name.startsWith("sarvam-");
       const exhausted = result && "error" in result && result.error === "http_402";
-      if (fallback && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
+      if (other && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
         // Slow or failed: ask the other one too, and take the first answer.
-        const second = attempt(fallback, signalFor(secondController));
+        const second = attempt(other, signalFor(secondController));
         const answers = await firstGood([first, second]);
         result = answers.find(isGood) ?? null;
-        fallbackUsed = answers[1] !== null && result === answers[1];
+        const secondWon = answers[1] !== null && result === answers[1];
         if (result) {
-          if (fallbackUsed) firstController.abort();
+          fallbackUsed = (secondWon ? other : lead) !== primary;
+          if (secondWon) firstController.abort();
           else secondController.abort();
         } else {
           const [a, b] = answers as Array<{ error: string }>;
           result = a!;
           fallbackUsed = true;
-          errorParts = [`primary:${a!.error}`, `fallback:${b!.error}`];
+          errorParts = [`${role(lead)}:${a!.error}`, `${role(other)}:${b!.error}`];
         }
-        if (fallbackUsed) flags.push("fallback");
       }
+      if (fallbackUsed) flags.push("fallback");
       result ??= { error: "timeout" };
 
       const durationMs = Math.max(0, Date.now() - startMs);
 
       if ("error" in result) {
-        if (!errorParts.length) errorParts = [`primary:${result.error}`];
+        if (!errorParts.length) errorParts = [`${role(lead)}:${result.error}`];
         return {
           sourceText,
           translatedText: "",

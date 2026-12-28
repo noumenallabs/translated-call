@@ -1,6 +1,7 @@
 // Sarvam Bulbul v4 Flash HTTP Streaming TTS provider (SPEC 7.5).
 // Linear PCM 24kHz mono with loudness normalization targeting -16 LUFS without clipping.
 // Privacy: never logs synthesized text content.
+import { retryAfterMs } from "./health.ts";
 import { spokenText } from "../prices.ts";
 import type { TtsChunk, TtsProvider } from "./types.ts";
 
@@ -163,7 +164,8 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
       if (!res.ok) {
         // Never include response text or input text in errors. An empty balance may come as 429 rather than 402.
         const empty = (await res.text().catch(() => "")).includes("insufficient_quota");
-        throw new Error(`Sarvam TTS HTTP ${empty ? 402 : res.status}`);
+        const error = new Error(`Sarvam TTS HTTP ${empty ? 402 : res.status}`);
+        throw Object.assign(error, { retryAfterMs: retryAfterMs(res.headers.get("retry-after")) });
       }
 
       const cost = spokenText(text, model);

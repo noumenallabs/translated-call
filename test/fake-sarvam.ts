@@ -67,6 +67,8 @@ export type Fault = {
   delayMs?: number;
   /** Answer with this HTTP status. */
   status?: number;
+  /** Sent as `Retry-After`, in seconds. */
+  retryAfter?: number;
   /** For a voice: the start of it arrives and then the connection breaks. */
   cut?: boolean;
 };
@@ -118,7 +120,10 @@ export function fakeSarvam(translations: FakeTranslations) {
       });
     }
     const status = fault?.status ?? state.refused[url.pathname];
-    if (status) return Response.json({ error: { code: "refused", message: "refused" } }, { status });
+    if (status) {
+      const headers: Record<string, string> = fault?.retryAfter === undefined ? {} : { "retry-after": String(fault.retryAfter) };
+      return Response.json({ error: { code: "refused", message: "refused" } }, { status, headers });
+    }
     if (url.pathname === "/text-to-speech/stream") {
       // Half a second of a 440 Hz tone, in two pieces.
       const pcm = Buffer.alloc(24000);
