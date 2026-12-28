@@ -158,11 +158,11 @@ function withEndings(masked: string, numbers: LockedNumber[], lang: Lang): strin
 }
 
 /**
- * What to say when neither answer is clean. The checks know only so many words, and a good line that is never spoken is
- * the worse mistake, so two translators that don't know of each other and say the same thing are believed over them. The
- * owner is told to check it. When they differ, nobody knows what is right and nothing is spoken.
+ * What to say when neither answer is clean. An answer that may have lost or added a "not" is never said, even when both
+ * have it: the listener could hear the opposite of what was said. On numbers the checks know only so many words, so two
+ * translators that give the same ones are believed over them, and the owner is told to check.
  */
-function pick(a: Attempt, b: Attempt, numbers: LockedNumber[], dst: Lang): { answer: Answer; check?: "check_number" | "check_line" } | null {
+function pick(a: Attempt, b: Attempt, numbers: LockedNumber[], dst: Lang): { answer: Answer; check?: "check_number" } | null {
   const both = [a, b].filter((x): x is Answer => "output" in x);
   // Only added words or another order of prices, as in "2,000 instead of 2,500": the shorter answer adds least.
   const sound = both.filter((x) => x.numbers && x.agrees);
@@ -171,9 +171,8 @@ function pick(a: Attempt, b: Attempt, numbers: LockedNumber[], dst: Lang): { ans
     return { answer: best!, ...(!best!.ordered && both.length < 2 && { check: "check_number" }) };
   }
   const [x, y] = both;
-  if (!x || !y) return null;
-  if (!x.agrees && !y.agrees && (x.numbers || y.numbers)) return { answer: x.numbers ? x : y, check: "check_line" };
-  if (sameNumbersIn(x.output, y.output, numbers, dst)) return { answer: x, check: "check_number" };
+  const kept = x?.agrees ? x : y?.agrees ? y : undefined;
+  if (kept && x && y && sameNumbersIn(x.output, y.output, numbers, dst)) return { answer: kept, check: "check_number" };
   return null;
 }
 

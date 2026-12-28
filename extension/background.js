@@ -600,7 +600,7 @@ function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   if (flags.includes('loop_dropped')) return; // the app hearing itself: nobody spoke
   const has = (flag) => flags.includes(flag);
   const problem = has('failed') ? 'failed'
-    : has('check_number') ? 'check' : has('check_line') ? 'meaning' : '';
+    : has('check_number') ? 'check' : '';
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
   lines = [...lines.filter((other) => other.id !== turnId), line].slice(-3);
@@ -647,9 +647,6 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
       break;
     case 'check_number':
       note('Check the number');
-      break;
-    case 'check_line':
-      note('Check that line');
       break;
     case 'invalid_message':
       // It refused even the start: the program and the extension are from different versions.

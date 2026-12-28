@@ -873,7 +873,7 @@ it("keeps the note about a price up while the next lines go well", async () => {
     translator: {
       translate: async (r) => ({
         sourceText: r.text, translatedText: checked, displayText: checked, numbers: [], durationMs: 1, fallbackUsed: false,
-        flags: r.text.includes("2,500") ? ["check_number" as const] : r.text.includes("not") ? ["check_line" as const] : [],
+        flags: r.text.includes("2,500") ? ["check_number" as const] : [],
       }),
     },
   }));
@@ -884,9 +884,6 @@ it("keeps the note about a price up while the next lines go well", async () => {
   server.hears("stylist", "It is pure silk");
   await until(() => tab.last("state")!.lines.length === 2, "the next line");
   assert.equal(tab.last("state")!.problem, "Check the number");
-  server.hears("stylist", "It is not cotton");
-  await until(() => tab.last("state")!.problem === "Check that line", "the other note");
-  assert.equal(tab.last("state")!.lines.at(-1).problem, "meaning");
 });
 
 it("tells a muted owner that the customer hasn't heard their last line yet", async () => {

@@ -55,7 +55,6 @@ export type SessionStatus =
 
 export type TurnFlag =
   | "check_number"
-  | "check_line"
   | "fallback"
   | "failed"
   | "loop_dropped"
@@ -1856,10 +1855,6 @@ export class CallSession {
     if (priceUnsure && !flags.includes("failed") && !flags.includes("check_number")) flags.push("check_number");
     const hasCheckNumber = flags.includes("check_number");
     const hasFailed = flags.includes("failed");
-
-    if (flags.includes("check_line")) {
-      this.emit({ type: "notice", level: "warn", code: "check_line", message: "Check that this line was understood.", direction });
-    }
 
     if (hasCheckNumber) {
       this.emit({ type: "tick", kind: "check_number" });

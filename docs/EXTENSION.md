@@ -57,9 +57,9 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    that loses a "not" goes to the second translator (`src/meaning.ts`).
    **Lines are passed on, not held** (Hemanth, 28 Dec 2026): there is a person on both sides, and they ask when something isn't clear.
    A price that can be read in two ways is said as it was heard, and the owner is told to check it: they can type it in the chat.
-   When both translators, asked separately, give the same numbers or the same yes or no and only our own check disagrees, the line is
-   said and flagged (`check_number`, `check_line`): word lists can't know every way of saying "not". A line is left out only when a
-   single translator answered and lost something, when the two disagree and neither passes, or when none answered.
+   When both translators, asked separately, give the same numbers and only our own number check disagrees, the line is said and
+   flagged (`check_number`). A line is left out when no answer keeps its yes or no, even if both translators agree: the listener
+   could hear the opposite. It is also left out when a single translator answered and lost a number, or none answered.
    **Nothing is added** (the same day): both engines are told to say only what was said, with nothing for tone or politeness, and
    are not given the shop's words. The speech service gets no word hints either, as it writes a hinted word when the sound is unclear. A translation much longer than its line (`src/added.ts`) goes to the second translator, and the
    shorter one is said. Gemini's voice is kept back until its line is whole, for both sides. Words swapped for others of the same length are not noticed.

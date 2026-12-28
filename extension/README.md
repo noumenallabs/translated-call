@@ -109,7 +109,6 @@ Sarvam dashboard and Google AI Studio.
 | Your internet is slow | Your voice arrives late. Turn off the video, or move closer to the Wi-Fi. |
 | Update the translator | The program and the extension are from different versions. See "Getting a new version". |
 | Didn't catch that. Say it again | Your last sentence brought no words back. |
-| Check that line | It was said, but a "not" may have been lost or added. Make sure they understood. |
 | Translation is off. Switch it on | You are back on a call that was being translated. |
 | Language not available | The service in use doesn't do that language. Choose another, or another model. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
