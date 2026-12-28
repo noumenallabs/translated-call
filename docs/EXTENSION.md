@@ -58,7 +58,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    A price that can be read in two ways is said as it was heard, and the owner is told to check it: they can type it in the chat.
    A line is left out only when no translator gave it with the same numbers and the same yes or no, or none answered.
    **Nothing is added** (the same day): both engines are told to say only what was said, with nothing for tone or politeness, and
-   are not given the shop's words. A translation much longer than its line (`src/added.ts`) goes to the second translator, and the
+   are not given the shop's words. The speech service gets no word hints either, as it writes a hinted word when the sound is unclear. A translation much longer than its line (`src/added.ts`) goes to the second translator, and the
    shorter one is said. A Gemini line like that is translated again by Sarvam from the words heard, so Gemini's voice is kept back
    until its line is whole, for both sides. Words swapped for others of the same length are not noticed.
 9. Sarvam only: when the owner spoke and no words came back, they are told ("Didn't catch that"). When the speech service

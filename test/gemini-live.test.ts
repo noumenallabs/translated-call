@@ -415,9 +415,10 @@ describe("the interpreter model", () => {
     const text = setup.systemInstruction.parts[0].text;
     assert.match(text, /speaking English\. Say exactly what was said in everyday spoken Hindi: every part of it, and nothing that was not said/);
     assert.match(text, /a man/);
-    assert.doesNotMatch(text, /shopkeeper|warm|जी|zari/);
+    assert.doesNotMatch(text, /shop words/); // a list of them is something the model can recite
 
     const ws = g.sockets[0]!.ws;
+    assert.doesNotMatch(text, /shopkeeper|warm|जी|zari/);
     g.say(ws, { inputTranscription: { text: "one" } });
     g.say(ws, g.audio(loud));
     g.say(ws, { generationComplete: true });
