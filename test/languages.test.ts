@@ -11,7 +11,6 @@ import {
   sttCode,
 } from "../src/languages.ts";
 import { systemPrompt } from "../src/prompt.ts";
-import { isSayAgain } from "../src/say-again.ts";
 import { CallSession, type ServerEvent } from "../src/session.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
 import { createTranslator } from "../src/vendors/translator.ts";
@@ -66,14 +65,6 @@ test("every owner and customer pair works both ways, each side in its own langua
   }
 });
 
-test("each greeting teaches a phrase that the say-again matcher accepts", () => {
-  for (const lang of CUSTOMER_LANGS) {
-    const phrase = /'([^']+)'/.exec(CUSTOMER_LINES[lang].greeting)?.[1];
-    assert.ok(phrase, lang);
-    assert.equal(isSayAgain(phrase).matched, true, lang);
-  }
-});
-
 test("fixed lines read cleanly with and without a name", () => {
   for (const lang of CUSTOMER_LANGS) {
     for (const template of Object.values(CUSTOMER_LINES[lang])) {
@@ -114,7 +105,7 @@ test("the greeting promises nothing is saved only when that is confirmed", async
     assert.notEqual(google, CUSTOMER_LINES[lang].greeting, `${lang}: Google wins over the promise`);
     assert.ok(without.length < CUSTOMER_LINES[lang].greeting.length, `${lang}: promise left out`);
     assert.ok(!/\s{2,}/.test(without), `${lang}: no double spaces`);
-    assert.ok(/'[^']+'/.test(without), `${lang}: still teaches the say-again phrase`);
+    assert.ok(/'[^']+'/.test(without), `${lang}: still says how to ask to hear it again`);
   }
 });
 

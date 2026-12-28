@@ -34,8 +34,8 @@ See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer c
 |---|---|
 | `extension/` | The Chrome extension |
 | `src/server.ts` | The server on the owner's computer. Listens on `127.0.0.1:8080` and accepts only this extension |
-| `src/session.ts` | One call: turn-taking, "say again", echo guard |
-| `src/languages.ts` | Languages, voices and "say again" phrases |
+| `src/session.ts` | One call: turn-taking, echo guard |
+| `src/languages.ts` | Languages, voices and fixed lines |
 | `src/numbers.ts` | Keeps prices and sizes intact |
 | `src/vendors/`, `src/candidates/` | Speech and translation services, and mocks of them |
 | `config/store.example.json` | Voices, speaking speeds, words to keep untranslated |

@@ -9,6 +9,7 @@ import {
   restoreNumbers,
   type LockedNumber,
 } from "../numbers.ts";
+import { addsWords } from "../added.ts";
 import { sameAnswer } from "../meaning.ts";
 import type { TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
@@ -24,10 +25,11 @@ export type CreateTranslatorOptions = {
   storeWords?: string[];
 };
 
-/** `agrees`: it says no where the line does, and only there. */
-type Attempt = { output: string; agrees: boolean } | { error: string };
+/** `agrees`: no lost or added "not". `adds`: it says much more than the line. */
+type Answer = { output: string; agrees: boolean; adds: boolean };
+type Attempt = Answer | { error: string };
 
-const isGood = (a: Attempt | null): a is { output: string; agrees: boolean } => !!a && "output" in a && a.agrees;
+const isGood = (a: Attempt | null): a is Answer => !!a && "output" in a && a.agrees && !a.adds;
 
 /** The answer, or null when it takes longer than `ms`. */
 async function within(answer: Promise<Attempt>, ms: number): Promise<Attempt | null> {
@@ -195,7 +197,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
           const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(input.text, numbers) } : input, left, signal);
           const output = plain ? maskAgain(reply, numbers) : reply;
           if (!checkNumbers(output, numbers, masked, req.src, req.dst)) return { error: "numbers_changed" };
-          return { output, agrees: sameAnswer(masked, output, req.src, req.dst) };
+          return { output, agrees: sameAnswer(masked, output, req.src, req.dst), adds: addsWords(masked, output, req.src, req.dst) };
         } catch (err) {
           return { error: err instanceof Error ? err.message : "translation_error" };
         }
@@ -212,7 +214,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       const sameSarvamAccount = primary.name.startsWith("sarvam-") && fallback?.name.startsWith("sarvam-");
       const exhausted = result && "error" in result && result.error === "http_402";
       if (fallback && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
-        // Slow, failed, or it may have lost a "not": ask the other one too, and take the first good answer.
+        // Slow, failed, or it may have lost a "not" or added words: ask the other one too, and take the first good answer.
         const second = attempt(fallback, signalFor(secondController));
         const answers = await firstGood([first, second]);
         result = answers.find(isGood) ?? null;
@@ -223,9 +225,10 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         }
         if (!result) {
           const [a, b] = answers as Attempt[];
-          fallbackUsed = true;
-          // Neither answer passed the meaning check.
-          result = "output" in a ? a : b;
+          // Added words don't hold a line, as the people on the call can ask each other: the shorter answer adds least.
+          const spoken = [a, b].filter((x): x is Answer => "output" in x && x.agrees).sort((x, y) => x.output.length - y.output.length);
+          result = spoken[0] ?? ("output" in a ? a : b);
+          fallbackUsed = !(spoken.length && result === a);
           errorParts = [`primary:${"error" in a ? a.error : "meaning_changed"}`, `fallback:${"error" in b ? b.error : "meaning_changed"}`];
         }
         if (fallbackUsed) flags.push("fallback");

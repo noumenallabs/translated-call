@@ -160,11 +160,12 @@ describe("CallSession with a live engine", () => {
     g.say(ws, g.audio(loud));
     await until(() => events.some((e) => e.type === "turn.final"));
 
-    const voice = events.filter((e) => e.type === "tts.audio").filter((e) => !e.isGreeting);
-    // The price came out wrong, so only the closing silence reaches the customer.
-    assert.deepEqual(voice.map((e) => [e.direction, e.isFinal]), [["shopper", true]]);
-    assert.ok(events.some((e) => e.type === "tick" && e.kind === "alert"));
-    assert.ok(events.some((e) => e.type === "notice" && e.reason === "number"));
+    // The price came out wrong. None of that voice is played: the words heard go to the other translator, and nobody
+    // is asked to say them again.
+    const voice = () => events.filter((e) => e.type === "tts.audio").filter((e) => !e.isGreeting);
+    await until(() => voice().some((e) => e.isFinal));
+    assert.ok(voice().every((e) => e.direction === "shopper" && e.text?.includes("1,500")), JSON.stringify(voice().map((e) => e.text)));
+    assert.ok(!events.some((e) => e.type === "notice" && e.code === "translation_failed"));
 
     // A right price is played once it has been checked.
     events.length = 0;
@@ -182,9 +183,7 @@ describe("CallSession with a live engine", () => {
     g.say(ws, { outputTranscription: { text: "500 रुपये दीजिए" } });
     g.say(ws, g.audio(loud));
     await until(() => events.some((e) => e.type === "turn.final"));
-    assert.deepEqual(events.filter((e) => e.type === "tts.audio").map((e) => e.isFinal), [true]);
-    assert.ok(events.some((e) => e.type === "notice" && e.reason === "meaning"));
-    assert.ok(!events.some((e) => e.type === "notice" && e.reason === "number"));
+    assert.ok(events.some((e) => e.type === "turn.final" && e.sourceText === "Do not pay 500" && e.translatedText !== "500 रुपये दीजिए"));
 
     // Pausing closes both Gemini sessions; resuming opens new ones.
     await session.handleMessage({ type: "call.pause", paused: true });
@@ -413,11 +412,12 @@ describe("the interpreter model", () => {
     assert.deepEqual(setup.realtimeInputConfig, { automaticActivityDetection: { disabled: true } });
     assert.equal(setup.generationConfig.translationConfig, undefined);
     const text = setup.systemInstruction.parts[0].text;
-    assert.match(text, /speaking English\. Say the same thing in everyday spoken Hindi/);
+    assert.match(text, /speaking English\. Say exactly what was said in everyday spoken Hindi: every part of it, and nothing that was not said/);
     assert.match(text, /a man/);
     assert.doesNotMatch(text, /shop words/); // a list of them is something the model can recite
 
     const ws = g.sockets[0]!.ws;
+    assert.doesNotMatch(text, /shopkeeper|warm|जी|zari/);
     g.say(ws, { inputTranscription: { text: "one" } });
     g.say(ws, g.audio(loud));
     g.say(ws, { generationComplete: true });

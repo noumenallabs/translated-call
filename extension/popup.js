@@ -77,15 +77,14 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
 .warn .who,.warn .note{color:#ffd279}
 `;
   const WHY = {
-    owner: { price: 'The price was not clear. Say it again.', failed: 'Say it again.', voice: 'The voice failed. Say it again.', check: 'Check the number.' },
-    customer: { price: 'The price was not clear. Ask them again.', failed: 'Not translated. Ask them again.', voice: 'The voice failed. Ask them again.', check: 'Check the number.' },
+    owner: { failed: 'Say it another way.', voice: 'The voice failed. Say it again.', check: 'Check the number. You can type it in the chat.' },
+    customer: { failed: 'Not translated. Ask them again.', voice: 'The voice failed. Ask them again.', check: 'Check the number.' },
   };
 
   /** What one line of the subtitles says. The owner reads their own language first. */
   function words({ who, heard, said, back, problem }) {
     const name = who === 'owner' ? 'You' : 'Customer';
-    if (problem === 'repeat') return { name, main: 'Asked to hear it again' };
-    const lost = problem === 'price' || problem === 'failed' || problem === 'voice';
+    const lost = problem === 'failed' || problem === 'voice';
     const why = WHY[who][problem];
     // Not translated back: what was spoken is shown as it is. Nothing yet while that is still on its way.
     const under = who === 'owner' ? back !== undefined && (back || said) && `Customer hears: “${back || said}”`

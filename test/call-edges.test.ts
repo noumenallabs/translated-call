@@ -33,7 +33,7 @@ async function call(opts: { holdMs?: number; delayMs?: number; now?: () => numbe
         name: "same", kind: "llm", unavailable: () => null,
         translate: async (x) => {
           await sleep(opts.delayMs ?? 0);
-          return `अनुवाद ${x.text}`;
+          return `अनुवाद ${x.src === "te" ? "(te) " : ""}${x.text}`;
         },
       },
     }),
@@ -89,21 +89,22 @@ describe("a price cut in two by a pause", () => {
   }
 
   for (const direction of ["stylist", "shopper"] as const) {
-    it(`is not spoken, whichever side said it (${direction})`, async () => {
+    it(`is said as it was heard, whichever side said it, and the owner is told to check it (${direction})`, async () => {
       const t = await call({ holdMs: 100 });
       t.hears("इसका दाम पंद्रह", direction);
       await sleep(20);
       t.hears("सौ", direction);
       await sleep(250);
-      assert.deepEqual(t.lines().map((l) => [l.translatedText, l.flags]), [["", ["price_unclear"]]]);
-      assert.equal(t.events.some((e) => e.type === "tts.audio"), false);
+      assert.deepEqual(t.lines().map((l) => [l.translatedText, l.flags]), [["अनुवाद इसका दाम 15, 100", ["check_number"]]]);
+      assert.equal(t.events.some((e) => e.type === "tts.audio"), true);
+      assert.equal(t.events.some((e) => e.type === "notice" && e.code === "check_number"), true);
       await t.session.dispose();
     });
   }
 });
 
 describe("lines that wait behind a slow one", () => {
-  it("keeps the clear ones when one of them has an unclear price", async () => {
+  it("are all said, also the one with an unclear price", async () => {
     const t = await call({ delayMs: 80 });
     for (const line of ["We have it in red.", "The price is four five.", "Delivery is free."]) {
       t.hears(line);
@@ -111,8 +112,8 @@ describe("lines that wait behind a slow one", () => {
     }
     await sleep(400);
     const spoken = t.lines().filter((l) => l.translatedText).map((l) => l.sourceText);
-    assert.deepEqual(spoken, ["We have it in red.", "Delivery is free."]);
-    assert.deepEqual(t.lines().filter((l) => l.flags.includes("price_unclear")).map((l) => l.sourceText), ["The price is four five."]);
+    assert.deepEqual(spoken, ["We have it in red.", "The price is four five.", "Delivery is free."]);
+    assert.deepEqual(t.lines().filter((l) => l.flags.includes("check_number")).map((l) => l.sourceText), ["The price is four five."]);
     await t.session.dispose();
   });
 });
@@ -201,5 +202,21 @@ describe("the speech service", () => {
     await sleep(1000);
     assert.equal(events.filter((e) => e.type === "final").length, 1);
     stream.close();
+  });
+});
+
+describe("lines that wait behind a slow one", () => {
+  it("keep the language they were heard in, and aren't merged across languages", async () => {
+    const t = await call({ delayMs: 40 });
+    const says = (text: string, language: string) => t.listeners.stylist!({ type: "final", direction: "stylist", text, language });
+    says("This is silk.", "en-IN");
+    says("It is red.", "en-IN");
+    says("ఇది ఎరుపు.", "te-IN");
+    says("It is new.", "en-IN");
+    await sleep(300);
+    assert.deepEqual(t.lines().map((l) => [l.srcLang, l.translatedText]), [
+      ["en", "अनुवाद This is silk."], ["en", "अनुवाद It is red."], ["te", "अनुवाद (te) ఇది ఎరుపు."], ["en", "अनुवाद It is new."],
+    ]);
+    await t.session.dispose();
   });
 });

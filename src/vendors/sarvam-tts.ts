@@ -152,6 +152,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
           output_audio_codec: "linear16",
           speech_sample_rate: sampleRate,
           pace: clampPace(pace),
+          temperature: 0.2, // reads what is written: higher is livelier, with sounds of its own
           enable_preprocessing: true, // says "₹2,500" and dates as words
         }),
         signal,

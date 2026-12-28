@@ -69,7 +69,7 @@ export type MeasureOptions = {
 };
 
 const PAUSE_MS = 700;
-const UNSPOKEN = new Set<string>(["failed", "price_unclear", "loop_dropped", "say_again", "voice_failed"]);
+const UNSPOKEN = new Set<string>(["failed", "loop_dropped", "voice_failed"]);
 
 /** Whether what was spoken has the numbers of the line: none missing, none changed, none added. */
 export function sameNumbers(line: ScoreLine, said: string): boolean {
@@ -179,7 +179,9 @@ export async function measure(opts: MeasureOptions): Promise<Measured[]> {
         row.told = [...new Set(told.map((n) => (n.reason ? `${n.code} (${n.reason})` : n.code)))].join(", ");
         const quiet = turns().some((t) => !heardVoices.has(t.turnId));
         if (row.said) {
-          row.outcome = sameNumbers(line, row.said) ? "right" : quiet && told.length ? "held back" : "wrong number";
+          // A price that can be read in two ways is said as it was heard, and has to come with a word to the owner.
+          const flagged = line.kind === "unclear" && told.some((n) => n.code === "check_number");
+          row.outcome = flagged || sameNumbers(line, row.said) ? "right" : quiet && told.length ? "held back" : "wrong number";
           // Part of the line was held back, and what was spoken has a number the line doesn't: that is wrong all the same.
           if (row.outcome === "held back" && addsNumber(line, row.said)) row.outcome = "wrong number";
           const first = voices()[0]!;
@@ -247,7 +249,6 @@ export function addJudged(results: Measured[], sheets: string[]): Measured[] {
 
 export function report(results: Measured[]): string {
   const count = (f: (r: Measured) => unknown) => results.filter(f).length;
-  // A price that can be read in two ways should be held back.
   const clear = results.filter((r) => r.kind !== "unclear");
   const heldGood = clear.filter((r) => r.outcome === "held back").length;
   const delays = results.flatMap((r) => (r.delayMs === null ? [] : [r.delayMs])).sort((a, b) => a - b);

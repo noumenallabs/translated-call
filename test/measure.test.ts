@@ -64,15 +64,13 @@ describe("measuring", () => {
     const cases: Array<[id: string, heard: string, translation: string | null]> = [
       ["te001", byId("te001").text, "इस साड़ी की कीमत # है।"],
       ["te002", "దీని చివరి ధర నాలుగు వందల యాభై రూపాయలు అండి.", "इसकी आखिरी कीमत # है।"], // misheard: 450, not 650
-      [of("unclear", "te").id, of("unclear", "te").text, "इस साड़ी की कीमत # है।"],
+      [of("unclear", "te").id, of("unclear", "te").text, "इस साड़ी की कीमत # # है।"],
       [of("no", "te").id, of("no", "te").text, "यह शुद्ध सिल्क है।"], // the "not" is gone
       [of("no", "hi").id, of("no", "hi").text, "నాకు ఈ రంగు నచ్చలేదు."],
       [of("talk", "hi").id, "", null], // the speech service hears nothing
     ];
     const key = (text: string, lang: "te" | "hi") => {
-      const { masked, doubts } = lockNumbers(text, lang);
-      const clear = doubts ? `${text.slice(0, doubts[0].start)}#${text.slice(doubts[0].end)}` : masked;
-      return clear.replace(/⟦N\d+⟧/g, "#");
+      return lockNumbers(text, lang).masked.replace(/⟦N\d+⟧/g, "#");
     };
     fake = fakeSarvam(Object.fromEntries(cases.flatMap(([id, heard, translation]) => (translation ? [[key(heard, byId(id).lang), translation]] : []))));
     const waiting: Record<string, string[]> = { "te-IN": [], "hi-IN": [] };
@@ -89,13 +87,13 @@ describe("measuring", () => {
     assert.deepEqual(got, {
       te001: ["right", ""],
       te002: ["wrong number", ""],
-      [of("unclear", "te").id]: ["held back", "price_unclear"],
+      [of("unclear", "te").id]: ["right", "check_number"],
       [of("no", "te").id]: ["held back", "translation_failed (meaning)"],
       [of("no", "hi").id]: ["right", ""],
       [of("talk", "hi").id]: ["lost", ""],
     });
     const sheet = readFileSync(join(dir, "out", "judge.csv"), "utf8");
-    assert.equal(sheet.trim().split("\n").length, 4, "the three spoken lines and a heading");
+    assert.equal(sheet.trim().split("\n").length, 5, "the four spoken lines and a heading");
     const answered = sheet.replace(/,,,$/gm, ",yes,no,").replace(/^(te001.*),yes,no,$/m, "$1,yes,yes,");
     const judged = addJudged(results, [answered, sheet.replace(/,,,$/gm, ",yes,no,")]);
     assert.deepEqual(judged.filter((r) => r.reversed).map((r) => r.id), ["te001"]);

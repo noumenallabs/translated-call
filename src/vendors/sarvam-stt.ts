@@ -12,7 +12,8 @@ const DEFAULT_SOFT_FLUSH_MS = 6000;
 const DEFAULT_PAUSE_FLUSH_MS = 250;
 const DEFAULT_HARD_CAP_MS = 12000;
 const DEFAULT_RECONNECT_DELAY_MS = 1000;
-const DEFAULT_REPLAY_BUFFER_MS = 3000;
+/** A whole line, up to where it is cut: with less, one that a drop interrupts would lose its first words. */
+const DEFAULT_REPLAY_BUFFER_MS = DEFAULT_HARD_CAP_MS;
 const DEFAULT_KEEPALIVE_MS = 25000;
 const DEFAULT_SILENCE_RMS_THRESHOLD = 300;
 const DEFAULT_SILENCE_MS = 600;
