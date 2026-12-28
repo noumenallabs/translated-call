@@ -543,7 +543,7 @@ function fromServer(m) {
       } else {
         call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
       }
-      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped' || f === 'price_unclear')) note('');
+      if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped')) note('');
       show();
       break;
     case 'turn.back':
@@ -564,7 +564,7 @@ function fromServer(m) {
 function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   if (flags.includes('loop_dropped')) return; // the app hearing itself: nobody spoke
   const has = (flag) => flags.includes(flag);
-  const problem = has('price_unclear') ? 'price' : has('failed') ? 'failed'
+  const problem = has('failed') ? 'failed'
     : has('say_again') ? 'repeat' : has('check_number') ? 'check' : '';
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
@@ -603,9 +603,6 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
       break;
     case 'not_heard':
       note("Didn't catch that. Say it again");
-      break;
-    case 'price_unclear':
-      note(direction === 'shopper' ? 'Price not clear. Ask them again' : 'Not said. Say the price again');
       break;
     case 'check_number':
       note('Check the number');

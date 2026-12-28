@@ -405,7 +405,6 @@ describe("the interpreter model", () => {
       target: "hi",
       speaker: "stylist",
       speakerGender: "male",
-      storeWords: ["zari"],
       onEvent: (e) => events.push(e),
     });
     await until(() => g.sockets[0]?.received.length === 1);
@@ -414,9 +413,9 @@ describe("the interpreter model", () => {
     assert.deepEqual(setup.realtimeInputConfig, { automaticActivityDetection: { disabled: true } });
     assert.equal(setup.generationConfig.translationConfig, undefined);
     const text = setup.systemInstruction.parts[0].text;
-    assert.match(text, /speaking English\. Say the same thing in everyday spoken Hindi/);
+    assert.match(text, /speaking English\. Say exactly what was said in everyday spoken Hindi: every part of it, and nothing that was not said/);
     assert.match(text, /a man/);
-    assert.match(text, /zari/);
+    assert.doesNotMatch(text, /shopkeeper|warm|जी|zari/);
 
     const ws = g.sockets[0]!.ws;
     g.say(ws, { inputTranscription: { text: "one" } });

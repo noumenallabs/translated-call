@@ -959,13 +959,13 @@ describe("whole lines and unclear prices", () => {
     await session.dispose();
   });
 
-  it("does not speak a price that can be read in two ways", async () => {
+  it("says a price that can be read in two ways as it was heard, and tells the owner to check it", async () => {
     const { session, events } = makeSession();
     await session.handleMessage({ type: "call.start" });
     await session.handleMessage({ type: "demo.inject", direction: "stylist", text: "దీని చివరి ధర ఫోర్ ఫైవ్" });
-    assert.deepEqual(spoken(events)[0].flags, ["price_unclear"]);
-    assert.ok(events.some((e) => e.type === "notice" && e.code === "price_unclear"));
-    assert.equal(events.some((e) => e.type === "tts.audio"), false);
+    assert.ok(spoken(events)[0].flags.includes("check_number"));
+    assert.ok(events.some((e) => e.type === "notice" && e.code === "check_number"));
+    assert.equal(events.some((e) => e.type === "tts.audio"), true);
     await session.dispose();
   });
 });

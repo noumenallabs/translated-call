@@ -7,7 +7,7 @@ with a pause in the middle, prices that can be heard in two ways, lines with a "
 
 | What | Has to be |
 |---|---|
-| Wrong prices or numbers spoken | 0 |
+| Wrong prices or numbers spoken (one that can be heard in two ways may be said as heard, if the owner is told) | 0 |
 | Meaning reversed | 0 |
 | Meaning kept | 95 in 100 |
 | Clear lines held back | under 5 in 100 |

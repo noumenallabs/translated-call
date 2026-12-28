@@ -13,6 +13,7 @@ import {
   type TurnMetrics,
 } from "./metrics.ts";
 import { checkNumbers, type LockedNumber, lockNumbers, normKey, sameReadNumbers } from "./numbers.ts";
+import { addsWords } from "./added.ts";
 import { sameAnswer } from "./meaning.ts";
 import {
   CUSTOMER_LINES,
@@ -58,8 +59,7 @@ export type TurnFlag =
   | "failed"
   | "say_again"
   | "loop_dropped"
-  | "voice_failed"
-  | "price_unclear";
+  | "voice_failed";
 
 /** The popup's name for the speech to text, translation and speech pipeline, as a choice beside the live models. */
 export const SARVAM_MODEL = "sarvam";
@@ -236,9 +236,6 @@ type LiveLine = {
   play: (chunk: { pcm16: Buffer; sampleRate: number; isFinal: boolean }) => void;
   /** Gives the listener's voice queue back. */
   done: () => void;
-  /** Owner-bound voice waits until enough of what was heard is known to tell it from an echo. */
-  checked: boolean;
-  played: number;
 };
 
 /** Words of a transcript, for comparing lines across the two sides. A number, in digits or words, is one word. */
@@ -358,7 +355,7 @@ const MAX_PIECES = 4;
 
 type HeldLine = { text: string; lang: Lang; pieces: number; unclear: boolean; timer?: NodeJS.Timeout };
 
-/** A whole line waiting to be translated. `unclear`: a pause cut a price in it, and it is not to be guessed. */
+/** A whole line waiting to be translated. `unclear`: a pause cut a price in it. It is said as heard, and the owner is told to check it. */
 type WaitingLine = { text: string; unclear: boolean };
 
 /** Speech this loud (16-bit RMS), this much of it, should come back as words. */
@@ -520,7 +517,7 @@ export class CallSession {
    */
   private async sayBack(turn: Extract<ServerEvent, { type: "turn.final" }>): Promise<void> {
     if (!this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
-    if (turn.flags.some((f) => f === "failed" || f === "loop_dropped" || f === "say_again" || f === "price_unclear")) return;
+    if (turn.flags.some((f) => f === "failed" || f === "loop_dropped" || f === "say_again")) return;
     const gen = this.callGen;
     const abort = new AbortController(); // ending the call or Stop Voice cancels it with the others
     this.activeTranslateAborts.add(abort);
@@ -624,7 +621,6 @@ export class CallSession {
       target: dst,
       speaker: direction,
       speakerGender: direction === "shopper" ? this.shopperGender : this.stylistGender,
-      storeWords: this.store.storeWords,
       model: this.liveModel,
       onEvent: (ev) => this.handleLiveEvent(direction, ev, gen),
     });
@@ -754,11 +750,6 @@ export class CallSession {
     if (ev.type === "retract") {
       if (!line) return;
       delete this.liveLines[direction];
-      // Close whatever of it was already playing.
-      if (line.played && line.voiceGen === this.voiceGen) {
-        const sampleRate = line.chunks[0]!.sampleRate;
-        line.play({ pcm16: Buffer.alloc(Math.round(sampleRate / 100) * 2), sampleRate, isFinal: true });
-      }
       line.done();
       this.status = "listening";
       this.emitState();
@@ -774,8 +765,6 @@ export class CallSession {
           startedMs: this.now(),
           voiceGen: this.voiceGen,
           chunks: [],
-          checked: false,
-          played: 0,
           ...this.queueLiveVoice(`${this.callId}-t${seq}`, listener, dstLang, this.voiceGen, gen),
         };
         this.liveLines[direction] = line;
@@ -785,19 +774,8 @@ export class CallSession {
       // Stop Voice silences the rest of the line that was playing.
       if (line.voiceGen !== this.voiceGen) return;
       line.chunks.push({ pcm16: ev.pcm16, sampleRate: ev.sampleRate, isFinal: false });
-      // The customer must never hear a wrong price, and the transcript can trail the voice,
-      // so their line is kept back until it is complete and checked. The owner's starts once
-      // enough words are heard to know it isn't an echo.
-      // A start that sounds like an echo is held, not dropped: the speaker may go on to say something new,
-      // and the line is judged again as it grows and once more when it ends.
-      if (listener === "stylist") {
-        if (!line.checked && wordsOf(ev.sourceText).length >= ECHO_CHECK_WORDS && !this.isLiveEcho(direction, ev.sourceText, line.startedMs)) {
-          line.checked = true;
-        }
-        if (line.checked) {
-          while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
-        }
-      }
+      // Neither side may hear a wrong price or words nobody said, and the transcript can trail the voice, so a
+      // line is kept back until it is complete and checked.
       return;
     }
 
@@ -840,20 +818,24 @@ export class CallSession {
       this.emitState();
       return;
     }
+    // It said more than it heard. The words that were heard are translated by Sarvam instead, so nobody has to repeat them.
+    const adds = !!translatedText && addsWords(sourceText, translatedText, srcLang, dstLang);
+    if (adds && this.pipeline && sourceText.trim()) {
+      line.done();
+      if (!stopped) void this.processFinalTurn(direction, sourceText.trim(), gen);
+      return;
+    }
     const voiceMs = (line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0) / sampleRate) * 1000;
     this.rememberLine(direction, "said", sourceText);
-    // The owner's voice has been playing since the line began; the customer's starts now.
-    this.rememberLine(listener, "played", translatedText, voiceMs, listener === "stylist" ? line.startedMs : undefined);
+    this.rememberLine(listener, "played", translatedText, voiceMs);
     // The engine cannot lock numbers, so compare what was heard with what was said.
     const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
+    const wrongMeaning = adds || (listener === "shopper" && !!translatedText && !sameAnswer(sourceText, translatedText, srcLang, dstLang));
     // A line for the customer that has no transcript can't be checked.
-    const wrongMeaning = listener === "shopper" && !!translatedText && !sameAnswer(sourceText, translatedText, srcLang, dstLang);
-    const blocked = listener === "shopper" && (wrong || wrongMeaning || !translatedText);
+    const blocked = wrongMeaning || (listener === "shopper" && (wrong || !translatedText));
     const flags: TurnFlag[] = blocked ? (wrong ? ["check_number", "failed"] : ["failed"]) : wrong ? ["check_number"] : [];
     if (!stopped) {
-      if (listener === "shopper" && !blocked) line.chunks.forEach(line.play);
-      // A short owner-bound line ends before enough words were heard to check it.
-      if (listener === "stylist") while (line.played < line.chunks.length) line.play(line.chunks[line.played++]!);
+      if (!blocked) line.chunks.forEach(line.play);
       // Close the voice the client has queued under this turnId.
       const silence = Buffer.alloc(Math.round(sampleRate / 100) * 2);
       const closing = { pcm16: silence, sampleRate, isFinal: true };
@@ -1713,39 +1695,9 @@ export class CallSession {
       }
     }
 
-    // A price that can be read in two ways, like "four five", is not spoken: the owner is told to have it said again.
-    if (unclear || lockNumbers(sourceText, srcLang).doubts?.length) {
-      this.turnMetrics.push({
-        type: "turn",
-        callId: this.callId,
-        seq,
-        direction,
-        timings: { totalMs: this.now() - turnStartMs },
-        flagged: true,
-        numberFlag: true,
-        failed: true,
-        fallbackUsed: false,
-      });
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({ type: "notice", level: "warn", code: "price_unclear", message: "The price was not clear, so nothing was said.", direction });
-      this.emit({
-        type: "turn.final",
-        turnId,
-        seq,
-        direction,
-        srcLang,
-        dstLang,
-        sourceText,
-        translatedText: "",
-        displayText: "",
-        numbers: [],
-        flags: ["price_unclear"],
-        durationMs: this.now() - turnStartMs,
-        fallbackUsed: false,
-        ts: this.now(),
-      });
-      return;
-    }
+    // A price that can be read in two ways, like "four five", is said as it was heard. The owner is told to check it,
+    // and can type it in the chat: the two people sort it out, so nobody is made to repeat a line.
+    const priceUnsure = unclear || !!lockNumbers(sourceText, srcLang).doubts?.length;
 
     // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
     if (direction === "stylist") {
@@ -1837,6 +1789,7 @@ export class CallSession {
 
     const translateMs = this.now() - translateStart;
     const flags: TurnFlag[] = [...result.flags];
+    if (priceUnsure && !flags.includes("failed") && !flags.includes("check_number")) flags.push("check_number");
     const hasCheckNumber = flags.includes("check_number");
     const hasFailed = flags.includes("failed");
 

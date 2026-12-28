@@ -89,21 +89,22 @@ describe("a price cut in two by a pause", () => {
   }
 
   for (const direction of ["stylist", "shopper"] as const) {
-    it(`is not spoken, whichever side said it (${direction})`, async () => {
+    it(`is said as it was heard, whichever side said it, and the owner is told to check it (${direction})`, async () => {
       const t = await call({ holdMs: 100 });
       t.hears("इसका दाम पंद्रह", direction);
       await sleep(20);
       t.hears("सौ", direction);
       await sleep(250);
-      assert.deepEqual(t.lines().map((l) => [l.translatedText, l.flags]), [["", ["price_unclear"]]]);
-      assert.equal(t.events.some((e) => e.type === "tts.audio"), false);
+      assert.deepEqual(t.lines().map((l) => [l.translatedText, l.flags]), [["अनुवाद इसका दाम 15, 100", ["check_number"]]]);
+      assert.equal(t.events.some((e) => e.type === "tts.audio"), true);
+      assert.equal(t.events.some((e) => e.type === "notice" && e.code === "check_number"), true);
       await t.session.dispose();
     });
   }
 });
 
 describe("lines that wait behind a slow one", () => {
-  it("keeps the clear ones when one of them has an unclear price", async () => {
+  it("are all said, also the one with an unclear price", async () => {
     const t = await call({ delayMs: 80 });
     for (const line of ["We have it in red.", "The price is four five.", "Delivery is free."]) {
       t.hears(line);
@@ -111,8 +112,8 @@ describe("lines that wait behind a slow one", () => {
     }
     await sleep(400);
     const spoken = t.lines().filter((l) => l.translatedText).map((l) => l.sourceText);
-    assert.deepEqual(spoken, ["We have it in red.", "Delivery is free."]);
-    assert.deepEqual(t.lines().filter((l) => l.flags.includes("price_unclear")).map((l) => l.sourceText), ["The price is four five."]);
+    assert.deepEqual(spoken, ["We have it in red.", "The price is four five.", "Delivery is free."]);
+    assert.deepEqual(t.lines().filter((l) => l.flags.includes("check_number")).map((l) => l.sourceText), ["The price is four five."]);
     await t.session.dispose();
   });
 });

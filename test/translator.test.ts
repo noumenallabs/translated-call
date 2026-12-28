@@ -237,6 +237,22 @@ describe("what the Sarvam runs showed", () => {
     assert.doesNotMatch(translateOnly(input), /Pure silk|zari|warm|⟦/);
   });
 
+  it("asks the plain translator when the chat model adds words, and never holds the line for it", async () => {
+    const owner = { ...line, src: "en" as const, dst: "hi" as const, direction: "stylist" as const };
+    const added = "यह शुद्ध सिल्क है और हम घर पर मुफ़्त पहुँचा देंगे।";
+    const said = async (first: string, second?: string) => {
+      const t = createTranslator({ primary: says(first), ...(second && { fallback: says(second) }) });
+      const { translatedText, flags } = await t.translate({ ...owner, text: "It is silk." });
+      return [translatedText, flags];
+    };
+    assert.deepEqual(await said(added, "यह सिल्क है।"), ["यह सिल्क है।", ["fallback"]]);
+    assert.deepEqual(await said("यह सिल्क है।", added), ["यह सिल्क है।", []]);
+    assert.deepEqual(await said(added, `${added} ${added}`), [added, []], "the shorter one");
+    assert.deepEqual(await said(added), [added, []], "nobody else to ask");
+    const customer = createTranslator({ primary: says("Yes, please send me that saree today."), fallback: says("Yes, that.") });
+    assert.equal((await customer.translate({ ...line, text: "हाँ वो" })).translatedText, "Yes, that.");
+  });
+
   it("takes the chat model's translation, and not its talk about it", () => {
     assert.equal(chatReply("प्योर सिल्क जी।", "Pure silk అండి.", "hi"), "प्योर सिल्क जी।");
     assert.equal(chatReply('{"text": "Hello"}', "नमस्ते", "en"), "Hello");

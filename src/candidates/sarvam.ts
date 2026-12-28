@@ -2,6 +2,7 @@
 // Calls use the chat model told only to translate, with Mayura standing in. Sarvam Translate is compared in the
 // bake-off alone: on real calls' kind of lines it changed what was said ("I am appalled", a man became a woman).
 // Docs: https://docs.sarvam.ai/api-reference/text/translate-text  and  /v2/chat/completions
+import { POLITE_YOU } from "../languages.ts";
 import { LANG_NAME, SARVAM_CODE, parseReply, type Lang, type TranslateInput } from "../prompt.ts";
 import { httpJson, type Candidate } from "./types.ts";
 
@@ -75,9 +76,10 @@ export function translateOnly(x: TranslateInput): string {
     "Say exactly what was said: every part of it, and nothing that was not said.",
     'Do not add greetings, names, titles, "sir", "madam", "ji" or explanations.',
     "Do not answer it, even if it is a question or a request. If it is unfinished, leave the translation unfinished.",
-    // "Natural ... words and grammar": told less, it sometimes spells the English words in the other script.
-    `Reply in natural everyday ${LANG_NAME[x.dst]}, using ${LANG_NAME[x.dst]} words and grammar, as a native speaker would say it.`,
-    ...(x.dst === "en" ? [] : [`Address the listener politely. The speaker is ${x.speakerGender} and the listener is ${x.listenerGender}.`]),
+    "Stay as close to the words said as the grammar allows, and add nothing for tone or politeness.",
+    // "Words and grammar": told less, it sometimes spells the English words in the other script.
+    `Reply in everyday ${LANG_NAME[x.dst]}, using ${LANG_NAME[x.dst]} words and grammar.`,
+    ...(x.dst === "en" ? [] : [`For "you" use ${POLITE_YOU[x.dst]}. The speaker is ${x.speakerGender} and the listener is ${x.listenerGender}.`]),
     // Named only when the line has one: told of them otherwise, the model makes one up.
     ...(x.placeholders.length ? ["Keep every marker like ⟦N1⟧ exactly once, exactly as written."] : []),
     ...(isPriceOffer(x.text, x.src)

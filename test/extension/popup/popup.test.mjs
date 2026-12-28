@@ -179,7 +179,7 @@ test('subtitles', async () => {
     popup.update({ on: true, status: 'live', customerLang: 'ta', ownerLang: 'en', captions: true, lines: [
       { id: '1', who: 'customer', heard: 'அந்த சேலை எவ்வளவு?', said: 'How much is that saree?', problem: '' },
       { id: '2', who: 'owner', heard: 'It is 850 rupees.', said: 'அது 850 ரூபாய்.', back: 'That is <b>850</b> rupees.', problem: '' },
-      { id: '3', who: 'owner', heard: 'Eight nine.', said: '', problem: 'price' },
+      { id: '3', who: 'owner', heard: 'Eight nine.', said: '', problem: 'failed' },
       { id: '4', who: 'owner', heard: 'Ten rupees.', said: 'பத்து ரூபாய்.', back: '', problem: 'check' },
     ] });
     popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 });
@@ -188,8 +188,8 @@ test('subtitles', async () => {
   assert.deepEqual(await rows(), [
     ['Customer', 'How much is that saree?', 'அந்த சேலை எவ்வளவு?'],
     ['You', 'It is 850 rupees.', 'Customer hears: “That is <b>850</b> rupees.”'],
-    ['You · not said', 'Eight nine.', 'The price was not clear. Say it again.'],
-    ['You', 'Ten rupees.', 'Customer hears: “பத்து ரூபாய்.”', 'Check the number.'],
+    ['You · not said', 'Eight nine.', 'Say it again.'],
+    ['You', 'Ten rupees.', 'Customer hears: “பத்து ரூபாய்.”', 'Check the number. You can type it in the chat.'],
   ]);
   const boxes = () => page.evaluate(() => [captions.host, popup.host.shadowRoot.querySelector('.pop')].map((el) => el.getBoundingClientRect().toJSON()));
   let [caps, pill] = await boxes();

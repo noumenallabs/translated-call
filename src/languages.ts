@@ -82,6 +82,11 @@ export const RESPECT_FORMS: Record<Lang, string> = {
   od: "ଆପଣ",
 };
 
+/** The polite "you" alone. Given "जी" or "అండీ" as well, a model adds them to lines that had nothing like it. */
+export const POLITE_YOU = Object.fromEntries(
+  Object.entries(RESPECT_FORMS).map(([lang, forms]) => [lang, forms.split("/")[0]]),
+) as Record<Lang, string>;
+
 export type VoicePair = { female: string; male: string };
 
 /**

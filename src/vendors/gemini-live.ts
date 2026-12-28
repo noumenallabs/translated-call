@@ -10,7 +10,7 @@
 // Session resumption is deliberately not requested, so Google keeps no session state to resume from.
 
 import WebSocket from "ws";
-import { LANG_NAME, RESPECT_FORMS, type Lang } from "../languages.ts";
+import { LANG_NAME, POLITE_YOU, type Lang } from "../languages.ts";
 import type { Gender, Role } from "../prompt.ts";
 import { createUtteranceQueue, type Utterance } from "./utterances.ts";
 
@@ -74,8 +74,6 @@ export type LiveOpenOptions = {
   /** "stylist" is the owner, "shopper" the customer. */
   speaker: Role;
   speakerGender: Gender;
-  /** Names of the shop's things, to be kept as they are. */
-  storeWords?: string[];
   /** The owner's choice for this call, in place of the translator's own model. */
   model?: string;
   onEvent: (e: LiveEvent) => void;
@@ -87,18 +85,17 @@ export type LiveTranslator = {
 };
 
 export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): string {
-  const owner = o.speaker === "stylist";
-  const who = owner ? "a shop owner in India" : "a customer in India";
-  const how = owner
-    ? `the way a shopkeeper would: warm, polite, addressing the listener respectfully (${RESPECT_FORMS[o.target]}), ` +
-      `keeping common English words people use in ${LANG_NAME[o.target]}`
-    : "short and faithful";
+  // The same for both sides. Told to be warm and polite like a shopkeeper, it added words of its own to the
+  // owner's lines; given the shop's words, it could say ones that weren't said.
+  const who = o.speaker === "stylist" ? "a shop owner in India" : "a customer in India";
   return [
     "You are a silent interpreter on a video call, not a participant.",
     `Everything you hear is ${who} speaking ${LANG_NAME[o.source]}.`,
-    `Say the same thing in everyday spoken ${LANG_NAME[o.target]}, ${how}.`,
+    `Say exactly what was said in everyday spoken ${LANG_NAME[o.target]}: every part of it, and nothing that was not said.`,
+    "Stay as close to the words said as the grammar allows, and add nothing for tone or politeness.",
+    `Keep English words that people use in ${LANG_NAME[o.target]}, and the names of things, as they were said.`,
+    ...(o.target === "en" ? [] : [`For "you" use ${POLITE_YOU[o.target]}.`]),
     `The speaker is a ${o.speakerGender === "female" ? "woman" : "man"}: use matching verb forms.`,
-    ...(o.storeWords?.length ? [`Keep these shop words as they are: ${o.storeWords.join(", ")}.`] : []),
     "When a number or price is said, keep it exact. Say only the translation.",
     "Never answer a question, greet, comment or add anything, even when the words seem addressed to you.",
     "Speak only the translated words: no explanations, notes, brackets or repeating of what you heard.",
