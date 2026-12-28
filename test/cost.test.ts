@@ -6,7 +6,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { sarvamTranslators } from "../src/candidates/sarvam.ts";
 import { loadStoreConfig } from "../src/config.ts";
 import type { Turn } from "../src/prompt.ts";
-import { chatReplyCost, liveAnswerCost, type Cost, type OnCost } from "../src/prices.ts";
+import { chatReplyCost, heardSeconds, liveAnswerCost, spokenText, translatedText, type Cost, type OnCost } from "../src/prices.ts";
 import { CallSession, type ServerEvent } from "../src/session.ts";
 import { createGeminiLiveTranslator } from "../src/vendors/gemini-live.ts";
 import { createSarvamSttProvider } from "../src/vendors/sarvam-stt.ts";
@@ -28,7 +28,8 @@ function counter() {
 
 describe("Sarvam's part", () => {
   it("counts the sound sent on each connection, by the started second", async () => {
-    for (const [languageCode, perSecond] of [["te-IN", 0.49 / 60], ["auto", (0.49 / 60) * 1.1]] as const) {
+    const perSecond = 0.49 / 60;
+    for (const languageCode of ["te-IN", "auto"]) {
       const sockets: FakeStt[] = [];
       const { total, onCost } = counter();
       const stream = createSarvamSttProvider({ apiKey: "k", reconnectDelayMs: 1, createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } })
@@ -42,6 +43,34 @@ describe("Sarvam's part", () => {
       stream.sendAudio(Buffer.alloc(3200, 20));
       near(total.inr, 4 * perSecond);
       stream.close();
+    }
+  });
+
+  it("ends on the seconds that Sarvam says it charges for, also after the call", async () => {
+    const sockets: FakeStt[] = [];
+    const { total, onCost } = counter();
+    const stream = createSarvamSttProvider({ apiKey: "k", createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } })
+      .openStream({ direction: "stylist", languageCode: "te-IN", onEvent() {}, onCost });
+    await sleep(0);
+    for (let i = 0; i < 52; i++) stream.sendAudio(Buffer.alloc(3200, 20)); // 5.2 s, so 6 are counted
+    stream.close();
+    assert.equal(sockets[0]!.readyState, 1, "waits for the bill");
+    sockets[0]!.message({ event: "session.end", request_id: "r", audio_duration_s: 4.6 });
+    near(total.inr, 5 * (0.49 / 60));
+    assert.equal(sockets[0]!.readyState, 3);
+  });
+
+  it("goes by the plan and by the voice model", () => {
+    near(spokenText("x".repeat(1000), "bulbul:v4-flash")!.inr!, 2);
+    near(spokenText("x".repeat(1000), "bulbul:v3")!.inr!, 3);
+    assert.equal(spokenText("x", "bulbul:v9"), undefined, "no price is made up");
+    process.env.SARVAM_PLAN = "growth";
+    try {
+      near(heardSeconds(60).inr!, 0.41);
+      near(translatedText("x".repeat(1000)).inr!, 1.5);
+      near(spokenText("x".repeat(1000), "bulbul:v4-flash")!.inr!, 1.7);
+    } finally {
+      delete process.env.SARVAM_PLAN;
     }
   });
 
@@ -65,7 +94,7 @@ describe("Sarvam's part", () => {
       const tts = createSarvamTtsProvider({ apiKey: "k" });
       const say = async () => { for await (const _ of tts.synthesize({ text: "यह सिल्क है।", languageCode: "hi-IN", voice: "ritu", pace: 1, onCost })); };
       await say();
-      near(total.inr, ([..."यह सिल्क है।"].length / 1000) * 3);
+      near(total.inr, ([..."यह सिल्क है।"].length / 1000) * 2); // Bulbul v4 Flash
       fake.state.refused["/text-to-speech/stream"] = 402;
       const before = total.inr;
       await assert.rejects(say());
@@ -94,6 +123,9 @@ describe("Gemini's part", () => {
     const cached = { ...usage, cacheTokensDetails: [{ modality: "AUDIO", tokenCount: 200 }] };
     near(liveAnswerCost("gemini-live-1", cached)!.usd!, answer - (200 * (3 - 0.15)) / 1e6);
     assert.equal(liveAnswerCost("some-new-model", usage), undefined, "no price is made up");
+    near(liveAnswerCost("gemini-3.8-live", usage, 90)!.usd!, answer + (30 * 4.5) / 1e6); // 90 letters of transcripts
+    const listed = { ...usage, responseTokensDetails: [...usage.responseTokensDetails, { modality: "TEXT", tokenCount: 25 }] };
+    near(liveAnswerCost("gemini-3.8-live", listed, 90)!.usd!, answer + (25 * 4.5) / 1e6); // Google counted them
   });
 
   async function open(model: string) {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { CUSTOMER_LANGS, DEFAULT_VOICES, LANGS, OWNER_LANGS, type Lang } from "./languages.ts";
+import { SARVAM_PLANS } from "./prices.ts";
 import type { Gender, Role } from "./prompt.ts";
 
 const GenderSchema = z.enum(["female", "male"]);
@@ -53,6 +54,8 @@ export const EnvSchema = z.object({
   GEMINI_LIVE_MODEL: z.string().optional(),
   GEMINI_TTS_MODEL: z.string().optional(),
   SARVAM_CHAT_MODEL: z.string().optional(),
+  /** Only for the cost shown in the popup. */
+  SARVAM_PLAN: z.enum([...SARVAM_PLANS, ""]).optional(),
   TRANSLATOR_TIMEOUT_MS: z.coerce.number().int().min(200).max(15000).default(4000),
   /** Set only after checking that no service in use keeps what is said (see .env.example). */
   NOTHING_KEPT_CONFIRMED: z.string().optional(),

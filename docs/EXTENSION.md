@@ -130,11 +130,13 @@ over the extension's own port, never to the page, and are drawn in a closed shad
 Each service says what it charged as it happens (`onCost`), at the prices in `src/prices.ts`, and the session adds it up per call,
 across reconnects and changes of language or model (`cost`, with the total so far). Rupees and dollars are never turned into each other.
 
-- Sarvam: seconds of sound sent on each connection, rounded up, with 10% more when it finds the language itself (its FAQ says so, its
-  price page doesn't); the tokens in the chat model's reply; characters for Mayura and the voice. The translator that lost
-  the race counts for Mayura and not for the chat model, whose reply never came.
+- Sarvam: seconds of sound sent on each connection, corrected at its end to the `audio_duration_s` that Sarvam says it charges for
+  (a connection that breaks off never says); the tokens in the chat model's reply; characters for Mayura and the voice, at the price
+  of the voice model in use. `SARVAM_PLAN` sets the plan. Finding the language itself adds nothing: an older FAQ says 10%, the price
+  page has one price for realtime. The translator that lost the race counts for Mayura and not for the chat model, whose reply never came.
 - Gemini Live: `usageMetadata`, once per answer. The prompt holds everything said in the session so far and is charged again for every
-  answer, so a long call costs more per line. Google also charges for transcripts, and only what it lists is counted.
+  answer, so a long call costs more per line. Google also charges for transcripts, as text output.
+  When it doesn't list them, they are worked out from their length.
 - Gemini 4 Live Translate: 25 tokens for each second heard and spoken, as Google's own price per minute has it.
 
 Neither has been compared with a real bill yet.

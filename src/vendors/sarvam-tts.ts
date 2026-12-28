@@ -165,7 +165,8 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
         throw new Error(`Sarvam TTS HTTP ${empty ? 402 : res.status}`);
       }
 
-      onCost?.(spokenText(text));
+      const cost = spokenText(text, model);
+      if (cost) onCost?.(cost);
       if (!res.body) {
         const arr = new Uint8Array(await res.arrayBuffer());
         if (!arr.byteLength || arr.byteLength % 2) throw new Error("Sarvam TTS returned invalid PCM");

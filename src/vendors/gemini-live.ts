@@ -317,6 +317,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       const translateModel = model.includes("translate");
       /** What the latest answer used, as Google counts it, until that answer is over. */
       let usage: unknown;
+      /** Letters of the transcripts since the last answer was charged. */
+      let transcribed = 0;
       /** An answer is over, and what it used has not been told yet. */
       let owed = false;
       let ws: WebSocket | null = null;
@@ -363,8 +365,9 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
       /** Adds what the last answer cost. The count comes with or around its end, and may come more than once before it. */
       function charge(): void {
-        const cost = usage && !translateModel ? liveAnswerCost(model, usage) : undefined;
+        const cost = usage && !translateModel ? liveAnswerCost(model, usage, transcribed) : undefined;
         if (cost) onCost?.(cost);
+        transcribed = 0;
         usage = undefined;
         owed = false;
       }
@@ -607,6 +610,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
 
         const content = msg.serverContent;
+        transcribed += (content?.inputTranscription?.text?.length ?? 0) + (content?.outputTranscription?.text?.length ?? 0);
         if (msg.usageMetadata) {
           usage = msg.usageMetadata;
           if (owed) charge();

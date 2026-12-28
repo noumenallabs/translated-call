@@ -1,36 +1,47 @@
 // What a call costs, counted while it runs. Sarvam charges in rupees and Google in dollars, and neither is turned into
-// the other: the rate on the bill isn't known here. Before tax, at the pay-as-you-go prices of 28 December 2026:
-//   https://docs.sarvam.ai/api/getting-started/pricing   https://ai.google.dev/gemini-api/docs/pricing
-// When a price changes, change it here.
+// the other: the rate on the bill isn't known here. Before tax, at the prices of 28 December 2026:
+//   https://docs.sarvam.ai/api/getting-started/pricing   https://aistudio.google.com/docs/pricing
+// When a price or a model changes, change it here. Sarvam's chat price is an introductory one, "through the end of 2026".
 
 /** An amount to add to the call. */
 export type Cost = { inr?: number; usd?: number };
 export type OnCost = (cost: Cost) => void;
 
-const SARVAM = {
-  hearingPerMinute: 0.49,
-  /** Sarvam's FAQ adds 10% for finding the language. Its price page doesn't mention it. */
-  findingLanguage: 1.1,
-  perThousandTranslated: 2,
-  perThousandSpoken: 3,
-  /** Per million tokens of sarvam-105b-conversations. */
-  chat: { input: 10, cached: 0.25, output: 25 },
+/** Sarvam's plans. `heard` is a minute of realtime speech to text, the others 1,000 characters. */
+export const SARVAM_PLANS = ["payg", "pro", "growth", "business"] as const;
+type Plan = (typeof SARVAM_PLANS)[number];
+type PlanPrices = { heard: number; translated: number; spoken: Readonly<Record<string, number>> };
+const SARVAM: Readonly<Record<Plan, PlanPrices>> = {
+  payg: { heard: 0.49, translated: 2, spoken: { "bulbul:v4-flash": 2, "bulbul:v3": 3 } },
+  pro: { heard: 0.45, translated: 1.7, spoken: { "bulbul:v4-flash": 1.85, "bulbul:v3": 2.85 } },
+  growth: { heard: 0.41, translated: 1.5, spoken: { "bulbul:v4-flash": 1.7, "bulbul:v3": 2.7 } },
+  business: { heard: 0.38, translated: 1.35, spoken: { "bulbul:v4-flash": 1.6, "bulbul:v3": 2.6 } },
 };
+/** Per million tokens of sarvam-105b-conversations, the same on every plan. */
+const SARVAM_CHAT = { input: 10, cached: 0.25, output: 25 };
+
+/** The plan the key is on, from SARVAM_PLAN. */
+const plan = () => SARVAM[(process.env.SARVAM_PLAN || "payg") as Plan] ?? SARVAM.payg;
 
 const letters = (text: string) => [...text].length;
 
-/** One second of sound sent to the speech service, silence included. It charges by the started second. */
-export const heardSecond = (findsLanguage: boolean): Cost => ({
-  inr: (SARVAM.hearingPerMinute / 60) * (findsLanguage ? SARVAM.findingLanguage : 1),
-});
-export const translatedText = (text: string): Cost => ({ inr: (letters(text) / 1000) * SARVAM.perThousandTranslated });
-export const spokenText = (text: string): Cost => ({ inr: (letters(text) / 1000) * SARVAM.perThousandSpoken });
+/**
+ * Seconds of sound the speech service got, silence included. Finding the language itself costs nothing more: the price
+ * page has one price for realtime, though an older FAQ adds 10%.
+ */
+export const heardSeconds = (seconds: number): Cost => ({ inr: (seconds * plan().heard) / 60 });
+export const translatedText = (text: string): Cost => ({ inr: (letters(text) / 1000) * plan().translated });
+/** Undefined for a voice model whose price isn't known here. */
+export function spokenText(text: string, model: string): Cost | undefined {
+  const price = plan().spoken[model];
+  return price === undefined ? undefined : { inr: (letters(text) / 1000) * price };
+}
 
 /** `usage` is what the chat model's reply says it used. */
 export function chatReplyCost(usage: any): Cost {
   const all = Number(usage?.prompt_tokens) || 0;
   const cached = Math.min(all, Number(usage?.prompt_tokens_details?.cached_tokens) || 0);
-  const { input, cached: again, output } = SARVAM.chat;
+  const { input, cached: again, output } = SARVAM_CHAT;
   return { inr: ((all - cached) * input + cached * again + (Number(usage?.completion_tokens) || 0) * output) / 1e6 };
 }
 
@@ -50,6 +61,9 @@ export const liveTranslateCost = (heardSeconds: number, spokenSeconds: number): 
   usd: heardSeconds * GEMINI_TRANSLATE.heard + spokenSeconds * GEMINI_TRANSLATE.spoken,
 });
 
+/** A guess: Google says about 4 for English, and Indian scripts take more tokens. */
+const LETTERS_PER_TOKEN = 3;
+
 const at = (rates: Rates, details: any): number =>
   (Array.isArray(details) ? details : []).reduce(
     (sum: number, d: any) => sum + (Number(d?.tokenCount) || 0) * (d?.modality === "AUDIO" ? rates.audio : rates.text), 0);
@@ -58,14 +72,19 @@ const at = (rates: Rates, details: any): number =>
  * One answer of a Gemini Live model, from the `usageMetadata` that Google sends with it. The prompt is everything said in
  * the session so far, charged again for every answer. Thoughts are charged as text. The few prompt tokens that Google
  * lists under no kind are not charged: https://discuss.ai.google.dev/t/202430
+ *
+ * The transcripts of what was heard and said are charged as text output too
+ * (https://aistudio.google.com/docs/live-api/best-practices). Unless Google lists text tokens for them, they are worked
+ * out from `transcribed`, their letters.
  */
-export function liveAnswerCost(model: string, usage: any): Cost | undefined {
+export function liveAnswerCost(model: string, usage: any, transcribed = 0): Cost | undefined {
   const price = GEMINI[model];
   if (!price) return undefined;
   const again = price.cached ?? price.input;
+  const listed = (Array.isArray(usage?.responseTokensDetails) ? usage.responseTokensDetails : []).some((d: any) => d?.modality === "TEXT");
   const usd = at(price.input, usage?.promptTokensDetails)
     - at(price.input, usage?.cacheTokensDetails) + at(again, usage?.cacheTokensDetails)
     + at(price.output, usage?.responseTokensDetails)
-    + (Number(usage?.thoughtsTokenCount) || 0) * price.output.text;
+    + ((Number(usage?.thoughtsTokenCount) || 0) + (listed ? 0 : transcribed / LETTERS_PER_TOKEN)) * price.output.text;
   return { usd: usd / 1e6 };
 }
