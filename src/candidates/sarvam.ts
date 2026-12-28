@@ -84,7 +84,7 @@ export function translateOnly(x: TranslateInput): string {
     "Stay as close to the words said as the grammar allows, and add nothing for tone or politeness.",
     // "Words and grammar": told less, it sometimes spells the English words in the other script.
     `Reply in everyday ${LANG_NAME[x.dst]}, using ${LANG_NAME[x.dst]} words and grammar.`,
-    ...(x.dst === "en" ? [] : [`For "you" use ${POLITE_YOU[x.dst]}. The speaker is ${x.speakerGender} and the listener is ${x.listenerGender}.`]),
+    ...(x.dst === "en" ? [] : [`For "you" use ${POLITE_YOU[x.dst]}. ${x.speakerRole === "shopper" ? `The speaker may be a man or a woman, and the listener is ${x.listenerGender}.` : `The speaker is ${x.speakerGender}. The listener may be a man or a woman: use respectful forms that fit both.`}`]),
     // Named only when the line has one: told of them otherwise, the model makes one up.
     ...(x.placeholders.length ? ["Keep every marker like ⟦N1⟧ exactly once, exactly as written."] : []),
     ...(isPriceOffer(x.text, x.src)

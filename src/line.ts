@@ -68,6 +68,22 @@ function endingNumber(text: string, lang: Lang) {
   return open && !/[\p{L}\p{N}]/u.test(text.slice(last.end)) ? last : undefined;
 }
 
+// What may follow the rest of a price: "only", "at", "is". Any other word gives the second number a meaning of its own:
+// "2,000." "800 for the blouse." is two prices, and 2,800 is neither of them.
+const SAME_PRICE = new Set(("only is final each total rupees में मे का की के है पर तक मात्र सिर्फ फाइनल रुपये " +
+  "కి కు అండి అవుతుంది మాత్రమే ఉంటుంది ఫైనల్ आहे ला फक्त मध्ये தான் க்கு ಗೆ ಮಾತ್ರ ಆಗುತ್ತೆ ആണ് മാത്രം টাকা মাত্র છે માં ਹੈ ਵਿੱਚ ਦੀ ଟଙ୍କା").split(" ").map(normKey));
+/** Even with "rupees" in between: "800 rupees off" is not the rest of 2,800. */
+const OTHER_PRICE = /^\s*(?:off|less|discount|extra|more|advance|balance|delivery|shipping|courier|कम|छूट|डिस्काउंट|एक्स्ट्रा|और|ज़्यादा|एडवांस|डिलीवरी|తగ్గి|తక్కువ|డిస్కౌంట్|ఎక్కువ|ఎక్స్‌?ట్రా|అడ్వాన్స్|డెలివరీ)/iu;
+
+/** With an ending: "రూపాయలకి", for rupees. */
+const RUPEES = /^(?:rupee|रुप|रूप|రూపాయ|ரூபா|ರೂಪಾ|രൂപ|রুপ|টাকা|રૂપિ|ਰੁਪ|ଟଙ୍କା)/iu;
+
+function restOfPrice(after: string, rupees: boolean): boolean {
+  if (OTHER_PRICE.test(after)) return false;
+  const word = /^[^\p{L}\p{N}]*([\p{L}\p{M}]+)/u.exec(after)?.[1];
+  return rupees || !word || RUPEES.test(word) || SAME_PRICE.has(normKey(word));
+}
+
 /** The one price that two pieces make, when the second is plainly the rest of the first: "2,000" and "800 rupees". */
 function wholePrice(first: string, next: string, lang: Lang): string | undefined {
   const a = endingAmount(first, lang);
@@ -78,6 +94,7 @@ function wholePrice(first: string, next: string, lang: Lang): string | undefined
   if (/[?？]\s*$/.test(first) && !/[?？]\s*$/.test(next)) return undefined;
   const scale = [100_000, 1000].find((s) => a.value % s === 0);
   if (!scale || b.value < 100 || b.value >= scale || b.ambiguous) return undefined;
+  if (!restOfPrice(next.slice(b.end), b.currency)) return undefined;
   const sum = new Intl.NumberFormat("en-IN").format(a.value + b.value);
   const rupees = b.currency || /^(?:₹|Rs)/i.test(first.slice(a.start)) || /^(?:₹|Rs)/i.test(next.slice(b.start));
   return `${first.slice(0, a.start)}${rupees ? "₹" : ""}${sum}${next.slice(b.end)}`;

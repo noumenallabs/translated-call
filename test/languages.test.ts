@@ -85,7 +85,7 @@ test("the prompt names the right languages for every pair", () => {
       src, dst: "ta", speakerRole: "stylist", speakerGender: "female", listenerRole: "shopper",
       listenerGender: "male", text: "", placeholders: [], context: [], storeWords: [],
     });
-    assert.match(prompt, /female shop owner.*male customer/);
+    assert.match(prompt, /female shop owner; the listener is a customer\..*may be a man or a woman/);
     assert.match(prompt, /into Tamil/);
     assert.doesNotMatch(prompt, /store words/);
   }

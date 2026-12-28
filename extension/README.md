@@ -9,14 +9,25 @@ You need a Windows, Mac or Linux computer with Google Chrome, a headset, and a S
 
 1. **Install Node.js** from [nodejs.org](https://nodejs.org), version 22.18 or newer. Download this project and unzip it.
 2. **Add your key.** In the project folder, make a copy of the file `.env.example` and name it `.env`. Open it in a text editor and
-   paste your Sarvam key after `SARVAM_API_KEY=`. In the Sarvam dashboard, set data retention to "No retention (0 days)".
+   paste your Sarvam key after `SARVAM_API_KEY=`. Windows may name the copy `.env.txt` without showing it: in the folder's View menu,
+   turn on **File name extensions** and take the `.txt` off. In the Sarvam dashboard, set data retention to "No retention (0 days)".
 3. **Start the program.** Open a terminal in the project folder. The first time, type `npm ci`. Then type `npm start`.
    It says "Call translation is running". Leave that window open while you make calls.
+   If Windows says that running scripts is disabled, type `npm.cmd ci` and `npm.cmd start` instead.
 4. **Add the extension.** In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose this
    `extension` folder.
 5. Open `https://web.whatsapp.com`, or reload it if it was already open.
 
 Each day after that, you only need step 3 (`npm start`).
+
+### Getting a new version
+
+1. Stop the program (close its window) and keep a copy of your `.env` file.
+2. Unzip the new version and put your `.env` in it. Type `npm ci`, then `npm start`.
+3. In `chrome://extensions`, click the extension's reload button. If the folder has moved, remove the extension and load it from the
+   new folder. Then reload WhatsApp Web, and check the languages in the popup.
+
+Always update both together: the popup says **Update the translator** when the program is older than the extension.
 
 With both keys in `.env`, Sarvam translates and Gemini stays in the popup's list as a backup. To turn Gemini off and
 refuse mock voices, type `npm run start:sarvam` instead.
@@ -68,7 +79,7 @@ instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes i
 
 **Sarvam** is in the same list. It needs `SARVAM_API_KEY=` in `.env`; then stop the translator and start it again. Until then
 the list says **Not set up** beside it. Keep your Gemini key: with both, the list decides who translates each call. With Sarvam
-chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. It has not yet been tried with a real key. Sarvam charges by use:
+chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. Odia has not been tried on a real call. Sarvam charges by use:
 about ₹1.50 to ₹2.50 a minute of a call (an estimate from its price list, 28 Dec 2026). New accounts get ₹100 free.
 
 ## What the call costs
@@ -93,7 +104,14 @@ Sarvam dashboard and Google AI Studio.
 | Add your Sarvam key, Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
 | Sarvam credit is used up | Add credit in the Sarvam dashboard, then switch on. |
 | Gemini failed. Using Sarvam | Nothing to do. The call goes on with Sarvam. |
-| Can't hear your microphone | Your microphone gives next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
+| Can't hear your microphone | Your microphone gives nothing, or next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
+| Your microphone is muted or unavailable, Unmute. The customer has not heard your last words | Unmute in WhatsApp. What was already translated is then played to them. |
+| Your internet is slow | Your voice arrives late. Turn off the video, or move closer to the Wi-Fi. |
+| Update the translator | The program and the extension are from different versions. See "Getting a new version". |
+| Didn't catch that. Say it again | Your last sentence brought no words back. |
+| Check that line | It was said, but a "not" may have been lost or added. Make sure they understood. |
+| Translation is off. Switch it on | You are back on a call that was being translated. |
+| Language not available | The service in use doesn't do that language. Choose another, or another model. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |

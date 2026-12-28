@@ -94,3 +94,49 @@ it("gives a new connection the whole of a line that a drop cut into", async () =
   assert.equal(sockets[1]!.audioBytes, 5 * second.length);
   stream.close();
 });
+
+const talk = Buffer.from(Int16Array.from({ length: 1600 }, (_, i) => (i % 2 ? 6000 : -6000)).buffer); // 100 ms
+
+it("replaces a connection that takes speech and answers nothing, and sends the speech again", async () => {
+  const sockets: FakeStt[] = [];
+  const events: string[] = [];
+  const stream = createSarvamSttProvider({ apiKey: "k", createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } })
+    .openStream({ direction: "stylist", languageCode: "auto", onEvent: (e) => events.push(e.type) });
+  await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 49; i++) stream.sendAudio(talk);
+  assert.equal(sockets.length, 1);
+  stream.sendAudio(talk); // 5 s
+  assert.equal(sockets.length, 2);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(sockets[1]!.audioBytes, 50 * talk.length, "nothing said is lost");
+  assert.deepEqual(events, ["reconnecting"]);
+  // Music or a loud fan brings no words either: it isn't replaced again as soon.
+  for (let i = 0; i < 60; i++) stream.sendAudio(talk);
+  assert.equal(sockets.length, 2);
+  stream.close();
+});
+
+it("keeps a connection that answers, however long the speech", async () => {
+  const sockets: FakeStt[] = [];
+  const stream = createSarvamSttProvider({ apiKey: "k", createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } })
+    .openStream({ direction: "stylist", languageCode: "auto", onEvent() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 300; i++) {
+    if (i % 30 === 0) sockets[0]!.message({ event: "transcript.partial", utterance_idx: 0, text: "this saree" });
+    stream.sendAudio(talk);
+  }
+  assert.equal(sockets.length, 1);
+  stream.close();
+});
+
+it("says when the internet here is too slow for the sound, once in a while", async () => {
+  const events: unknown[] = [];
+  let socket!: FakeStt & { bufferedAmount?: number };
+  const stream = createSarvamSttProvider({ apiKey: "k", createWebSocket: (u, p) => (socket = new FakeStt(u, p)) })
+    .openStream({ direction: "stylist", languageCode: "auto", onEvent: (e) => events.push(e.error) });
+  await new Promise((r) => setTimeout(r, 0));
+  socket.bufferedAmount = 300_000;
+  for (let i = 0; i < 80; i++) stream.sendAudio(talk);
+  assert.deepEqual(events, ["slow_upload"]);
+  stream.close();
+});

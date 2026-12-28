@@ -115,6 +115,8 @@
       apply();
     }
     mics.add(mic);
+    ownerHeard = false; // another microphone, such as a headset just put on, may give nothing
+    ownerLoudAt = 0;
     apply();
 
     // WhatsApp reads the device and what the browser already cleans up from the track, and watches for it to end or go mute.
@@ -413,7 +415,6 @@
   let micQuiet = false;
   function checkMicQuiet(loudness) {
     const now = performance.now();
-    if (loudness >= QUIET) ownerHeard = true;
     if (!ownerLoudAt || loudness >= QUIET) ownerLoudAt = now;
     const quiet = !ownerHeard && now - ownerLoudAt > QUIET_FOR;
     if (quiet !== micQuiet) {
@@ -425,6 +426,7 @@
   function heard(from, { pcm, loudness, translation }) {
     if (call.state !== 'connected') return;
     stats.heard[from]++;
+    if (from === 'owner' && !call.muted && loudness >= QUIET) ownerHeard = true; // also before translation is on
     if (from === 'owner' && on && !call.muted) checkMicQuiet(loudness);
     else if (from === 'owner') ownerLoudAt = 0;
     stats.heardPeak[from] = Math.max(stats.heardPeak[from], Math.round(loudness * 1000) / 1000);

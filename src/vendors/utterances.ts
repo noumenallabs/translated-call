@@ -15,7 +15,7 @@ const PRE_ROLL_MS = 300;
 /** The pause that ends an utterance; a long one is cut at a shorter pause, and at last anywhere. */
 const PAUSE_MS = 600;
 const LONG_MS = 6000;
-const LONG_PAUSE_MS = 200;
+const LONG_PAUSE_MS = 400; // at 200, "eighteen thousand | five hundred" came apart
 const MAX_MS = 12_000;
 /** Audio waiting to be taken. Beyond this the oldest utterance not yet begun is given up. */
 const MAX_WAITING_MS = 60_000;
@@ -93,6 +93,8 @@ export function createUtteranceQueue(onReady: () => void) {
     push,
     /** The oldest utterance, which may still be growing. */
     first: (): Utterance | undefined => waiting[0],
+    /** All that has not been taken. */
+    rest: (): Utterance[] => [...waiting],
     shift: (): void => void waiting.shift(),
     /** Puts a finished utterance back at the front. */
     unshift: (u: Utterance): void => void waiting.unshift(u),

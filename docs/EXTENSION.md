@@ -50,13 +50,16 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
-   longer while the speaker goes on (`src/line.ts`). Two numbers that a pause separated are never guessed into a price.
+   longer while the speaker goes on (`src/line.ts`). Two numbers that a pause separated are never guessed into a price, and
+   "2,000" then "800 for the blouse" stays two prices.
    The owner's speech is transcribed word for word, so that "eighteen five" does not arrive as 185. An offer to sell "for" a price
    is told to the translator as one (`src/candidates/sarvam.ts`). Lines that queue behind a slow one are merged. A translation
    that loses a "not" goes to the second translator (`src/meaning.ts`).
    **Lines are passed on, not held** (Hemanth, 28 Dec 2026): there is a person on both sides, and they ask when something isn't clear.
    A price that can be read in two ways is said as it was heard, and the owner is told to check it: they can type it in the chat.
-   A line is left out only when no translator gave it with the same numbers and the same yes or no, or none answered.
+   When both translators, asked separately, give the same numbers or the same yes or no and only our own check disagrees, the line is
+   said and flagged (`check_number`, `check_line`): word lists can't know every way of saying "not". A line is left out only when a
+   single translator answered and lost something, when the two disagree and neither passes, or when none answered.
    **Nothing is added** (the same day): both engines are told to say only what was said, with nothing for tone or politeness, and
    are not given the shop's words. The speech service gets no word hints either, as it writes a hinted word when the sound is unclear. A translation much longer than its line (`src/added.ts`) goes to the second translator, and the
    shorter one is said. Gemini's voice is kept back until its line is whole, for both sides. Words swapped for others of the same length are not noticed.
@@ -112,6 +115,14 @@ and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice
 Sets `globalThis.TcPopup = { mount(doc, { onSet }) }`. `mount` returns `{ update(state), level(value), remove(), place({ x, bottom } | null), isOpen(), host }`, where `state` is the
 message above and `place` puts the middle of the pill's lower edge at that point, or hides it.
 It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
+
+## What is watched
+
+- The customer's sound missing for 15 seconds, or the owner's for 5 while not muted: the popup says so, with the alert sound.
+- A microphone that gives next to nothing, also after changing it in the middle of a call (`mic-quiet`).
+- A speech connection that takes 5 seconds of speech and answers nothing is replaced, and what was said is sent again.
+- Gemini giving no answer: the line goes to Sarvam, and after three in a row so does the call.
+- The words of an echo begin while the voice still plays. The same words said after it are an answer, and are translated.
 
 ## Subtitles
 

@@ -177,9 +177,24 @@ describe("createTranslator", () => {
       const saved = await ask(createTranslator({ primary, fallback }), text);
       assert.deepEqual([saved.flags, saved.fallbackUsed], [["fallback"], true], wrong);
 
-      const both = await ask(createTranslator({ primary, fallback: primary }), text);
+      const other = makeCandidate("o", async () => "₹7,777 ⟦N1⟧");
+      const both = await ask(createTranslator({ primary, fallback: other }), text);
       assert.deepEqual([both.flags, both.translatedText], [["failed"], ""], wrong);
     }
+  });
+
+  it("believes two translators that read a number alike over its own list of words", async () => {
+    const says = (out: string) => makeCandidate("x", async () => out);
+    const both = await ask(createTranslator({ primary: says("I will come on the 45th"), fallback: says("I'll come on 45") }), "ମୁଁ ପଇଁଚାଳିଶ ତାରିଖରେ ଆସିବି", "od", "en");
+    assert.deepEqual([both.translatedText, both.flags], ["I will come on the 45th", ["check_number"]]);
+    const differ = await ask(createTranslator({ primary: says("I will come on the 45th"), fallback: says("I'll come on 54") }), "ମୁଁ ପଇଁଚାଳିଶ ତାରିଖରେ ଆସିବି", "od", "en");
+    assert.deepEqual(differ.flags, ["failed"]);
+  });
+
+  it("speaks prices that the other language puts the other way round", async () => {
+    const turned = makeCandidate("p", async () => "⟦N2⟧ की जगह ⟦N1⟧ में दूँगी");
+    const r = await ask(createTranslator({ primary: turned, fallback: turned }), "I'll give it for 2,000 instead of 2,500");
+    assert.deepEqual([r.translatedText, r.flags], ["2,500 की जगह 2,000 में दूँगी", []]);
   });
 
   it("flags an amount in words that couldn't be locked, and speaks it only with a number", async () => {

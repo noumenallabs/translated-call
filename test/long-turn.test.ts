@@ -11,6 +11,7 @@ function start() {
   const stream = createSarvamSttProvider({
     apiKey: "k",
     now: () => at,
+    deafMs: 60_000, // this stand-in never answers, which would otherwise look like a dead connection
     createWebSocket: () => ({
       readyState: 1,
       send(data: unknown) {

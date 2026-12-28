@@ -95,7 +95,7 @@ describe("Gemini Live Translate stream", () => {
 
   it("reports failure when it cannot connect", async () => {
     const events: LiveEvent[] = [];
-    const live = createGeminiLiveTranslator({ apiKey: "k", url: "ws://127.0.0.1:1" });
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: "ws://127.0.0.1:1", retryMs: [1] });
     const stream = live.open({ source: "hi", target: "en", speaker: "shopper", speakerGender: "female", onEvent: (e) => events.push(e) });
     // Both the default model and its stand-in have to fail first.
     for (let i = 0; i < 50 && !events.length; i++) {
@@ -128,7 +128,7 @@ describe("CallSession with a live engine", () => {
         timeoutMs: 2000,
         storeWords: [],
       }),
-      live: createGeminiLiveTranslator({ apiKey: "k", url, turnGapMs: 40, model: "gemini-3.8-live" }),
+      live: createGeminiLiveTranslator({ apiKey: "k", url, turnGapMs: 40, retryMs: [1], model: "gemini-3.8-live" }),
       emit: (e) => events.push(e),
     });
     return { session, events };
@@ -235,7 +235,7 @@ describe("Gemini on its own", () => {
       stt: { openStream: absent },
       translator: { translate: absent },
       tts: createMockVendors({ ttsLatencyMs: 0 }).tts,
-      live: createGeminiLiveTranslator({ apiKey: "k", url, model: "gemini-3.8-live" }),
+      live: createGeminiLiveTranslator({ apiKey: "k", url, retryMs: [1], model: "gemini-3.8-live" }),
       pipeline: false,
       sharesWithGoogle: true,
       emit: (e) => events.push(e),
@@ -729,7 +729,7 @@ describe("connections spent on a call", () => {
 });
 
 describe("when the spare connection is refused in the middle of a line", () => {
-  it("takes the open line back before the stand-in starts", async () => {
+  it("finishes that line, and gives the first connection the next one too", async () => {
     const g = await fakeGemini();
     g.server.on("connection", (ws) => {
       if (g.sockets.length === 2) ws.on("message", () => ws.close(1011, "You exceeded your current quota"));
@@ -745,16 +745,111 @@ describe("when the spare connection is refused in the middle of a line", () => {
     };
     say();
     const { ws, received } = g.sockets[0]!;
-    await until(() => Boolean(received.at(-1)?.realtimeInput?.activityEnd));
+    const ends = () => received.filter((m) => m.realtimeInput?.activityEnd).length;
+    await until(() => ends() === 1);
     g.say(ws, { inputTranscription: { text: "one" } });
     g.say(ws, { outputTranscription: { text: "एक" } });
     g.say(ws, g.audio(loud));
     await until(() => events.length === 1);
     say(); // has to wait, so the spare connects and is refused
-    await until(() => events.length === 2);
-    assert.deepEqual(events.map((e) => e.type), ["audio", "retract"]);
+    await until(() => g.sockets.length === 2);
+    await sleep(60);
+    g.say(ws, { turnComplete: true });
+    await until(() => ends() === 2);
+    g.say(ws, { inputTranscription: { text: "two" } });
+    g.say(ws, { outputTranscription: { text: "दो" } });
+    g.say(ws, g.audio(loud));
+    g.say(ws, { turnComplete: true });
+    await until(() => events.filter((e) => e.type === "turn_end").length === 2);
+    assert.deepEqual(events.map((e) => e.type), ["audio", "turn_end", "audio", "turn_end"]);
     stream.close();
     g.close();
+  });
+});
+
+describe("when Gemini goes wrong in the middle of a call", () => {
+  async function talk(model = "gemini-3.8-live") {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model, turnGapMs: 60 }).open({
+      source: "te", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    await until(() => g.sockets[0]?.received.length === 1);
+    const say = () => {
+      for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+      for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+    };
+    const asked = (i = 0) => g.sockets[i]?.received.filter((m) => m.realtimeInput?.activityEnd).length ?? 0;
+    const ends = () => events.flatMap((e) => (e.type === "turn_end" ? [[e.sourceText, e.translatedText]] : []));
+    return { g, events, say, asked, ends, close: () => { stream.close(); g.close(); } };
+  }
+
+  it("doesn't take a pause in an answer for its end", async () => {
+    const t = await talk();
+    t.say();
+    await until(() => t.asked() === 1);
+    const { ws } = t.g.sockets[0]!;
+    t.g.say(ws, { inputTranscription: { text: "ఇది సిల్క్. ఫోటో పంపుతాను" } });
+    t.g.say(ws, { outputTranscription: { text: "यह सिल्क है।" } });
+    t.g.say(ws, t.g.audio(loud));
+    await sleep(150); // longer than the gap that ends a line of the translate model
+    t.g.say(ws, { outputTranscription: { text: " फोटो भेजूँगी।" } });
+    t.g.say(ws, t.g.audio(loud));
+    t.g.say(ws, { turnComplete: true });
+    await until(() => t.ends().length > 0);
+    assert.deepEqual(t.ends(), [["ఇది సిల్క్. ఫోటో పంపుతాను", "यह सिल्क है। फोटो भेजूँगी।"]]);
+    t.close();
+  });
+
+  it("asks again when the connection breaks in the middle of an answer, and finishes one when it is told to go", async () => {
+    const t = await talk();
+    t.say();
+    await until(() => t.asked() === 1);
+    const first = t.g.sockets[0]!.ws;
+    t.g.say(first, { inputTranscription: { text: "ఇది సిల్క్" } });
+    t.g.say(first, { outputTranscription: { text: "यह" } });
+    t.g.say(first, t.g.audio(loud));
+    await until(() => t.events.length === 1);
+    first.terminate();
+    t.say();
+    await until(() => t.asked(1) === 1);
+    const second = t.g.sockets[1]!.ws;
+    t.g.say(second, { inputTranscription: { text: "ఇది సిల్క్" } });
+    t.g.say(second, { goAway: { timeLeft: "50s" } });
+    t.g.say(second, { outputTranscription: { text: "यह सिल्क है" } });
+    t.g.say(second, t.g.audio(loud));
+    t.g.say(second, { turnComplete: true });
+    await until(() => t.ends().length === 1);
+    assert.deepEqual(t.ends(), [["ఇది సిల్క్", "यह सिल्क है"]]);
+    t.close();
+  });
+
+  it("waits a moment for the words heard when the answer comes before them", async () => {
+    const t = await talk();
+    t.say();
+    await until(() => t.asked() === 1);
+    const { ws } = t.g.sockets[0]!;
+    t.g.say(ws, { outputTranscription: { text: "यह सिल्क है" } });
+    t.g.say(ws, t.g.audio(loud));
+    t.g.say(ws, { turnComplete: true });
+    t.g.say(ws, { inputTranscription: { text: "ఇది సిల్క్" } });
+    await until(() => t.ends().length === 1);
+    assert.deepEqual(t.ends(), [["ఇది సిల్క్", "यह सिल्क है"]]);
+    t.close();
+  });
+
+  it("lets a speaker say \"tell me\" in their own language", async () => {
+    const t = await talk();
+    t.say();
+    await until(() => t.asked() === 1);
+    const { ws } = t.g.sockets[0]!;
+    t.g.say(ws, { inputTranscription: { text: "చెప్పండి" } });
+    t.g.say(ws, { outputTranscription: { text: "बताइए" } });
+    t.g.say(ws, t.g.audio(loud));
+    t.g.say(ws, { turnComplete: true });
+    await until(() => t.ends().length === 1);
+    assert.deepEqual(t.ends(), [["చెప్పండి", "बताइए"]]);
+    t.close();
   });
 });
 

@@ -54,7 +54,8 @@ export type TtsProvider = {
   ping?(): Promise<number>;
 };
 
-export type TranslationFlag = "check_number" | "fallback" | "failed";
+/** `check_line`: both translators gave it a "not" that the line doesn't seem to have, or the other way round. */
+export type TranslationFlag = "check_number" | "check_line" | "fallback" | "failed";
 
 export type TranslationResult = {
   sourceText: string;

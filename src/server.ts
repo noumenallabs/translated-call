@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { appendFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -77,7 +77,7 @@ function countAudio(stats: AudioStats, msg: { direction: "stylist" | "shopper"; 
 
 /** Appends one line of the extension's diagnostics to debug.jsonl in the metrics folder (or the working folder). */
 // The page's diagnostics are counts and levels, a few hundred bytes every 2 s. Anything larger is not
-// written, and the file stops growing at a size no call reaches, so a page can't fill the disk.
+// written, and a full file becomes the old one, in place of the one before it, so it can't fill the disk.
 const DEBUG_LINE_BYTES = 8_000;
 const DEBUG_FILE_BYTES = 20_000_000;
 
@@ -85,15 +85,20 @@ function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
   try {
     const dir = metricsDir || ".";
     const file = join(dir, "debug.jsonl");
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...stats }) + "\n";
+    // WhatsApp's own id for the call could lead back to it, and nothing here needs it.
+    const call = stats.call && typeof stats.call === "object" ? { ...stats.call, id: undefined } : undefined;
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...stats, call }) + "\n";
     if (Buffer.byteLength(line) > DEBUG_LINE_BYTES) return;
     mkdirSync(dir, { recursive: true });
-    if (existsSync(file) && statSync(file).size > DEBUG_FILE_BYTES) return;
+    if (existsSync(file) && statSync(file).size > DEBUG_FILE_BYTES) renameSync(file, join(dir, "debug.old.jsonl"));
     appendFileSync(file, line);
   } catch {
     // diagnostics only
   }
 }
+
+/** What the program answers at its own address, by which a second one knows it. */
+const RUNNING = "Call translation is running.\n";
 
 /** Our extension. `key` in extension/manifest.json fixes this id, and a web page can't fake its origin. */
 export const EXTENSION_ORIGIN = "chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi";
@@ -263,7 +268,7 @@ export function createGatewayServer(
   const server = createServer((req, res) => {
     const found = req.method === "GET" && req.url === "/";
     res.writeHead(found ? 200 : 404, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end(found ? "Call translation is running.\n" : "Not found\n");
+    res.end(found ? RUNNING : "Not found\n");
   });
 
   const wss = new WebSocketServer({
@@ -440,23 +445,31 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void shutdown("SIGINT"));
 }
 
-const isEntrypoint =
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+/** Whether this file was started, also through a linked folder: without that it would end at once and say nothing. */
+function isStarted(): boolean {
+  const path = process.argv[1];
+  if (!path) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(resolve(path))).href;
+  } catch {
+    return false;
+  }
+}
 
-if (isEntrypoint) {
-  main().catch((err) => {
-    console.error(
-      JSON.stringify({
-        event: "server_fatal",
-        error:
-          (err as NodeJS.ErrnoException)?.code === "EADDRINUSE"
-            ? "Call translation is already running in another window."
-            : err instanceof Error
-              ? err.message
-              : String(err),
-      }),
-    );
+/** The extension looks for the program at this port alone. */
+export async function whyPortIsTaken(port: number): Promise<string> {
+  const ours = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) })
+    .then((res) => res.text())
+    .then((text) => text === RUNNING, () => false);
+  return ours
+    ? "Call translation is already running in another window."
+    : `Another program on this computer uses port ${port}. Close it, then start this again.`;
+}
+
+if (isStarted()) {
+  main().catch(async (err: NodeJS.ErrnoException & { port?: number }) => {
+    const why = err?.code === "EADDRINUSE" ? await whyPortIsTaken(err.port ?? 8080) : err instanceof Error ? err.message : String(err);
+    console.error(JSON.stringify({ event: "server_fatal", error: why }));
     process.exit(1);
   });
 }

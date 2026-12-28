@@ -61,11 +61,16 @@ test("Sarvam credit exhaustion avoids a second request on the account", async ()
   assert.ok(result.flags.includes("failed"));
 });
 
-test("two lost negations do not become a valid translation", async () => {
-  const candidate = { name: "test", kind: "mt" as const, unavailable: () => null, translate: async () => "भुगतान करें" };
-  const result = await createTranslator({ primary: candidate, fallback: candidate }).translate({ text: "Do not pay", src: "en", dst: "hi", direction: "stylist", speakerGender: "female", listenerGender: "female", context: [] });
-  assert.equal(result.translatedText, "");
-  assert.equal(result.reason, "meaning");
+test("a lost \"not\" is not spoken on one translator's word; when a second says the same, it is, and the owner is told", async () => {
+  const says = (text: string) => ({ name: "test", kind: "mt" as const, unavailable: () => null, translate: async () => text });
+  const ask = (primary: string, fallback?: string) => createTranslator({ primary: says(primary), ...(fallback && { fallback: says(fallback) }) })
+    .translate({ text: "Do not pay", src: "en", dst: "hi", direction: "stylist", speakerGender: "female", listenerGender: "female", context: [] });
+  const alone = await ask("भुगतान करें");
+  assert.deepEqual([alone.translatedText, alone.reason], ["", "meaning"]);
+  assert.equal((await ask("भुगतान करें", "भुगतान मत करें")).translatedText, "भुगतान मत करें");
+  // The lists in meaning.ts are not complete: they stopped most Kannada and Bengali lines.
+  const both = await ask("भुगतान करें", "पैसे दीजिए");
+  assert.deepEqual([both.translatedText, both.flags], ["भुगतान करें", ["check_line"]]);
 });
 
 test("winning hedge cancels the outstanding request", async () => {

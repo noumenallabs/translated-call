@@ -40,4 +40,13 @@ describe("a lost or added no", () => {
     }
     assert.deepEqual(wrong, []);
   });
+
+  // Made up by a reviewer, not yet read by native speakers. [language, line, language, translation]
+  const set = JSON.parse(readFileSync("test-set/yes-and-no.json", "utf8")) as Record<"right" | "lostNot", Array<[Lang, string, Lang, string]>>;
+  it("lets every right translation through, also where a word for something else looks like a no", () => {
+    assert.deepEqual(set.right.filter(([src, line, dst, said]) => !sameAnswer(line, said, src, dst)), []);
+  });
+  it("notices every lost not", () => {
+    assert.deepEqual(set.lostNot.filter(([src, line, dst, said]) => sameAnswer(line, said, src, dst)), []);
+  });
 });

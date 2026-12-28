@@ -22,9 +22,10 @@ See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer c
 - **Voices.** Each language has a voice of its own. Listen first, or
   set others under `voices` in the store config.
 - **Prices.** Numbers said by the owner, and by Hindi customers, are locked before translation. In the other languages only digits are; a
-  price said in words is checked afterwards and marked "Check the number". These checks can miss errors in speech recognition, amounts and units. Confirm commercial details in writing.
+  price said in words is checked afterwards and, when in doubt, marked "Check the number". These checks can miss errors in speech recognition, amounts and units. Confirm commercial details in writing.
 - **Privacy.** Audio and text go to Sarvam or to Google, whichever the popup's "Translation model" says. Set Sarvam's data retention to
-  0 days. This project keeps no names, words or audio, only call times and counts in `metrics/`.
+  0 days. This project keeps no names, words or audio, only call times,
+  counts, costs and a technical log of sound levels in `metrics/`.
 
 ## How it works
 

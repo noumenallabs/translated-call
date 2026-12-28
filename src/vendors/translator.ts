@@ -2,17 +2,19 @@
 // and nothing comes back after the time limit.
 // Privacy: never logs or leaks source/translated text content in errors.
 import {
-  checkNumbers,
   hasUnlockedNumberWord,
   formatNumber,
+  keepsNumbers,
   lockNumbers,
+  pricesInOrder,
   restoreNumbers,
+  sameNumbersIn,
   type LockedNumber,
 } from "../numbers.ts";
 import { addsWords } from "../added.ts";
 import { sameAnswer } from "../meaning.ts";
 import type { OnCost } from "../prices.ts";
-import type { TranslateInput } from "../prompt.ts";
+import type { Lang, TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
 import type { TranslationFlag, TranslationResult, TranslatorService } from "./types.ts";
 
@@ -26,11 +28,15 @@ export type CreateTranslatorOptions = {
   storeWords?: string[];
 };
 
-/** `agrees`: no lost or added "not". `adds`: it says much more than the line. */
-type Answer = { output: string; agrees: boolean; adds: boolean };
+/**
+ * What this file could find wrong with an answer. `numbers`: one seems changed. `agrees`: no lost or added "not".
+ * `ordered`: prices in the order they were said. `adds`: it says much more than the line.
+ */
+type Answer = { output: string; numbers: boolean; agrees: boolean; ordered: boolean; adds: boolean };
 type Attempt = Answer | { error: string };
 
-const isGood = (a: Attempt | null): a is Answer => !!a && "output" in a && a.agrees && !a.adds;
+const isGood = (a: Attempt | null): a is Answer => !!a && "output" in a && a.numbers && a.agrees && a.ordered && !a.adds;
+const faultIn = (a: Attempt) => ("error" in a ? a.error : !a.numbers ? "numbers_changed" : "meaning_changed");
 
 /** The answer, or null when it takes longer than `ms`. */
 async function within(answer: Promise<Attempt>, ms: number): Promise<Attempt | null> {
@@ -117,8 +123,8 @@ async function callWithTimeout(
 /** Puts the placeholder of each number back where its digits are. One that is missing fails the check after. */
 function maskAgain(text: string, numbers: LockedNumber[]): string {
   const left = [...numbers];
-  return text.replace(/(?:₹\s?)?\d+(?:,\d+)*(?:\.\d+)?/g, (found) => {
-    const at = left.findIndex((n) => Number(found.replace(/[₹,\s]/g, "")) === Number(formatNumber({ ...n, currency: false }).replace(/,/g, "")));
+  return text.replace(/(?:₹\s?)?\d+(?::\d\d|(?:,\d+)*(?:\.\d+)?)/g, (found) => {
+    const at = left.findIndex((n) => n.plain === found || Number(found.replace(/[₹,\s]/g, "")) === Number(formatNumber({ ...n, currency: false }).replace(/,/g, "")));
     return at < 0 ? found : `⟦${left.splice(at, 1)[0].id}⟧`;
   });
 }
@@ -137,15 +143,38 @@ function normalizeDisplayText(restored: string, numbers: LockedNumber[]): string
   return out;
 }
 
+const ORDINAL: Partial<Record<Lang, string>> = { en: "th", hi: "वीं", te: "వ" };
+
 /**
  * Telugu says "at (a price)" with an ending on the number, "వందలకి", which leaves the line with the number when it is
  * locked. The translator has to see it: without it "I'll give it for 2,500" reads as "I will give 2,500".
+ * So it is with a date, "the twenty fifth".
  */
-function withEndings(masked: string, numbers: LockedNumber[]): string {
+function withEndings(masked: string, numbers: LockedNumber[], lang: Lang): string {
   return numbers.reduce((line, n) => {
-    const ending = /(కి|కు)$/.exec(n.suffix ?? "")?.[1];
+    const ending = /(కి|కు)$/.exec(n.suffix ?? "")?.[1] ?? (n.ordinal && n.value > 10 ? ORDINAL[lang] : undefined);
     return ending ? line.replace(`⟦${n.id}⟧`, `⟦${n.id}⟧${ending}`) : line;
   }, masked);
+}
+
+/**
+ * What to say when neither answer is clean. The checks know only so many words, and a good line that is never spoken is
+ * the worse mistake, so two translators that don't know of each other and say the same thing are believed over them. The
+ * owner is told to check it. When they differ, nobody knows what is right and nothing is spoken.
+ */
+function pick(a: Attempt, b: Attempt, numbers: LockedNumber[], dst: Lang): { answer: Answer; check?: "check_number" | "check_line" } | null {
+  const both = [a, b].filter((x): x is Answer => "output" in x);
+  // Only added words or another order of prices, as in "2,000 instead of 2,500": the shorter answer adds least.
+  const sound = both.filter((x) => x.numbers && x.agrees);
+  if (sound.length) {
+    const [best] = sound.sort((x, y) => Number(y.ordered) - Number(x.ordered) || x.output.length - y.output.length);
+    return { answer: best!, ...(!best!.ordered && both.length < 2 && { check: "check_number" }) };
+  }
+  const [x, y] = both;
+  if (!x || !y) return null;
+  if (!x.agrees && !y.agrees && (x.numbers || y.numbers)) return { answer: x.numbers ? x : y, check: "check_line" };
+  if (sameNumbersIn(x.output, y.output, numbers, dst)) return { answer: x, check: "check_number" };
+  return null;
 }
 
 export function createTranslator(opts: CreateTranslatorOptions): TranslatorService {
@@ -179,7 +208,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         speakerGender: req.speakerGender,
         listenerRole,
         listenerGender: req.listenerGender,
-        text: withEndings(masked, numbers),
+        text: withEndings(masked, numbers, req.src),
         placeholders: numbers.map((n) => n.id),
         context: req.context.slice(-3),
         storeWords,
@@ -190,7 +219,6 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         return { sourceText, translatedText: sourceText, displayText: sourceText, numbers: [], flags: [], durationMs: 0, fallbackUsed: false };
       }
 
-      // A price that is wrong, missing or invented must never be spoken: such a translation counts as failed.
       const attempt = async (candidate: Candidate, signal: AbortSignal): Promise<Attempt> => {
         try {
           // A plain translation model rewrites the placeholders, so it gets the digits and they are masked again.
@@ -198,8 +226,14 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
           const left = timeoutMs - (Date.now() - startMs);
           const reply = await callWithTimeout(candidate, plain ? { ...input, text: restoreNumbers(input.text, numbers) } : input, left, signal, req.onCost);
           const output = plain ? maskAgain(reply, numbers) : reply;
-          if (!checkNumbers(output, numbers, masked, req.src, req.dst)) return { error: "numbers_changed" };
-          return { output, agrees: sameAnswer(masked, output, req.src, req.dst), adds: addsWords(masked, output, req.src, req.dst) };
+          const check = [output, numbers, masked, req.src, req.dst] as const;
+          return {
+            output,
+            numbers: keepsNumbers(...check),
+            ordered: pricesInOrder(...check),
+            agrees: sameAnswer(masked, output, req.src, req.dst),
+            adds: addsWords(masked, output, req.src, req.dst),
+          };
         } catch (err) {
           return { error: err instanceof Error ? err.message : "translation_error" };
         }
@@ -211,12 +245,12 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       const signalFor = (controller: AbortController) => req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal;
       const first = attempt(primary, signalFor(firstController));
       let result = fallback ? await within(first, hedgeMs) : await first;
-      let fallbackUsed = false;
+      let fallbackUsed = false, believed = false;
       let errorParts = result && "error" in result ? [`primary:${result.error}`] : [];
       const sameSarvamAccount = primary.name.startsWith("sarvam-") && fallback?.name.startsWith("sarvam-");
       const exhausted = result && "error" in result && result.error === "http_402";
       if (fallback && !isGood(result) && !req.signal?.aborted && !(sameSarvamAccount && exhausted)) {
-        // Slow, failed, or it may have lost a "not" or added words: ask the other one too, and take the first good answer.
+        // Slow, failed, or something in it looks wrong: ask the other one too, and take the first good answer.
         const second = attempt(fallback, signalFor(secondController));
         const answers = await firstGood([first, second]);
         result = answers.find(isGood) ?? null;
@@ -227,15 +261,17 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
         }
         if (!result) {
           const [a, b] = answers as Attempt[];
-          // Added words don't hold a line, as the people on the call can ask each other: the shorter answer adds least.
-          const spoken = [a, b].filter((x): x is Answer => "output" in x && x.agrees).sort((x, y) => x.output.length - y.output.length);
-          result = spoken[0] ?? ("output" in a ? a : b);
-          fallbackUsed = !(spoken.length && result === a);
-          errorParts = [`primary:${"error" in a ? a.error : "meaning_changed"}`, `fallback:${"error" in b ? b.error : "meaning_changed"}`];
+          const picked = pick(a, b, numbers, req.dst);
+          result = picked?.answer ?? null;
+          fallbackUsed = result !== a;
+          believed = !!picked;
+          if (picked?.check) flags.push(picked.check);
+          errorParts = [`primary:${faultIn(a)}`, `fallback:${faultIn(b)}`];
         }
         if (fallbackUsed) flags.push("fallback");
       }
-      if (result && "output" in result && !result.agrees) result = { error: "meaning_changed" };
+      // With one answer and nobody to ask, a changed number or a lost "not" is not spoken.
+      if (result && "output" in result && !believed && !(result.numbers && result.agrees)) result = { error: faultIn(result) };
       result ??= { error: "timeout" };
 
       const durationMs = Math.max(0, Date.now() - startMs);
@@ -259,7 +295,9 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       }
 
       // Prices said in words can only be locked in some languages; ask the owner to confirm the rest.
-      if ((unsure && !rangeOnly) || hasUnlockedNumberWord(masked, req.src)) {
+      if (flags.includes("check_number")) {
+        // said already
+      } else if ((unsure && !rangeOnly) || hasUnlockedNumberWord(masked, req.src)) {
         flags.push("check_number");
       }
 

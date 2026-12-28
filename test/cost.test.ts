@@ -49,7 +49,7 @@ describe("Sarvam's part", () => {
   it("ends on the seconds that Sarvam says it charges for, also after the call", async () => {
     const sockets: FakeStt[] = [];
     const { total, onCost } = counter();
-    const stream = createSarvamSttProvider({ apiKey: "k", createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } })
+    const stream = createSarvamSttProvider({ apiKey: "k", deafMs: 60_000, createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } })
       .openStream({ direction: "stylist", languageCode: "te-IN", onEvent() {}, onCost });
     await sleep(0);
     for (let i = 0; i < 52; i++) stream.sendAudio(Buffer.alloc(3200, 20)); // 5.2 s, so 6 are counted

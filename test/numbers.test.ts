@@ -353,3 +353,18 @@ test("numbers as they stand, for telling a price that a pause cut in two", () =>
   assert.equal(countsThings(" rupees"), false);
   assert.equal(cutPrice("The price is eighteen.", "five hundred rupees", "en"), true);
 });
+
+test("prices said the way people say them", () => {
+  assert.deepEqual(values("ఐదు వందలకి రెండు ఇస్తాను"), [500, 2], "two for 500, not 502");
+  assert.deepEqual(values("two thousand two fifty"), [2250]);
+  assert.deepEqual(values("one point five lakh"), [150000]);
+  assert.deepEqual(values("twenty fifth December"), [25]);
+  assert.deepEqual(lockNumbers("I will call at ten thirty", "en").numbers.map((n) => n.plain ?? n.value), ["10:30"], "not 1,030");
+});
+
+test("the price of something else isn't the rest of the price before it", () => {
+  assert.deepEqual(lockNumbers(join("The saree is 2,000", "800 for the blouse.", "en"), "en").numbers.map((n) => n.value), [2000, 800]);
+  assert.deepEqual(lockNumbers(join("It is two thousand", "800 rupees off today.", "en"), "en").numbers.map((n) => n.value), [2000, 800]);
+  assert.deepEqual(lockNumbers(join("It is two thousand", "eight hundred rupees.", "en"), "en").numbers.map((n) => n.value), [2800]);
+  assert.deepEqual(lockNumbers(join("మీకోసం మూడు వేల", "ఐదు వందల రూపాయలకి ఇస్తాను.", "te"), "te").numbers.map((n) => n.value), [3500]);
+});

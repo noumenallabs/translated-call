@@ -16,9 +16,11 @@ Contents:
 
 - [ ] Set up as in [`extension/README.md`](../extension/README.md), on a spare number.
 - [ ] Wired headset with a microphone. Bluetooth headsets drop to phone quality while the microphone is on, and add delay.
-- [ ] On a call to a second phone: the phone hears the greeting and the translated voice, clearly and loud enough, and never the owner's own voice.
+- [ ] On a call to a second phone: the phone hears the translated voice, clearly and loud enough, and never the owner's own voice.
 - [ ] The owner hears the customer translated, and the customer's own voice gets quieter under it.
 - [ ] Muted in WhatsApp: nothing the owner says is translated.
+- [ ] Headset unplugged, then plugged in again, during a call: the translation goes on, or the popup says "Can't hear your microphone".
+- [ ] A second WhatsApp call comes in: the first one goes on as before when you are back.
 - [ ] Switched off: a normal call both ways.
 - [ ] Program stopped during a call: the owner's own voice comes back within a few seconds and the popup says so.
 - [ ] The same in WhatsApp's pop-out call window, on a video call and a voice call, and with a WhatsApp Business number.
@@ -29,10 +31,11 @@ Contents:
 ## 2. One-page training sheet
 
 1. Check that the "Call translation is running" window is open. Put the headset on.
-2. Start the call in WhatsApp Web. Check the customer's language on the popup while it rings.
-3. When they answer, wait for the greeting to end.
+2. Start the call in WhatsApp Web. Check the customer's language on the popup while it rings, and switch translation on.
+3. When they answer, tell them yourself: "A computer translates this call. What you say is sent to a translation service." There is no recorded greeting.
+   If they don't want that, switch it off.
 4. Speak in short sentences, one thing at a time (colour, price, length), and pause after each.
-5. If the popup says "Check the number", say the price or size again.
+5. If the popup says "Check the number", type the price or size in the chat.
 6. If the line is bad, ask "Can you hear me?" and wait for the answer.
 7. Calling someone who doesn't need translation? Switch it off.
 
@@ -54,7 +57,7 @@ Never say that the voice is a person. Never ask for an OTP, PIN, card number or 
 Real-time spoken translation between the shopper's language and the owner's (English or Telugu) during an incoming/outgoing WhatsApp video shopping call initiated by the store at a scheduled time. Nothing is installed on the shopper's phone.
 
 ### 2. Roles & Responsibilities
-- **Data Fiduciary:** `[Store Legal Name]` — determines the purpose of the shopping call, obtains the shopper's call schedule, switches translation (and with it the greeting notice) on or off, and responds to shopper queries/requests.
+- **Data Fiduciary:** `[Store Legal Name]` — determines the purpose of the shopping call, obtains the shopper's call schedule, switches translation on or off, tells the shopper about it before they talk, and responds to shopper queries/requests.
 - **Data Processor:** Noumenal Labs — provides the translation software, which runs on the Store's computer, strictly under the Store's instructions and does not use call content for model training, advertising, or secondary purposes.
 
 ### 3. Data Processed & Retention
@@ -62,23 +65,25 @@ Real-time spoken translation between the shopper's language and the owner's (Eng
 |---|---|---|
 | Live voice audio (shopper & stylist) | **No** | Streamed transiently for real-time speech recognition and synthesis only; never recorded. |
 | Transcripts / translated text | **No** | Last 3 turns held in memory on the store's own computer only, for context; discarded when the call ends. Never logged (including error logs). |
-| Shopper first name | **No** | Not asked for. The greeting uses no name. |
+| Shopper first name | **No** | Not asked for. |
 | Phone numbers / payment / OTP / PIN | **Never requested or processed** | Explicit stylist rule and system design. |
-| Operational metrics (`call_id`, `store_id`, start/end timestamps, pair, turn counts, p50/p95 latencies, number/fallback/loop flags) | Yes (non-PII) | Stored as JSON lines on the store's own computer. |
+| Operational metrics (`call_id`, `store_id`, start/end timestamps, pair, turn counts, p50/p95 latencies, number/fallback/loop flags) | Yes (non-PII) | Stored as JSON lines on the store's own computer (`metrics.jsonl`). |
+| Technical log (sound levels, counts, connection state, whether a headset is in use; no sound, words, names or numbers) | Yes, the last 40 MB at most | `debug.jsonl` in the same folder. Can be deleted at any time. |
+| Cost of the call | Yes (non-PII) | In `metrics.jsonl`. |
 
 ### 4. Sub-Processors & Written Retention Controls
 | Sub-processor | Role | Region | Retention setting / status |
 |---|---|---|---|
-| Sarvam AI | Streaming STT (Saaras v4), TTS (Bulbul v4 Flash), optional fallback/translation | India | **Organisation owner MUST set "No retention (0 days)" before first test call** (dashboard default is indefinite). Verified on: `[Date / Screenshot ref]` |
-| `[Chosen Translator LLM — TBD after Week-0 bake-off]` | Translation | `[India region / transfer basis]` | Written Zero Data Retention (ZDR) confirmed on: `[Date / Ref]` |
+| Sarvam AI (the "Sarvam" model in the popup, and the stand-in for Gemini) | Streaming STT (Saaras v4), translation (Sarvam 105B, Mayura), TTS (Bulbul v4 Flash) | India | **Organisation owner MUST set "No retention (0 days)" before first test call** (dashboard default is indefinite). Verified on: `[Date / Screenshot ref]` |
+| Google (only if a Gemini key is set and a Gemini model is picked in the popup) | Speech and translation (Gemini Live) | Outside India: `[transfer basis]` | **Never a free-tier key on a customer's call: Google may use that audio to improve its products.** Paid key and its retention terms confirmed on: `[Date / Ref]`. Leave `GEMINI_API_KEY` empty to rule Google out. |
 
 ### 5. Notice & Gate Before Processing
-Shopper audio is **NOT** forwarded to any speech service until the spoken greeting, in the shopper's language, finishes.
+Nothing is sent to any speech service while translation is off, and every call starts with it off. From the moment the owner switches it on, **both people's audio is sent at once**: the software plays no greeting and gives the shopper no notice of its own.
 
-**Greeting text:** paste the one for each language used from `src/languages.ts`, after a native speaker has checked it. In English: "Hello. This call is from the shop. A computer voice will tell you what we say in <language>. Your words are used only for translation and are not saved. To hear something again, say '<say it again>'."
+So the notice is the store's to give: `[in the chat before the call / said by the owner at the start / both]`. Suggested words, in the shopper's language and checked by a native speaker: "A computer translates this call. What we say is sent to `[Sarvam / Google]` for that, and we keep no recording. Tell us if you would rather not."
 
 > [!WARNING]
-> The statement "not saved" is accurate **only** after Sarvam 0-day retention and translator LLM written ZDR are confirmed in Section 4 above.
+> Say "nothing is kept anywhere" **only** after the retention settings of every service in use are confirmed in part 4 above.
 
 ### 6. Shopper Rights, Opt-Out & Contact
 - If a shopper declines translation at any time, the stylist stops the call / switches to a bilingual staff member.
@@ -95,7 +100,7 @@ Shopper audio is **NOT** forwarded to any speech service until the spoken greeti
 Automated unit tests and mock-mode demos validate software logic only. Complete every applicable external gate below before a live store pilot.
 
 ### Week 0 — Go / No-Go before full live pilot
-- [ ] **Native speaker review:** Have a native Telugu and Hindi speaker review `test-set/telugu-hindi-60.csv` reference translations and the greeting in each language used (`src/languages.ts`).
+- [ ] **Native speaker review:** Have a native Telugu and Hindi speaker review `test-set/telugu-hindi-60.csv` reference translations, the notice in each language used, and the lists of words for "no" and for numbers (`src/meaning.ts`, `src/number-words.ts`).
 - [ ] **Sarvam 0-day retention:** Organisation owner sets Model APIs data retention to "No retention (0 days)" in the Sarvam dashboard and saves confirmation.
 - [ ] **Translator LLM written ZDR & region (Q9):** Written zero-data-retention terms and India region (or accepted transfer basis) confirmed for the bake-off winner.
 - [ ] **Translator bake-off from Mumbai (`asia-south1`):** Run `npm run bakeoff` against real API keys from a VM in `asia-south1` and from the store's own connection; native speakers score `blind-sheet.csv` blind (`npm run score`).
@@ -120,7 +125,7 @@ Automated unit tests and mock-mode demos validate software logic only. Complete 
   - Pass bar: **≥7 of 8** pick the saree described and state its colour and price.
 
 ### Week 4 — Go-live
-- [ ] Store config filled in with store words; greeting approved.
+- [ ] Store config filled in; the store's notice to shoppers approved.
 - [ ] Keys in `.env` on the store's computer only.
 - [ ] One-page training sheet printed beside the laptop.
 - [ ] One-page DPDP processing note signed by store and Noumenal Labs.
