@@ -125,7 +125,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
     let shown = ''; // the lines now drawn
     const bars = [...shadow.querySelectorAll('.wave b')];
 
-    let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0][0] };
+    let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', voice: 'female', model: 'sarvam' };
     let spot = null; // where the pill's bottom centre goes, or null while it must not show
     let menu = null;
     let focusBefore = null;
