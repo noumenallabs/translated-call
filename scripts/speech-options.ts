@@ -15,6 +15,9 @@ type Scenario = {
   turns: number; // Combined utterances per call minute.
 };
 
+// Only replace customer-facing speech. The owner still hears Bulbul Flash.
+const tinyLanguages: readonly CustomerLang[] = ["od", "ta", "bn", "ml"];
+
 export function compare(s: Scenario) {
   if (!OWNER_LANGS.includes(s.owner) || !CUSTOMER_LANGS.includes(s.customer)) throw Error("Unsupported language pair");
   for (const n of [s.minutes, s.charsPerSide, s.inrPerUsd, s.streams, s.turns]) {
@@ -38,7 +41,8 @@ export function compare(s: Scenario) {
     sonioxGoogle: odia ? null : soniox + hybridVoice,
     groqGoogle: odia ? null : groq + hybridVoice,
     cloudflareGoogle: odia ? null : audio * 0.000513 * s.inrPerUsd + hybridVoice,
-    voiceSaving: 2 * flash - hybridVoice,
+    sarvamWithTinyCustomer: tinyLanguages.includes(s.customer) ? sarvamStt + flash : null,
+    googleVoiceSaving: 2 * flash - hybridVoice,
   };
 }
 
@@ -57,7 +61,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const prices = compare(scenario);
   console.log("Illustrative speech costs in INR. Excludes text translation, retries, tax, free tiers and hosting.");
   console.log(scenario);
-  if (scenario.customer === "od") console.log("Odia voice stays on Sarvam. Unqualified recognition routes omitted.");
+  if (scenario.customer === "od") console.log("Google scenarios retain Sarvam for Odia. Other recognition routes are unverified.");
+  if (prices.sarvamWithTinyCustomer !== null) {
+    const budget = prices.sarvam - prices.sarvamWithTinyCustomer;
+    console.log(`Indic Tiny TTS replaces the customer voice only. Local costs must stay below ₹${budget.toFixed(2)} per call to beat all-Sarvam.`);
+  }
   console.table(Object.entries(prices).map(([option, price]) => ({
     option, rupees: price?.toFixed(2) ?? "unqualified",
   })));

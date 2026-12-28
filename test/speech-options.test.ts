@@ -9,7 +9,16 @@ import type { TtsChunk } from "../src/vendors/types.ts";
 const scenario = { owner: "en", customer: "hi", minutes: 10, charsPerSide: 200, inrPerUsd: 90, streams: 2, turns: 10 } as const;
 test("two-way speech prices count both speakers", () => {
   const costs = compare(scenario);
-  assert.deepEqual(Object.values(costs).map(n => n?.toFixed(2)), ["17.80", "11.24", "5.04", "2.64", "2.36", "6.56"]);
+  assert.deepEqual(Object.values(costs).map(n => n?.toFixed(2)), ["17.80", "11.24", "5.04", "2.64", "2.36", undefined, "6.56"]);
+});
+test("local customer synthesis saves one voice only for the four reviewed models", () => {
+  for (const customer of ["od", "ml", "ta", "bn"] as const) {
+    const costs = compare({ ...scenario, customer, owner: "te" });
+    assert.equal(costs.sarvamWithTinyCustomer?.toFixed(2), "13.80");
+    assert.equal(compare({ ...scenario, customer, minutes: 5 }).sarvamWithTinyCustomer?.toFixed(2), "6.90");
+  }
+  for (const customer of ["hi", "kn", "mr", "pa", "gu"] as const)
+    assert.equal(compare({ ...scenario, customer }).sarvamWithTinyCustomer, null);
 });
 test("Odia retains Flash in one direction and excludes unverified recognition options", () => {
   const costs = compare({ ...scenario, owner: "te", customer: "od" });
