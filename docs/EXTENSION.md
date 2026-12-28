@@ -173,3 +173,7 @@ origin. Everything else is refused. Another program on the same computer can fak
 
 With `hosted` = `{ server, key }` in `chrome.storage.local`, the worker connects there, sends `{type: 'auth', key, version}` first, and
 switches translation off with the reason if it gets `auth.refused`. Without it, nothing changes. See `HOSTING.md`.
+
+A client's copy names the server as `hosted_server` in its manifest. It takes only the key from storage, opens `setup.html` when it
+is installed or switched on before set up, and never uses a translator on the computer. Setup sends `auth` with `check: true`, which
+answers `auth.ok` without taking the key's seat.

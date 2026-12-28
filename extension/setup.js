@@ -18,8 +18,12 @@ function show(id) {
   $(id).querySelector('input, h1[tabindex]')?.focus();
 }
 
+// The same rule as background.js: only an encrypted connection may carry the key, except to this computer.
+const SAFE = /^(wss:\/\/|ws:\/\/127\.0\.0\.1[:/])/;
+
 /** Asks the translator about a key. Answers with nothing when it works, else with what to tell the user. */
 function check(key) {
+  if (!SAFE.test(SERVER)) return Promise.resolve(UNREACHABLE);
   return new Promise((resolve) => {
     const ws = new WebSocket(SERVER);
     const answer = (problem) => {
@@ -29,10 +33,10 @@ function check(key) {
       resolve(problem);
     };
     const timer = setTimeout(answer, WAIT, UNREACHABLE);
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', key, version: chrome.runtime.getManifest().version }));
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', key, version: chrome.runtime.getManifest().version, check: true }));
     ws.onmessage = (e) => {
       const message = JSON.parse(e.data);
-      if (message.type === 'session.ready') answer();
+      if (message.type === 'auth.ok') answer();
       else if (message.type === 'auth.refused') answer(PROBLEMS[message.reason] ?? UNREACHABLE);
     };
     ws.onclose = () => answer(UNREACHABLE);

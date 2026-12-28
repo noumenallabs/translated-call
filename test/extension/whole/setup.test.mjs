@@ -15,6 +15,7 @@ import { createTranslator } from '../../../src/vendors/translator.ts';
 import { chromium, until } from '../popup/helpers.mjs';
 
 let server, port, dir, context, key;
+let made = 0;
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'tc-setup-'));
@@ -25,7 +26,7 @@ before(async () => {
   const mock = createMockVendors();
   const gate = createGate({
     config, accessFile: join(dir, 'access.json'), log: () => {},
-    vendorsFor: () => ({
+    vendorsFor: () => (made++, {
       stt: mock.stt, tts: mock.tts,
       translator: createTranslator({ primary: mock.primaryTranslator, fallback: mock.fallbackTranslator, timeoutMs: 2000, storeWords: [] }),
     }),
@@ -75,4 +76,5 @@ test('installing opens setup: consent, then a key that the server accepts', asyn
   const { consent, hosted } = await stored();
   assert.ok(consent);
   assert.deepEqual(hosted, { server: `ws://127.0.0.1:${port}/ws`, key });
+  assert.equal(made, 0, 'checking a key opens no translation services and takes no seat');
 });
