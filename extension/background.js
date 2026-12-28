@@ -565,7 +565,7 @@ function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   if (flags.includes('loop_dropped')) return; // the app hearing itself: nobody spoke
   const has = (flag) => flags.includes(flag);
   const problem = has('failed') ? 'failed'
-    : has('say_again') ? 'repeat' : has('check_number') ? 'check' : '';
+    : has('check_number') ? 'check' : '';
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
   lines = [...lines.filter((other) => other.id !== turnId), line].slice(-3);
@@ -609,7 +609,7 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
-      else if (reason === 'number' || reason === 'meaning') note('Not translated. Say it again'); // held back for safety, nothing is broken
+      else if (reason === 'number' || reason === 'meaning') note('Not translated. Say it another way'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {
@@ -643,5 +643,5 @@ function missed() {
   if (call.failed) return; // already off, and the reason shown says more
   call.misses += 1;
   if (call.misses >= 3) fail("Translation isn't working");
-  else note('Not translated. Say it again');
+  else note('Not translated. Say it another way');
 }

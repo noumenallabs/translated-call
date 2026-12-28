@@ -69,7 +69,7 @@ export type MeasureOptions = {
 };
 
 const PAUSE_MS = 700;
-const UNSPOKEN = new Set<string>(["failed", "loop_dropped", "say_again", "voice_failed"]);
+const UNSPOKEN = new Set<string>(["failed", "loop_dropped", "voice_failed"]);
 
 /** Whether what was spoken has the numbers of the line: none missing, none changed, none added. */
 export function sameNumbers(line: ScoreLine, said: string): boolean {

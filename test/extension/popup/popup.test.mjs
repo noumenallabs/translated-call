@@ -188,7 +188,7 @@ test('subtitles', async () => {
   assert.deepEqual(await rows(), [
     ['Customer', 'How much is that saree?', 'அந்த சேலை எவ்வளவு?'],
     ['You', 'It is 850 rupees.', 'Customer hears: “That is <b>850</b> rupees.”'],
-    ['You · not said', 'Eight nine.', 'Say it again.'],
+    ['You · not said', 'Eight nine.', 'Say it another way.'],
     ['You', 'Ten rupees.', 'Customer hears: “பத்து ரூபாய்.”', 'Check the number. You can type it in the chat.'],
   ]);
   const boxes = () => page.evaluate(() => [captions.host, popup.host.shadowRoot.querySelector('.pop')].map((el) => el.getBoundingClientRect().toJSON()));

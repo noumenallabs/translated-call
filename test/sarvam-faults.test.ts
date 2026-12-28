@@ -81,3 +81,16 @@ it("simulates an hour of short turns and idle reconnects with an audio byte budg
     assert.ok(sockets.every(socket => socket.audioBytes === 64_000 + 35_200));
   } finally { stream.close(); }
 });
+
+it("gives a new connection the whole of a line that a drop cut into", async () => {
+  const sockets: FakeStt[] = [];
+  let t = 0;
+  const stream = createSarvamSttProvider({ apiKey: "k", now: () => t, reconnectDelayMs: 1, createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } }).openStream({ direction: "stylist", languageCode: "en-IN", onEvent() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  const second = Buffer.alloc(32_000, 20);
+  for (let i = 0; i < 5; i++, t += 1000) stream.sendAudio(second);
+  sockets[0]!.close(1006);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sockets[1]!.audioBytes, 5 * second.length);
+  stream.close();
+});

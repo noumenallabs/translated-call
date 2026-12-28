@@ -1,4 +1,4 @@
-// Languages the interpreter supports: codes, voices, fixed lines and "say again" phrases.
+// Languages the interpreter supports: codes, voices, and fixed lines.
 // The owner (protocol role "stylist") speaks one of OWNER_LANGS; the customer (role "shopper")
 // speaks one of CUSTOMER_LANGS. Customer languages are the ones Sarvam both hears and speaks.
 //
@@ -219,21 +219,6 @@ export function greetingFor(lang: CustomerLang, privacy: GreetingPrivacy): strin
   if (privacy.promiseNothingKept) return greeting;
   return greeting.replace(promise, "").replace(/\s{2,}/g, " ").trim();
 }
-
-/** Short replay requests. Each customer language includes the phrase its greeting teaches. */
-export const SAY_AGAIN: Partial<Record<Lang, readonly string[]>> = {
-  en: ["once more", "repeat", "again", "say that again", "say it again"],
-  te: ["మళ్ళీ చెప్పండి", "మళ్ళీ చెప్పు", "ఏమన్నారు", "అర్థం కాలేదు", "వినిపించలేదు"],
-  hi: ["फिर से बोलिए", "फिर से कहिए", "दोबारा बोलिए", "समझ नहीं आया", "सुनाई नहीं दिया"],
-  ta: ["மறுபடியும் சொல்லுங்க", "மறுபடியும் சொல்லுங்கள்", "திரும்ப சொல்லுங்க", "புரியவில்லை", "புரியல", "கேட்கவில்லை"],
-  kn: ["ಮತ್ತೆ ಹೇಳಿ", "ಇನ್ನೊಮ್ಮೆ ಹೇಳಿ", "ಅರ್ಥ ಆಗಲಿಲ್ಲ", "ಕೇಳಿಸಲಿಲ್ಲ"],
-  ml: ["വീണ്ടും പറയൂ", "ഒന്നുകൂടി പറയൂ", "മനസ്സിലായില്ല", "കേട്ടില്ല"],
-  mr: ["पुन्हा सांगा", "परत सांगा", "समजलं नाही", "ऐकू आलं नाही"],
-  bn: ["আবার বলুন", "বুঝতে পারিনি", "শুনতে পাইনি"],
-  gu: ["ફરીથી કહો", "ફરી કહો", "સમજાયું નહીં", "સંભળાયું નહીં"],
-  pa: ["ਦੁਬਾਰਾ ਦੱਸੋ", "ਫਿਰ ਤੋਂ ਦੱਸੋ", "ਸਮਝ ਨਹੀਂ ਆਇਆ", "ਸੁਣਾਈ ਨਹੀਂ ਦਿੱਤਾ"],
-  od: ["ପୁଣି କୁହନ୍ତୁ", "ଆଉଥରେ କୁହନ୍ତୁ", "ବୁଝିପାରିଲି ନାହିଁ", "ଶୁଣାଗଲା ନାହିଁ"],
-};
 
 /** Matching lines in every language, for the offline demo mode. */
 export const DEMO_LINES: Record<Lang, { askPrice: string; price: string }> = {

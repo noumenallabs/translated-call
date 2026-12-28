@@ -506,7 +506,7 @@ it("gives the voice back after three lines in a row that didn't reach the custom
     server.hears("stylist", line);
     await sleep(80);
   }
-  assert.equal(tab.last("state")!.problem, "Not translated. Say it again");
+  assert.equal(tab.last("state")!.problem, "Not translated. Say it another way");
   assert.equal(tab.last("translate")!.on, true);
   server.hears("stylist", "Shall I send it to you tomorrow?");
   await until(() => tab.last("state")!.problem === "Translation isn't working", "problem");
@@ -676,7 +676,7 @@ it("doesn't switch off because lines were held back for their numbers", async ()
     await until(() => tab.of("tick").length === i, "alert");
     await sleep(60);
   }
-  assert.equal(tab.last("state")!.problem, "Not translated. Say it again");
+  assert.equal(tab.last("state")!.problem, "Not translated. Say it another way");
   assert.equal(tab.last("translate")!.on, true);
   assert.equal(tab.of("voice").every((m) => m.id.startsWith("greet-")), true);
 });

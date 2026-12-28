@@ -59,14 +59,17 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    A line is left out only when no translator gave it with the same numbers and the same yes or no, or none answered.
    **Nothing is added** (the same day): both engines are told to say only what was said, with nothing for tone or politeness, and
    are not given the shop's words. The speech service gets no word hints either, as it writes a hinted word when the sound is unclear. A translation much longer than its line (`src/added.ts`) goes to the second translator, and the
-   shorter one is said. A Gemini line like that is translated again by Sarvam from the words heard, so Gemini's voice is kept back
-   until its line is whole, for both sides. Words swapped for others of the same length are not noticed.
+   shorter one is said. Gemini's voice is kept back until its line is whole, for both sides. Words swapped for others of the same length are not noticed.
+   **Every Gemini line is checked** for its numbers, its yes or no, and added words. One that fails is translated again by Sarvam
+   from the words heard, and nobody has to repeat it. **The two people talk to each other**: "I didn't get that" is translated
+   like any line, and the app answers nothing by itself. A customer's own English is heard too, unless it is what the owner
+   said just before. A voice that fails before any sound is asked for once more. A line keeps the language it was heard in.
 9. Sarvam only: when the owner spoke and no words came back, they are told ("Didn't catch that"). When the speech service
    can't be reached for 6 seconds, translation switches off and the owner's own voice comes back. When audio stops in the
    middle of speech, as on muting, the line is finished with what was heard.
 10. Sarvam only: the customer is heard in the language picked in the popup. Their line is not spoken when it is the
-   owner's own voice coming through the other phone: either it is English that the translation merely repeats, or,
-   in whatever letters, it says what the owner just said before the customer could have heard it from us. A single
+   owner's own voice coming through the other phone: in whatever letters, it says what the owner just said, before the customer could
+   have heard it from us. A longer line in English that shares half its words with what the owner just said counts too. A single
    word, such as "hello", can still slip through.
 
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)

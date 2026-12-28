@@ -154,64 +154,20 @@ describe("CallSession", () => {
     await session.dispose();
   });
 
-  it("handles say-again on short shopper finals without translating", async () => {
-    let translateCalls = 0;
-    const countingTranslator: TranslatorService = {
-      async translate(req) {
-        translateCalls++;
-        return {
-          sourceText: req.text,
-          translatedText: req.direction === "stylist" ? "ఈ చీర చాలా బాగుంది" : "हाँ जी",
-          displayText: req.direction === "stylist" ? "ఈ చీర చాలా బాగుంది" : "हाँ जी",
-          numbers: [],
-          flags: [],
-          durationMs: 5,
-          fallbackUsed: false,
-        };
+  it("passes on a customer's \"I didn't get it\" to the owner, and answers nothing by itself", async () => {
+    const { session, events } = makeSession({ translator: {
+      async translate({ text }) {
+        const said = text === "समझ नहीं आया" ? "I didn't understand" : "यह साड़ी सुंदर है";
+        return { sourceText: text, translatedText: said, displayText: said, numbers: [], flags: [], durationMs: 1, fallbackUsed: false };
       },
-    };
-
-    const { session, events } = makeSession({ translator: countingTranslator });
-    await session.handleMessage({ type: "call.start" });
-    await session.handleMessage({ type: "call.greet" });
+    } });
+    await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
     await session.handleMessage({ type: "call.greeting_done" });
-
-    // First stylist line so there is Telugu audio to replay
-    await session.handleMessage({
-      type: "demo.inject",
-      direction: "stylist",
-      text: "यह साड़ी बहुत सुंदर है",
-    });
-    assert.equal(translateCalls, 1);
-
+    await session.handleMessage({ type: "demo.inject", direction: "stylist", text: "This saree is beautiful" });
     events.length = 0;
-    await session.handleMessage({
-      type: "demo.inject",
-      direction: "shopper",
-      text: "మళ్ళీ చెప్పండి",
-    });
-    assert.equal(translateCalls, 1, "say-again must NOT call translator");
-    assert.equal(
-      events.some((e) => e.type === "chime" && e.reason === "say_again"),
-      true,
-    );
-    assert.equal(
-      events.some((e) => e.type === "tts.audio" && e.isRepeat === true),
-      true,
-    );
-    assert.equal(
-      events.some((e) => e.type === "turn.final" && e.flags.includes("say_again")),
-      true,
-    );
-
-    // Longer sentence containing phrase MUST translate normally
-    await session.handleMessage({
-      type: "demo.inject",
-      direction: "shopper",
-      text: "ఆ చీర ధర ఎంత అని మళ్ళీ చెప్పండి అండీ",
-    });
-    assert.equal(translateCalls, 2, "longer sentence containing say-again must translate");
-
+    await session.handleMessage({ type: "demo.inject", direction: "shopper", text: "समझ नहीं आया" });
+    const audio = events.filter((e) => e.type === "tts.audio");
+    assert.deepEqual([...new Set(audio.map((e) => `${e.direction}: ${e.text}`))], ["stylist: I didn't understand"]);
     await session.dispose();
   });
 
@@ -985,10 +941,37 @@ describe("the owner's own English coming back on the customer's side", () => {
     return events;
   };
 
-  it("is not spoken again", async () => {
-    const events = await run("Can you hear me now?", "Can you hear me now?");
-    assert.ok(events.some((e) => e.type === "notice" && e.code === "loop_dropped"));
-    assert.equal(events.some((e) => e.type === "tts.audio"), false);
+  it("is not spoken again, also when a few words of it were heard differently", async () => {
+    for (const heard of ["Can you hear me now?", "Can you hear men ow?"]) {
+      const { session, events } = makeSession({ translator: giving(heard) });
+      await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
+      await session.handleMessage({ type: "call.greeting_done" });
+      await Promise.all([
+        session.handleMessage({ type: "demo.inject", direction: "stylist", text: "Can you hear me now?" }),
+        session.handleMessage({ type: "demo.inject", direction: "shopper", text: heard }),
+      ]);
+      await session.dispose();
+      assert.ok(events.some((e) => e.type === "notice" && e.code === "loop_dropped"), heard);
+      assert.equal(events.some((e) => e.type === "tts.audio" && e.direction === "stylist"), false);
+    }
+  });
+
+  it("is told from a thank you that both of them say", async () => {
+    const { session, events } = makeSession({ translator: giving("Okay, thank you.") });
+    await session.handleMessage({ type: "call.start", pair: { shopper: "hi", stylist: "en" } });
+    await session.handleMessage({ type: "call.greeting_done" });
+    await session.handleMessage({ type: "demo.inject", direction: "stylist", text: "Okay, thank you." });
+    await new Promise((r) => setTimeout(r, 5));
+    await session.handleMessage({ type: "demo.inject", direction: "shopper", text: "Okay, thank you." });
+    await session.dispose();
+    assert.ok(events.some((e) => e.type === "tts.audio" && e.direction === "stylist"));
+  });
+
+  it("is told from a customer who says something in English", async () => {
+    for (const line of ["Okay", "Can you send me a photo?"]) {
+      const events = await run(line, line);
+      assert.ok(events.some((e) => e.type === "tts.audio" && e.direction === "stylist"), line);
+    }
   });
 
   it("is not spoken when it was written in the customer's letters", async () => {
@@ -1024,7 +1007,7 @@ describe("call failure simulations", () => {
     const { session, events } = makeSession({ translator: identity, tts: {
       async *synthesize({ text }) {
         requests.push(text);
-        if (requests.length === 2) throw new Error("HTTP 503");
+        if (requests.length === 2 || requests.length === 3) throw new Error("HTTP 503"); // asked for twice, then given up
         yield { pcm16: Buffer.from([1, 2]), sampleRate: 24000, isFinal: true };
       },
     } });
@@ -1038,7 +1021,7 @@ describe("call failure simulations", () => {
       events.length = 0;
       await Promise.all(Array.from({ length: 3 }, () => session.handleMessage({ type: "call.repeat" })));
       assert.deepEqual(audio(events), Array(3).fill("Correction, price is 700"));
-      assert.equal(requests.length, 3, "reuse the successful retry on subsequent repeats");
+      assert.equal(requests.length, 4, "reuse the successful retry on subsequent repeats");
       await session.handleMessage({ type: "call.pause", paused: true });
       await session.handleMessage({ type: "call.repeat" });
       assert.equal(audio(events).length, 3, "no playback while paused");

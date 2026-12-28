@@ -129,7 +129,7 @@ describe("server on the owner's computer", () => {
         "translated voice",
       );
 
-      send({ type: "demo.inject", direction: "shopper", text: "மறுபடியும் சொல்லுங்க" });
+      send({ type: "call.repeat" });
       await waitForEvent(events, (e) => e.type === "tts.audio" && e.isRepeat === true, "repeat");
 
       send({ type: "call.end" });

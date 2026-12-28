@@ -33,7 +33,7 @@ async function call(opts: { holdMs?: number; delayMs?: number; now?: () => numbe
         name: "same", kind: "llm", unavailable: () => null,
         translate: async (x) => {
           await sleep(opts.delayMs ?? 0);
-          return `अनुवाद ${x.text}`;
+          return `अनुवाद ${x.src === "te" ? "(te) " : ""}${x.text}`;
         },
       },
     }),
@@ -202,5 +202,21 @@ describe("the speech service", () => {
     await sleep(1000);
     assert.equal(events.filter((e) => e.type === "final").length, 1);
     stream.close();
+  });
+});
+
+describe("lines that wait behind a slow one", () => {
+  it("keep the language they were heard in, and aren't merged across languages", async () => {
+    const t = await call({ delayMs: 40 });
+    const says = (text: string, language: string) => t.listeners.stylist!({ type: "final", direction: "stylist", text, language });
+    says("This is silk.", "en-IN");
+    says("It is red.", "en-IN");
+    says("ఇది ఎరుపు.", "te-IN");
+    says("It is new.", "en-IN");
+    await sleep(300);
+    assert.deepEqual(t.lines().map((l) => [l.srcLang, l.translatedText]), [
+      ["en", "अनुवाद This is silk."], ["en", "अनुवाद It is red."], ["te", "अनुवाद (te) ఇది ఎరుపు."], ["en", "अनुवाद It is new."],
+    ]);
+    await t.session.dispose();
   });
 });
