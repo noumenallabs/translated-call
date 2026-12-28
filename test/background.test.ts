@@ -92,7 +92,7 @@ type Storage = { local: Msg; session: Msg };
 const noStorage = (): Storage => ({ local: {}, session: {} });
 
 /** Starts the service worker. `kill` is Chrome stopping it: no goodbyes. */
-function startWorker(port: () => number, storage = noStorage()) {
+function startWorker(port: () => number, storage = noStorage(), hostedServer?: string) {
   const sent: Msg[] = [];
   const sockets = new Set<WebSocket>();
   const timers = new Set<NodeJS.Timeout>();
@@ -129,9 +129,16 @@ function startWorker(port: () => number, storage = noStorage()) {
   };
   const clear = (timer?: NodeJS.Timeout) => clearTimeout(timer);
 
+  const openedTabs: string[] = [];
+
   vm.runInNewContext(SOURCE, {
     chrome: {
-      runtime: { onConnect: { addListener: (fn: (p: Relay) => void) => connected.push(fn) } },
+      runtime: {
+        onConnect: { addListener: (fn: (p: Relay) => void) => connected.push(fn) },
+        getManifest: () => ({ version: "1.0.0", hosted_server: hostedServer }),
+        getURL: (path: string) => `chrome-extension://id/${path}`,
+      },
+      tabs: { create: ({ url }: { url: string }) => openedTabs.push(url) },
       storage: { local: area(storage.local), session: area(storage.session) },
     },
     WebSocket: ExtensionWebSocket,
@@ -143,6 +150,7 @@ function startWorker(port: () => number, storage = noStorage()) {
   });
 
   const worker = {
+    openedTabs,
     sent,
     sockets,
     storage,
@@ -929,4 +937,15 @@ it("says to update when the program refuses the start of a call, and shrugs off 
     assert.equal(tab.last("state")!.problem, starts ? null : "Update the translator");
     assert.equal(tab.last("translate")!.on, starts);
   }
+});
+
+it("a client's copy that isn't set up opens setup, and never uses a translator on this computer", async () => {
+  const worker = startWorker(() => 0, noStorage(), "wss://translator.example/ws");
+  const tab = worker.open();
+  await until(() => tab.last("hello"), "hello");
+  tab.call("connected");
+  await until(() => tab.last("state")?.problem === "Finish setting up translation", "why it is off");
+  assert.deepEqual(worker.openedTabs, ["chrome-extension://id/setup.html"]);
+  assert.equal(worker.sockets.size, 0);
+  assert.equal(tab.of("translate").some((m) => m.on), false, "the owner's own voice stays");
 });

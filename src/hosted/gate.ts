@@ -20,7 +20,7 @@ const AUDIO_SPEED = 1.5;
 const MESSAGES_PER_SECOND = 200;
 const MAX_OWN_CALLS = 500;
 
-const AuthSchema = z.object({ type: z.literal("auth"), key: z.string().min(1).max(200), version: z.string().max(20).optional() });
+const AuthSchema = z.object({ type: z.literal("auth"), key: z.string().min(1).max(200), version: z.string().max(20).optional(), check: z.boolean().optional() });
 
 export type GateOptions = {
   config: AppConfig;
@@ -196,6 +196,12 @@ export function createGate(opts: GateOptions) {
         const sarvamApiKey = client.sarvamKeyEnv ? env[client.sarvamKeyEnv]?.trim() || undefined : opts.config.sarvamApiKey;
         const config: AppConfig = { ...opts.config, sarvamApiKey, geminiLive: client.gemini ? opts.config.geminiLive : undefined };
         if (!config.mockMode && !sarvamApiKey && (client.sarvamKeyEnv || !config.geminiLive)) return turnAway("not_set_up");
+        // The setup screen only asks whether the key works: an open call with this key goes on.
+        if (auth.check) {
+          ws.send(JSON.stringify({ type: "auth.ok" }));
+          ws.close(1000);
+          return give(null);
+        }
         const vendors = opts.vendorsFor({ ...config, store: { ...config.store, storeWords: client.storeWords ?? [] } });
         give(seatFor(ws, client, keyId, vendors, config));
       };

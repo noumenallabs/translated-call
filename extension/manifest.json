@@ -5,6 +5,7 @@
   "description": "Translates WhatsApp Web calls while you speak.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsTROZjoiKKPXq7L0rh2t04ISIk/lHblDUL9SjteEC1JEH7KkBCohB33H0vSF/zEM9C34mJBTUw5gSYOSmi/aLTZCH3BGgaEnU2fYd2ZBelQWIPWaSacXhbxVj4DqJXDqV3VyvgrHXOmNtJh4fUJfr4GNzVNt1sBLY4C5DXKqc6EVqvh2ih9Ncoa6PeEOVFRYQzBSpQJ1blvKrGYj/HFJXCLWsptQcwA1/X9Dwl0dsrs+PzISnB6BvVKyjoAB+Uovbjff4W8ApiZSffeHnulD06ZipVAmxfK7bdQH1KU8IBzE8X1IWDOJharAOj3RmrfahvD8jqpuJbeo8sjhRE6vXQIDAQAB",
   "minimum_chrome_version": "120",
+  "action": {},
   "permissions": [
     "storage"
   ],

@@ -42,8 +42,11 @@ ACCESS_FILE=config/access.json npm run start:hosted   # plain HTTP: only behind 
 | `EXTENSION_ORIGINS` | Add the Chrome Web Store id once known |
 | `MIN_EXTENSION_VERSION` | Older copies are told to update |
 
-The extension reaches it through `chrome.storage.local` key `hosted` = `{ server: 'wss://…/ws', key }`. There is no screen for this
-yet; its design needs approval first.
+## The copy of the extension for clients
+
+Add `"hosted_server": "wss://…/ws"` to `extension/manifest.json` in the copy you give out. That copy opens its setup screen when it is
+installed (consent, then the access key) and never uses a translator on the client's computer. The toolbar button opens the screen
+again, for a new key. The key is checked with the server and kept in `chrome.storage.local`, out of reach of WhatsApp's page.
 
 ## Cloud Run (proposed, not done)
 
@@ -68,5 +71,5 @@ that, not of the command.
 
 ## Not done yet
 
-The setup screen with consent, the store listing, a limit on connections per address, an admin website, and a spoken notice to the
+The store listing, a limit on connections per address, an admin website, and a spoken notice to the
 person called (removed on 24 December 2026; bringing it back is Hemanth's decision).
