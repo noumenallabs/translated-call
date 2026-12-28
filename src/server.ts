@@ -170,9 +170,27 @@ export type VendorBundle = {
   noKey?: string[];
 };
 
+/** What one connection works with. On the owner's computer there is one for all; a hosted server has one per client. */
+export type Seat = {
+  vendors: VendorBundle;
+  store: AppConfig["store"];
+  metricsDir: string;
+  sharesWithGoogle: boolean;
+  /** Each message before it is handled: changed, or dropped with null. */
+  allow?: (message: ClientMessage) => ClientMessage | null;
+  onEvent?: (event: ServerEvent) => void;
+};
+
 export type GatewayServerOptions = {
   config?: AppConfig;
   vendors?: VendorBundle;
+  /** Set for a hosted server: it asks a new connection who it is, and turns it away by returning null. */
+  hosted?: {
+    admit: (ws: WebSocket) => Promise<Seat | null>;
+    /** Where to listen. Without `hosted` it is this computer only. */
+    host: string;
+    origins: string[];
+  };
 };
 
 export type GatewayServerHandle = {
@@ -191,7 +209,7 @@ function isOurExtension(req: IncomingMessage): boolean {
   return loopback && !proxied && req.headers.origin === EXTENSION_ORIGIN;
 }
 
-function buildDefaultVendors(config: AppConfig): VendorBundle {
+export function buildDefaultVendors(config: AppConfig): VendorBundle {
   if (config.mockMode) {
     const mock = createMockVendors();
     return {
@@ -260,7 +278,9 @@ export function createGatewayServer(
   opts: GatewayServerOptions = {},
 ): GatewayServerHandle {
   const config = opts.config ?? loadConfig();
-  const vendors = opts.vendors ?? buildDefaultVendors(config);
+  const { hosted } = opts;
+  // A hosted server makes these per client, when their key has been checked.
+  const own = hosted ? null : (opts.vendors ?? buildDefaultVendors(config));
 
   const activeCallSessions = new Set<CallSession>();
   const activeSockets = new Set<WebSocket>();
@@ -280,7 +300,9 @@ export function createGatewayServer(
     socket.on("error", () => {}); // a client that hangs up early must not stop the server
     const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`, () => socket.destroy());
     if (req.url !== "/ws") return refuse("404 Not Found");
-    if (!isOurExtension(req)) return refuse("403 Forbidden");
+    // Over the internet the origin only keeps web pages out: any program can send it. The access key is the check.
+    const allowed = hosted ? hosted.origins.includes(req.headers.origin ?? "") : isOurExtension(req);
+    if (!allowed) return refuse("403 Forbidden");
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
@@ -288,6 +310,19 @@ export function createGatewayServer(
 
   wss.on("connection", (ws: WebSocket) => {
     activeSockets.add(ws);
+    ws.on("close", () => activeSockets.delete(ws));
+    ws.on("error", () => activeSockets.delete(ws));
+    if (own) {
+      const { store, metricsDir, sharesWithGoogle } = config;
+      return serve(ws, { vendors: own, store, metricsDir, sharesWithGoogle });
+    }
+    void hosted!.admit(ws).then((seat) => {
+      if (seat && ws.readyState === ws.OPEN) serve(ws, seat);
+    });
+  });
+
+  function serve(ws: WebSocket, seat: Seat): void {
+    const { vendors } = seat;
     let audioStats = newAudioStats();
     let heardStats = newHeardStats();
     const stt: VendorBundle["stt"] = {
@@ -296,20 +331,21 @@ export function createGatewayServer(
     };
 
     const session = new CallSession({
-      store: config.store,
+      store: seat.store,
       mockMode: config.mockMode,
       stt,
       tts: vendors.tts,
       translator: vendors.translator,
       live: vendors.live,
       pipeline: vendors.pipeline,
-      sharesWithGoogle: config.sharesWithGoogle,
-      metricsDir: config.metricsDir || undefined,
+      sharesWithGoogle: seat.sharesWithGoogle,
+      metricsDir: seat.metricsDir || undefined,
       promiseNothingKept: config.promiseNothingKept,
       emit: (event) => {
         if (event.type === "turn.final") heardStats[event.direction].saidChars += event.translatedText.length;
         // A voice goes to the listener; it is counted with the side whose line it is.
         else if (event.type === "tts.audio") heardStats[event.direction === "shopper" ? "stylist" : "shopper"].voiceMs += Math.round((Buffer.byteLength(event.pcmBase64, "base64") / 2 / event.sampleRate) * 1000);
+        seat.onEvent?.(event);
         safeSendWs(ws, event);
       },
     });
@@ -318,9 +354,9 @@ export function createGatewayServer(
     safeSendWs(ws, {
       type: "session.ready",
       mockMode: config.mockMode,
-      storeId: config.store.storeId,
+      storeId: seat.store.storeId,
       version: config.version,
-      pair: config.store.pair,
+      pair: seat.store.pair,
       ...(vendors.noKey?.length && { noKey: vendors.noKey }),
       ...(vendors.pipeline === false && {
         unavailable: CUSTOMER_LANGS.filter((lang) => !vendors.live!.supports("en", lang)),
@@ -357,25 +393,26 @@ export function createGatewayServer(
         return;
       }
 
+      const message = seat.allow ? seat.allow(parsed.data as ClientMessage) : (parsed.data as ClientMessage);
+      if (!message) return;
       if (parsed.data.type === "client.debug") {
-        writeDebug(config.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats(), heard: heardStats } });
+        writeDebug(seat.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats(), heard: heardStats } });
         audioStats = newAudioStats();
         heardStats = newHeardStats();
         return;
       }
       if (parsed.data.type === "audio.chunk") countAudio(audioStats, parsed.data);
-      void session.handleMessage(parsed.data as ClientMessage);
+      void session.handleMessage(message);
     });
 
     const cleanup = () => {
-      activeSockets.delete(ws);
       activeCallSessions.delete(session);
       void session.dispose();
     };
 
     ws.on("close", cleanup);
     ws.on("error", cleanup);
-  });
+  }
 
   return {
     server,
@@ -384,7 +421,7 @@ export function createGatewayServer(
     start: () =>
       new Promise((resolvePromise, reject) => {
         server.once("error", reject);
-        server.listen(config.port, "127.0.0.1", () => {
+        server.listen(config.port, hosted?.host ?? "127.0.0.1", () => {
           server.off("error", reject);
           const addr = server.address();
           const port =

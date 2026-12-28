@@ -2,7 +2,16 @@
 // and which voice the customer hears. Keeps no words and no audio, except the last 3 lines of the
 // call in memory for reconnecting and for the subtitles. The messages are described in docs/EXTENSION.md.
 
+// The translator on this computer, unless a hosted one was set up: chrome.storage.local `hosted` = { server, key }.
 const SERVER = 'ws://127.0.0.1:8080/ws';
+/** Why a hosted translator turns a connection away. */
+const REFUSED = {
+  bad_key: 'Check your access key',
+  access_ended: 'Your access has ended',
+  not_set_up: "Translation isn't set up yet",
+  update: 'Update the extension',
+  in_use: 'Your key is in use on another computer',
+};
 // The names shown to the owner are in popup.js. A test keeps both lists equal to src/languages.ts.
 const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
@@ -45,12 +54,36 @@ let call = null;
 let link = null;
 let attempts = 0;
 let retryTimer, patienceTimer, noteTimer, backTimer;
+let hosted = null; // { server, key }
+let badHosted = false; // a hosted server was set up, but not so that it can be used
+
+// The access key is for this worker and the extension's own pages, not the scripts inside WhatsApp's page.
+chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
+
+/** Only an encrypted connection may carry the key, except to this computer. */
+function setHosted(value) {
+  const ok = value && typeof value.key === 'string' && value.key
+    && /^(wss:\/\/|ws:\/\/127\.0\.0\.1[:/])/.test(value.server ?? '');
+  hosted = ok ? { server: value.server, key: value.key } : null;
+  badHosted = Boolean(value) && !ok; // never fall back to a translator on this computer
+}
+
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !changes.hosted) return;
+  setHosted(changes.hosted.newValue);
+  if (call) {
+    call.failed = '';
+    hangUp();
+    update();
+  }
+});
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model', 'captions']),
+  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'model', 'captions', 'hosted']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
+  setHosted(local.hosted);
   captions = local.captions !== false;
   saved = session.call ?? null;
 }, () => {});
@@ -324,8 +357,9 @@ function toPage(m) {
 function connect() {
   if (retryTimer) return;
   losePatience();
+  if (badHosted) return fail('Check the server address');
 
-  const ws = new WebSocket(SERVER);
+  const ws = new WebSocket(hosted?.server ?? SERVER);
   const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
     due: false, drops: { shopper: [], stylist: [] } };
   link = l;
@@ -334,6 +368,10 @@ function connect() {
     l.heardAt = Date.now();
     fromServer(JSON.parse(e.data));
   };
+  if (hosted) {
+    const { key } = hosted;
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', key, version: chrome.runtime.getManifest().version }));
+  }
   ws.onerror = () => {}; // onclose follows
   ws.onclose = () => lost(l);
   l.timers = [
@@ -393,7 +431,7 @@ function losePatience() {
 }
 
 function noTranslator() {
-  giveOwnVoiceBack("Translator isn't running");
+  giveOwnVoiceBack(hosted ? "Can't reach the translator" : "Translator isn't running");
 }
 
 /** Keeps trying: translation comes back by itself unless the owner switches it off. */
@@ -550,6 +588,11 @@ function closeVoices(l, only) {
 /* ---------- from the translator. There, "stylist" is the owner and "shopper" the customer. ---------- */
 
 function fromServer(m) {
+  if (m.type === 'auth.refused') {
+    // Trying again with the same key would get the same answer.
+    fail(REFUSED[m.reason] ?? "Translation isn't working");
+    return;
+  }
   if (link.ending) {
     if (m.type === 'call.summary') link.ending = false;
     return;
