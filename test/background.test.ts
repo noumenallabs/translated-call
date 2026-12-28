@@ -698,22 +698,6 @@ it("gives a second drop the same patience as the first", async () => {
   assert.equal(tab.sinceOn("translate").some((m) => !m.on), false);
 });
 
-it("doesn't switch off because lines were held back for their numbers", async () => {
-  const server = await startServer((mock) => {
-    const wrong = { ...mock.primaryTranslator, translate: async () => "नब्बे हज़ार रुपये" };
-    return { translator: createTranslator({ primary: wrong, fallback: wrong, timeoutMs: 2000, storeWords: [] }) };
-  });
-  const { tab } = await startCall(server);
-  for (let i = 1; i <= 4; i++) {
-    server.hears("stylist", `The price of number ${i} is ₹18,500 today.`);
-    await until(() => tab.of("tick").length === i, "alert");
-    await sleep(60);
-  }
-  assert.equal(tab.last("state")!.problem, "Not translated. Say it another way");
-  assert.equal(tab.last("translate")!.on, true);
-  assert.equal(tab.of("voice").every((m) => m.id.startsWith("greet-")), true);
-});
-
 it("tells the owner when a line is left out as an echo", async () => {
   const played = "यह साड़ी कांचीपुरम की शुद्ध रेशम है";
   const server = await startServer(() => ({
@@ -866,25 +850,6 @@ function keepsSending(tab: Relay) {
   const timer = setInterval(() => { tab.say("customer"); tab.say("owner"); }, 50);
   cleanups.push(() => clearInterval(timer));
 }
-
-it("keeps the note about a price up while the next lines go well", async () => {
-  const checked = "यह ₹2,500 है";
-  const server = await startServer(() => ({
-    translator: {
-      translate: async (r) => ({
-        sourceText: r.text, translatedText: checked, displayText: checked, numbers: [], durationMs: 1, fallbackUsed: false,
-        flags: r.text.includes("2,500") ? ["check_number" as const] : [],
-      }),
-    },
-  }));
-  const { tab } = await startCall(server);
-  keepsSending(tab);
-  server.hears("stylist", "It is 2,500");
-  await until(() => tab.last("state")!.problem === "Check the number", "the note");
-  server.hears("stylist", "It is pure silk");
-  await until(() => tab.last("state")!.lines.length === 2, "the next line");
-  assert.equal(tab.last("state")!.problem, "Check the number");
-});
 
 it("tells a muted owner that the customer hasn't heard their last line yet", async () => {
   const server = await startServer();

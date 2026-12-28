@@ -37,7 +37,7 @@ refuse mock voices, type `npm run start:sarvam` instead.
 To try it with only a Gemini key (from [Google AI Studio](https://aistudio.google.com/apikey)), put it after `GEMINI_API_KEY=` and
 leave `SARVAM_API_KEY=` empty. Gemini then translates. Odia is not available. On Google's free tier, Google may use the call audio
 to improve its products, so use it for your own test calls only. Nothing tells the other person, so tell them yourself.
-The customer hears each of your lines after you finish it, once its numbers have been checked.
+The customer hears each of your lines after you finish it. Numbers are not checked, so send prices in the chat too.
 
 ## Try it with a spare number first
 
@@ -114,8 +114,6 @@ Sarvam dashboard and Google AI Studio.
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
-| Check the number | A price or size may have been heard wrong. It was said as heard. Type it in the chat if it matters. |
 | Skipped an echo | A voice came back through a microphone and was left out. If someone really said it, ask them to say it another way. |
-| Not translated. Say it another way | The customer didn't hear your last sentence. The same words would fail again. |
 | Missed that. Ask them again | The customer's last sentence couldn't be translated. |
 | Translation stopped, Stopped. Reload the tab later | Reload WhatsApp Web after the call. |

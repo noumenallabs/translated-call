@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { loadStoreConfig } from "../src/config.ts";
-import { cutPrice, isOpen } from "../src/line.ts";
+import { isOpen } from "../src/line.ts";
 import type { Lang } from "../src/languages.ts";
 import { CallSession, type ServerEvent } from "../src/session.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
@@ -68,43 +68,14 @@ describe("a price cut in two by a pause", () => {
     ["od", "ଦାମ 18", "500"],
   ];
   for (const [lang, first, next] of cut) {
-    it(`waits for the rest and does not guess: ${first} | ${next}`, () => {
+    it(`waits for the rest: ${first} | ${next}`, () => {
       assert.equal(isOpen(first, lang), true);
-      assert.equal(cutPrice(first, next, lang), true);
-    });
-  }
-
-  const clear: Array<[Lang, string, string]> = [
-    ["en", "It's two thousand.", "800 rupees."],
-    ["en", "We have 18 pieces,", "500 each."],
-    ["en", "We have 18,", "500 pieces."],
-    ["en", "The size is 38", "500 rupees."],
-    ["en", "The price is 500", "and delivery is free."],
-    ["en", "Is it 2000?", "800 is too little."],
-    ["hi", "दाम पांच सौ", "दो ना"],
-    ["hi", "क्या आप इसे 2000?", "₹800 में देंगे?"],
-  ];
-  for (const [lang, first, next] of clear) {
-    it(`leaves clear words alone: ${first} | ${next}`, () => assert.equal(cutPrice(first, next, lang), false));
-  }
-
-  for (const direction of ["stylist", "shopper"] as const) {
-    it(`is said as it was heard, whichever side said it, and the owner is told to check it (${direction})`, async () => {
-      const t = await call({ holdMs: 100 });
-      t.hears("इसका दाम पंद्रह", direction);
-      await sleep(20);
-      t.hears("सौ", direction);
-      await sleep(250);
-      assert.deepEqual(t.lines().map((l) => [l.translatedText, l.flags]), [["अनुवाद इसका दाम 15, 100", ["check_number"]]]);
-      assert.equal(t.events.some((e) => e.type === "tts.audio"), true);
-      assert.equal(t.events.some((e) => e.type === "notice" && e.code === "check_number"), true);
-      await t.session.dispose();
     });
   }
 });
 
 describe("lines that wait behind a slow one", () => {
-  it("are all said, also the one with an unclear price", async () => {
+  it("are all said", async () => {
     const t = await call({ delayMs: 80 });
     for (const line of ["We have it in red.", "The price is four five.", "Delivery is free."]) {
       t.hears(line);
@@ -112,8 +83,7 @@ describe("lines that wait behind a slow one", () => {
     }
     await sleep(400);
     const spoken = t.lines().filter((l) => l.translatedText).map((l) => l.sourceText);
-    assert.deepEqual(spoken, ["We have it in red.", "The price is four five.", "Delivery is free."]);
-    assert.deepEqual(t.lines().filter((l) => l.flags.includes("check_number")).map((l) => l.sourceText), ["The price is four five."]);
+    assert.deepEqual(spoken, ["We have it in red.", "The price is four five. Delivery is free."]);
     await t.session.dispose();
   });
 });

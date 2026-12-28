@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { describe, it } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig, loadStoreConfig, renderTemplate } from "../src/config.ts";
-import { CallSession, sameNumbers, type ServerEvent } from "../src/session.ts";
+import { CallSession, type ServerEvent } from "../src/session.ts";
 import { createGeminiLiveTranslator, type LiveEvent } from "../src/vendors/gemini-live.ts";
 import { createGeminiTtsProvider } from "../src/vendors/gemini-tts.ts";
 import { createMockVendors } from "../src/vendors/mock.ts";
@@ -160,30 +160,11 @@ describe("CallSession with a live engine", () => {
     g.say(ws, g.audio(loud));
     await until(() => events.some((e) => e.type === "turn.final"));
 
-    // The price came out wrong. None of that voice is played: the words heard go to the other translator, and nobody
-    // is asked to say them again.
-    const voice = () => events.filter((e) => e.type === "tts.audio").filter((e) => !e.isGreeting);
-    await until(() => voice().some((e) => e.isFinal));
-    assert.ok(voice().every((e) => e.direction === "shopper" && e.text?.includes("1,500")), JSON.stringify(voice().map((e) => e.text)));
+    // A line is played once it is whole, as the model said it.
+    await until(() => events.some((e) => e.type === "tts.audio" && e.isFinal && !e.isGreeting));
+    const said = events.filter((e) => e.type === "tts.audio" && !e.isGreeting);
+    assert.deepEqual(said.map((e) => e.type === "tts.audio" && [e.direction, e.isFinal]), [["shopper", false], ["shopper", true]]);
     assert.ok(!events.some((e) => e.type === "notice" && e.code === "translation_failed"));
-
-    // A right price is played once it has been checked.
-    events.length = 0;
-    g.say(ws, { inputTranscription: { text: "The price is 1500" } });
-    g.say(ws, { outputTranscription: { text: "कीमत 1500 है" } });
-    g.say(ws, g.audio(loud));
-    await until(() => events.some((e) => e.type === "turn.final"));
-    const right = events.filter((e) => e.type === "tts.audio");
-    assert.deepEqual(right.map((e) => e.isFinal), [false, true]);
-    assert.equal(right[0]!.turnId, right[1]!.turnId);
-
-    // A lost negation must not reach the customer, even when the price is correct.
-    events.length = 0;
-    g.say(ws, { inputTranscription: { text: "Do not pay 500" } });
-    g.say(ws, { outputTranscription: { text: "500 रुपये दीजिए" } });
-    g.say(ws, g.audio(loud));
-    await until(() => events.some((e) => e.type === "turn.final"));
-    assert.ok(events.some((e) => e.type === "turn.final" && e.sourceText === "Do not pay 500" && e.translatedText !== "500 रुपये दीजिए"));
 
     // Pausing closes both Gemini sessions; resuming opens new ones.
     await session.handleMessage({ type: "call.pause", paused: true });
@@ -340,12 +321,6 @@ describe("what a real run turned up", () => {
     g.close();
   });
 
-  it("passes the same clock time and blocks a different one", () => {
-    assert.equal(sameNumbers("pay by 5:30", "शाम 5:30 बजे तक", "en", "hi"), true);
-    assert.equal(sameNumbers("pay by 5:30", "शाम 6:30 बजे तक", "en", "hi"), false);
-    assert.equal(sameNumbers("pay 1500 by 5:30", "5:30 बजे तक 500 दें", "en", "hi"), false);
-  });
-
   it("keeps a nameless greeting on disk, and no other line", async () => {
     const dir = mkdtempSync(join(tmpdir(), "notices-"));
     let requests = 0;
@@ -431,12 +406,6 @@ describe("the interpreter model", () => {
     assert.deepEqual(ends, [["one", "एक"], ["two", ""]]);
     stream.close();
     g.close();
-  });
-
-  it("has prices said in words pass the number check", () => {
-    const heard = "It's 2,800, but for you I can do 2,500.";
-    assert.equal(sameNumbers(heard, "ये अट्ठाइस सौ का है, लेकिन आपके लिए मैं पच्चीस सौ लगा दूंगा।", "en", "hi"), true);
-    assert.equal(sameNumbers(heard, "ये अट्ठाइस सौ का है, लेकिन आपके लिए मैं पंद्रह सौ लगा दूंगा।", "en", "hi"), false);
   });
 });
 
@@ -566,25 +535,6 @@ describe("answers from the interpreter model", () => {
     }
     assert.equal(events.filter((e) => e.type === "audio").length, 0);
     assert.equal(events.some((e) => e.type === "turn_end" && e.translatedText !== ""), false);
-    stream.close();
-    g.close();
-  });
-
-  it("asks again when the model replies instead of translating, and never voices the reply", async () => {
-    const { g, ws, events, ends, speak, stream } = await open();
-    speak();
-    await until(() => ends() === 1);
-    for (const attempt of [2, 2]) {
-      g.say(ws, { inputTranscription: { text: "Hi, this is Asha" } });
-      g.say(ws, { outputTranscription: { text: "जी " } });
-      g.say(ws, g.audio(loud));
-      g.say(ws, { outputTranscription: { text: "बताइए।" } });
-      g.say(ws, { generationComplete: true });
-      g.say(ws, { turnComplete: true });
-      await until(() => ends() === attempt);
-    }
-    await sleep(60);
-    assert.equal(events.filter((e) => e.type === "audio").length, 0);
     stream.close();
     g.close();
   });
@@ -850,13 +800,6 @@ describe("when Gemini goes wrong in the middle of a call", () => {
     await until(() => t.ends().length === 1);
     assert.deepEqual(t.ends(), [["చెప్పండి", "बताइए"]]);
     t.close();
-  });
-});
-
-describe("a time said in words", () => {
-  it("passes the same one and blocks another", () => {
-    assert.equal(sameNumbers("please pay by 5:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), true);
-    assert.equal(sameNumbers("please pay by 6:30", "कृपया साढ़े पाँच बजे तक पैसे दें", "en", "hi"), false);
   });
 });
 

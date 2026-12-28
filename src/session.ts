@@ -12,9 +12,7 @@ import {
   type CallMetrics,
   type TurnMetrics,
 } from "./metrics.ts";
-import { checkNumbers, type LockedNumber, lockNumbers, normKey, sameReadNumbers } from "./numbers.ts";
-import { addsWords } from "./added.ts";
-import { sameAnswer } from "./meaning.ts";
+import { lockNumbers } from "./numbers.ts";
 import type { Cost } from "./prices.ts";
 import {
   CUSTOMER_LINES,
@@ -38,7 +36,7 @@ import type {
   TtsChunk,
   TtsProvider,
 } from "./vendors/types.ts";
-import { cutPrice, isOpen, join } from "./line.ts";
+import { isOpen, join } from "./line.ts";
 import type { LiveEvent, LiveStream, LiveTranslator } from "./vendors/gemini-live.ts";
 
 export type SessionStatus =
@@ -54,7 +52,6 @@ export type SessionStatus =
   | "ended";
 
 export type TurnFlag =
-  | "check_number"
   | "fallback"
   | "failed"
   | "loop_dropped"
@@ -111,7 +108,6 @@ export type ServerEvent =
       sourceText: string;
       translatedText: string;
       displayText: string;
-      numbers: LockedNumber[];
       flags: TurnFlag[];
       durationMs: number;
       fallbackUsed: boolean;
@@ -137,7 +133,7 @@ export type ServerEvent =
     }
   | {
       type: "tick";
-      kind: "your_turn" | "check_number" | "alert";
+      kind: "your_turn" | "alert";
     }
   | {
       type: "notice";
@@ -147,7 +143,7 @@ export type ServerEvent =
       direction?: Direction;
       /** With voice_failed: the lines that were not heard. */
       turnIds?: string[];
-      /** With translation_failed: held back because of its numbers; the service itself works. */
+      /** With translation_failed: the translator was too slow; the service itself works. */
       reason?: TranslationResult["reason"];
     }
   | {
@@ -296,45 +292,6 @@ type SpeakOptions = {
   onBusy?: () => void;
 };
 
-const CLOCK_TIME = /(?<![\d:])(\d{1,2}):([0-5]\d)(?![\d:])/g;
-
-const HINDI_HOURS = "एक दो तीन चार पांच छह सात आठ नौ दस ग्यारह बारह".split(" ");
-const HINDI_CLOCK = new RegExp(
-  `(?:(साढे|सवा|पौने) )?(डेढ|ढाई|छः|छे|${HINDI_HOURS.join("|")}) बजे`.normalize("NFC"),
-  "g",
-);
-
-function hindiClockToDigits(text: string): string {
-  return normKey(text).replace(HINDI_CLOCK, (_, part: string | undefined, word: string) => {
-    if (word === normKey("डेढ")) return "1:30 बजे";
-    if (word === "ढाई") return "2:30 बजे";
-    const hour = word === "छः" || word === "छे" ? 6 : HINDI_HOURS.indexOf(word) + 1;
-    if (part === normKey("साढे")) return `${hour}:30 बजे`;
-    if (part === "सवा") return `${hour}:15 बजे`;
-    if (part === "पौने") return `${hour === 1 ? 12 : hour - 1}:45 बजे`;
-    return `${hour}:00 बजे`;
-  });
-}
-
-/**
- * The number check for a line made without placeholders. Clock times that both sides write as
- * digits are compared exactly and set aside; checkNumbers only reads them loosely.
- */
-export function sameNumbers(heard: string, said: string, src: Lang, dst: Lang): boolean {
-  const times = (text: string) =>
-    [...text.matchAll(CLOCK_TIME)].map((m) => `${Number(m[1])}:${m[2]}`).sort().join(" ");
-  const before = times(heard);
-  // Hindi may say the time in words ("साढ़े पाँच बजे"); read those as digits first.
-  if (before && !times(said) && dst === "hi") said = hindiClockToDigits(said);
-  const after = times(said);
-  if (before && after) {
-    if (before !== after) return false;
-    heard = heard.replace(CLOCK_TIME, " ");
-    said = said.replace(CLOCK_TIME, " ");
-  }
-  return checkNumbers(said, [], heard, src, dst) && sameReadNumbers(heard, said, src, dst);
-}
-
 const MAX_CONTEXT_TURNS = 3;
 const DEFAULT_TURN_TAKING_CAP_MS = 1500;
 /** Lines that may wait behind a slow one, per direction. Older ones are given up. */
@@ -375,16 +332,12 @@ const VOICE_RETRY_MS = 600;
 /** Pieces of one line, at most. */
 const MAX_PIECES = 4;
 
-type HeldLine = { text: string; lang: Lang; pieces: number; unclear: boolean; startedAt?: number; timer?: NodeJS.Timeout };
+type HeldLine = { text: string; lang: Lang; pieces: number; startedAt?: number; timer?: NodeJS.Timeout };
 
-/**
- * A whole line waiting to be translated, with the language it was heard in. `unclear`: a pause cut a price in it. It
- * is said as heard, and the owner is told to check it.
- */
+/** A whole line waiting to be translated, with the language it was heard in. */
 type WaitingLine = {
   text: string;
   lang: Lang;
-  unclear: boolean;
   /** When its speaker began, when the speech service says so. */
   startedAt?: number;
   /** The place in the listener's voice queue of a live engine's line, which this one is said in instead. */
@@ -859,7 +812,7 @@ export class CallSession {
     if (!line) {
       // Heard, and nothing said for it. Sarvam says it, or passes it on when it is in the listener's language already.
       if (translatedText || !/\p{L}|\p{N}/u.test(sourceText)) return;
-      if (this.pipeline) void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang, unclear: false });
+      if (this.pipeline) void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang });
       return;
     }
     const stopped = line.voiceGen !== this.voiceGen;
@@ -888,7 +841,6 @@ export class CallSession {
         sourceText,
         translatedText,
         displayText: translatedText,
-        numbers: [],
         flags: ["loop_dropped"],
         durationMs: this.now() - line.startedMs,
         fallbackUsed: false,
@@ -898,25 +850,20 @@ export class CallSession {
       this.emitState();
       return;
     }
-    // The engine cannot lock numbers, so compare what was heard with what was said. Without a transcript nothing can be.
-    const wrong = !sameNumbers(sourceText, translatedText, srcLang, dstLang);
-    const adds = addsWords(sourceText, translatedText, srcLang, dstLang);
-    const wrongMeaning = adds || !sameAnswer(sourceText, translatedText, srcLang, dstLang);
-    const failed = !translatedText || wrong || wrongMeaning;
+    const failed = !translatedText;
     // The words heard are known, so Sarvam translates those. Nobody has to say them again.
     if (failed && this.pipeline && /\p{L}|\p{N}/u.test(sourceText)) {
       // In its own place, so that it isn't heard after the line that followed it.
       if (stopped) line.done();
-      else void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang, unclear: false, slot: line });
+      else void this.queueLine(direction, { text: sourceText.trim(), lang: srcLang, slot: line });
       return;
     }
     const voiceMs = (line.chunks.reduce((sum, c) => sum + c.pcm16.length / 2, 0) / sampleRate) * 1000;
     this.rememberLine(direction, "said", sourceText);
     this.rememberLine(listener, "played", translatedText, voiceMs);
-    // With no Sarvam, the owner hears the line all the same, marked where a number is off. The customer doesn't, nor
-    // does anyone hear added words.
-    const blocked = adds || (listener === "shopper" && failed);
-    const flags: TurnFlag[] = [...(wrong ? ["check_number" as const] : []), ...(blocked ? ["failed" as const] : [])];
+    // With no Sarvam and no words for what was said, the customer hears nothing of it.
+    const blocked = listener === "shopper" && failed;
+    const flags: TurnFlag[] = blocked ? ["failed"] : [];
     if (!stopped) {
       if (!blocked) line.chunks.forEach(line.play);
       // Close the voice the client has queued under this turnId.
@@ -926,18 +873,7 @@ export class CallSession {
       line.play(closing);
     }
     line.done();
-    if (blocked) {
-      this.emitFailure("translation_failed", direction, wrong ? "number" : wrongMeaning ? "meaning" : undefined);
-    } else if (wrong) {
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "check_number",
-        message: "Check number on this turn.",
-        direction,
-      });
-    }
+    if (blocked) this.emitFailure("translation_failed", direction);
 
     const elapsed = this.now() - line.startedMs;
     this.turnMetrics.push({
@@ -946,8 +882,7 @@ export class CallSession {
       seq: line.seq,
       direction,
       timings: { totalMs: elapsed },
-      flagged: wrong || blocked,
-      numberFlag: wrong,
+      flagged: blocked,
       failed: blocked,
       fallbackUsed: false,
     });
@@ -961,7 +896,6 @@ export class CallSession {
       sourceText,
       translatedText,
       displayText: translatedText,
-      numbers: [],
       flags,
       durationMs: elapsed,
       fallbackUsed: false,
@@ -1562,10 +1496,9 @@ export class CallSession {
         const held = this.held[ev.direction];
         clearTimeout(held?.timer);
         const line: HeldLine = {
-          text: held ? join(held.text, text, lang) : text,
+          text: held ? join(held.text, text) : text,
           lang,
           pieces: (held?.pieces ?? 0) + 1,
-          unclear: held ? held.unclear || cutPrice(held.text, text, lang) : false,
           startedAt: held ? held.startedAt : startedAt,
         };
         this.held[ev.direction] = line;
@@ -1610,7 +1543,7 @@ export class CallSession {
       this.customerHeardAt = this.now();
     }
 
-    await this.queueLine(direction, { text: held.text, lang: held.lang, unclear: held.unclear, startedAt: held.startedAt });
+    await this.queueLine(direction, { text: held.text, lang: held.lang, startedAt: held.startedAt });
   }
 
   /** Lines of one direction queue while one is processed. */
@@ -1650,24 +1583,11 @@ export class CallSession {
     }
   }
 
-  /**
-   * The next of the waiting lines, merged with those after it in the same language (SPEC 7.5). A line with a price
-   * that isn't clear, or that would get one by the merge, goes alone, so only that line is marked.
-   */
+  /** The next of the waiting lines, merged with those after it in the same language (SPEC 7.5). */
   private takeLines(direction: Direction): WaitingLine {
-    const clear = (text: string) => !lockNumbers(text, lang).doubts?.length;
     const waiting = this.pendingQueue[direction];
     const line = { ...waiting.shift()! };
-    const { lang } = line;
-    while (waiting[0]?.lang === lang && !line.slot && !waiting[0].slot && !line.unclear && clear(line.text) && !waiting[0].unclear && clear(waiting[0].text)) {
-      const both = `${line.text} ${waiting[0].text}`;
-      if (!clear(both)) {
-        if (!cutPrice(line.text, waiting[0].text, lang)) break;
-        line.unclear = true;
-      }
-      line.text = both;
-      waiting.shift();
-    }
+    while (waiting[0]?.lang === line.lang && !line.slot && !waiting[0].slot) line.text = `${line.text} ${waiting.shift()!.text}`;
     return { ...line, text: line.text.trim() };
   }
 
@@ -1704,7 +1624,7 @@ export class CallSession {
 
   private async processFinalTurn(
     direction: Direction,
-    { text: sourceText, lang: srcLang, unclear, startedAt, slot }: WaitingLine,
+    { text: sourceText, lang: srcLang, startedAt, slot }: WaitingLine,
     gen = this.callGen,
   ): Promise<void> {
     if (this.disposed || !this.callActive || this.callGen !== gen) return;
@@ -1748,7 +1668,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: [],
         flags: ["loop_dropped"],
         durationMs: this.now() - turnStartMs,
         fallbackUsed: false,
@@ -1756,10 +1675,6 @@ export class CallSession {
       });
       return;
     }
-
-    // A price that can be read in two ways, like "four five", is said as it was heard. The owner is told to check it,
-    // and can type it in the chat: the two people sort it out, so nobody is made to repeat a line.
-    const priceUnsure = unclear || !!lockNumbers(sourceText, srcLang).doubts?.length;
 
     // 3. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
     if (direction === "stylist") {
@@ -1826,7 +1741,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: [],
         flags: ["failed"],
         durationMs: elapsed,
         fallbackUsed: false,
@@ -1852,20 +1766,7 @@ export class CallSession {
 
     const translateMs = this.now() - translateStart;
     const flags: TurnFlag[] = [...result.flags];
-    if (priceUnsure && !flags.includes("failed") && !flags.includes("check_number")) flags.push("check_number");
-    const hasCheckNumber = flags.includes("check_number");
     const hasFailed = flags.includes("failed");
-
-    if (hasCheckNumber) {
-      this.emit({ type: "tick", kind: "check_number" });
-      this.emit({
-        type: "notice",
-        level: "warn",
-        code: "check_number",
-        message: "Check number on this turn.",
-        direction,
-      });
-    }
 
     if (hasFailed) {
       const elapsed = this.now() - turnStartMs;
@@ -1879,7 +1780,6 @@ export class CallSession {
           totalMs: elapsed,
         },
         flagged: true,
-        numberFlag: hasCheckNumber,
         failed: true,
         fallbackUsed: result.fallbackUsed,
       });
@@ -1895,7 +1795,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: result.numbers,
         flags,
         durationMs: elapsed,
         fallbackUsed: result.fallbackUsed,
@@ -1929,7 +1828,6 @@ export class CallSession {
         sourceText,
         translatedText: "",
         displayText: "",
-        numbers: result.numbers,
         flags: ["loop_dropped"],
         durationMs: this.now() - turnStartMs,
         fallbackUsed: result.fallbackUsed,
@@ -1961,7 +1859,6 @@ export class CallSession {
       sourceText,
       translatedText: result.translatedText,
       displayText: result.displayText,
-      numbers: result.numbers,
       flags,
       durationMs: elapsedBeforeTts,
       fallbackUsed: result.fallbackUsed,
@@ -1989,8 +1886,7 @@ export class CallSession {
           translateMs,
           totalMs: this.now() - turnStartMs,
         },
-        flagged: hasCheckNumber,
-        numberFlag: hasCheckNumber,
+        flagged: false,
         fallbackUsed: result.fallbackUsed,
       });
       return;
@@ -2038,8 +1934,7 @@ export class CallSession {
         ttsFirstAudioMs: ttsFirstChunkMs,
         totalMs,
       },
-      flagged: hasCheckNumber || !ok,
-      numberFlag: hasCheckNumber,
+      flagged: !ok,
       failed: !ok,
       fallbackUsed: result.fallbackUsed,
     });

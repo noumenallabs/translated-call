@@ -599,8 +599,7 @@ function fromServer(m) {
 function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   if (flags.includes('loop_dropped')) return; // the app hearing itself: nobody spoke
   const has = (flag) => flags.includes(flag);
-  const problem = has('failed') ? 'failed'
-    : has('check_number') ? 'check' : '';
+  const problem = has('failed') ? 'failed' : '';
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
   lines = [...lines.filter((other) => other.id !== turnId), line].slice(-3);
@@ -622,7 +621,7 @@ function playVoice(m) {
   toPage(voice);
 }
 
-function noticed({ code, direction, message, reason, turnIds = [] }) {
+function noticed({ code, direction, message, turnIds = [] }) {
   switch (code) {
     case 'language_unavailable':
       fail('Language not available');
@@ -645,16 +644,12 @@ function noticed({ code, direction, message, reason, turnIds = [] }) {
     case 'not_heard':
       note("Didn't catch that. Say it again");
       break;
-    case 'check_number':
-      note('Check the number');
-      break;
     case 'invalid_message':
       // It refused even the start: the program and the extension are from different versions.
       if (link.pair && !link.started) fail('Update the translator');
       break;
     case 'translation_failed':
       if (direction === 'shopper') note('Missed that. Ask them again');
-      else if (reason === 'number' || reason === 'meaning') note('Not translated. Say it another way'); // held back for safety, nothing is broken
       else missed();
       break;
     case 'voice_failed': {

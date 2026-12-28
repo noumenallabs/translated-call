@@ -50,21 +50,17 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
-   longer while the speaker goes on (`src/line.ts`). Two numbers that a pause separated are never guessed into a price, and
-   "2,000" then "800 for the blouse" stays two prices.
-   The owner's speech is transcribed word for word, so that "eighteen five" does not arrive as 185. An offer to sell "for" a price
-   is told to the translator as one (`src/candidates/sarvam.ts`). Lines that queue behind a slow one are merged. A translation
-   that loses a "not" goes to the second translator (`src/meaning.ts`).
-   **Lines are passed on, not held** (Hemanth, 28 Dec 2026): there is a person on both sides, and they ask when something isn't clear.
-   A price that can be read in two ways is said as it was heard, and the owner is told to check it: they can type it in the chat.
-   When both translators, asked separately, give the same numbers and only our own number check disagrees, the line is said and
-   flagged (`check_number`). A line is left out when no answer keeps its yes or no, even if both translators agree: the listener
-   could hear the opposite. It is also left out when a single translator answered and lost a number, or none answered.
-   **Nothing is added** (the same day): both engines are told to say only what was said, with nothing for tone or politeness, and
-   are not given the shop's words. The speech service gets no word hints either, as it writes a hinted word when the sound is unclear. A translation much longer than its line (`src/added.ts`) goes to the second translator, and the
-   shorter one is said. Gemini's voice is kept back until its line is whole, for both sides. Words swapped for others of the same length are not noticed.
-   **Every Gemini line is checked** for its numbers, its yes or no, and added words. One that fails is translated again by Sarvam
-   from the words heard, and nobody has to repeat it. **The two people talk to each other**: "I didn't get that" is translated
+   longer while the speaker goes on (`src/line.ts`). The pieces are put together as heard.
+   The owner's speech is transcribed word for word. Lines that queue behind a slow one are merged.
+   **What the vendors return is spoken** (Hemanth, 28 Dec 2026: "let the apis figure it out, we are just integrating them").
+   The app does not check a translation's numbers, its yes or no or its length, and never rewrites a price. So a wrong price or a
+   lost "not" is spoken with no warning: the two people on the call ask each other. The second translator is asked only when the
+   first is slow or fails. The chat model's reply is still refused when it is not a translation at all (several lines, far longer
+   than the line, or not in the wanted language).
+   **Nothing is added** by asking: both engines are told to say only what was said, with nothing for tone or politeness, and
+   are not given the shop's words. The speech service gets no word hints either, as it writes a hinted word when the sound is unclear.
+   Gemini's voice is kept back until its line is whole, for both sides, so that an echo can be left out. Noise it did not also
+   write down as speech, and talk about the translation, are not played. **The two people talk to each other**: "I didn't get that" is translated
    like any line, and the app answers nothing by itself. A customer's own English is heard too, unless it is what the owner
    said just before. A voice that fails before any sound is asked for once more. A line keeps the language it was heard in.
 9. Sarvam only: when the owner spoke and no words came back, they are told ("Didn't catch that"). When the speech service
@@ -95,7 +91,7 @@ To the page, `{ __tc: 'ext', type, ... }`:
 | `translate` | `on: boolean` | which voice the customer hears. The page starts at `false`, goes back to it when a call ends, and ignores `true` outside a call |
 | `voice` | `to`, `id`, `pcm`, `sampleRate`, `last: boolean` | queue a translated voice; `last` closes the id, and can come with an empty `pcm`. Ignored while `translate` is off |
 | `stop` | | drop everything queued |
-| `tick` | `kind: 'check_number' \| 'alert'` | small sound in the owner's ear only |
+| `tick` | `kind: 'alert'` | small sound in the owner's ear only |
 
 ## Messages: relay.js <-> background.js (port named `call`)
 

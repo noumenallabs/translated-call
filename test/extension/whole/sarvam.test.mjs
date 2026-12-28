@@ -17,7 +17,7 @@ const PRICE_HI = 'इसकी कीमत ₹18,500 है।';
 let server, sarvam, dir, context, page;
 
 before(async () => {
-  sarvam = fakeSarvam({ 'The price is #.': 'इसकी कीमत # है।', 'इसकी कीमत # है।': 'The price is #.' });
+  sarvam = fakeSarvam({ 'The price is ₹18,500.': PRICE_HI, [PRICE_HI]: 'The price is ₹18,500.' });
   process.env.SARVAM_API_KEY = 'test-key';
   dir = mkdtempSync(join(tmpdir(), 'tc-sarvam-'));
 });

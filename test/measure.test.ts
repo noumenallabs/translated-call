@@ -6,8 +6,7 @@ import { afterEach, describe, it } from "node:test";
 import { SCORE_LINES } from "../scoring/lines.ts";
 import { RATE, readWav, silence, wav } from "../scripts/audio.ts";
 import { addJudged, lastSound, measure, readingSheet, report, sameNumbers, type Measured } from "../scripts/measure.ts";
-import { isOpen, join as joinLine } from "../src/line.ts";
-import { sameAnswer } from "../src/meaning.ts";
+import { isOpen } from "../src/line.ts";
 import { lockNumbers } from "../src/numbers.ts";
 import { fakeSarvam } from "./fake-sarvam.ts";
 
@@ -22,22 +21,18 @@ describe("the 300 lines", () => {
     assert.equal(new Set(SCORE_LINES.map((l) => l.text)).size, 300);
   });
 
-  it("have every price read as it was meant, once its pieces are together, and every unclear one doubted", () => {
+  it("wait for the rest of a split line, and have every price in a whole one read as meant", () => {
     const wrong: string[] = [];
     for (const line of SCORE_LINES) {
       const [first, rest] = line.text.split(" | ");
       if (rest && !isOpen(first, line.lang)) wrong.push(`${line.id} would not wait: ${first}`);
-      const { numbers, doubts = [] } = lockNumbers(rest ? joinLine(first, rest, line.lang) : first, line.lang);
+      if (rest) continue;
+      const { numbers, doubts = [] } = lockNumbers(first, line.lang);
       const values = numbers.map((n) => n.value).filter((v) => v >= 5 || line.numbers.includes(v));
       const right = line.kind === "unclear" ? doubts[0]?.options.includes(line.numbers[0]) : !doubts.length && String(values) === String(line.numbers);
       if (!right) wrong.push(`${line.id} ${line.text}: ${values} ${JSON.stringify(doubts)}`);
     }
     assert.deepEqual(wrong, []);
-  });
-
-  it("say no in all the lines about that, and the words for it are known", () => {
-    const missed = SCORE_LINES.filter((l) => l.kind === "no" && sameAnswer(l.text, l.lang === "te" ? "यह ठीक है।" : "ఇది బాగుంది.", l.lang, l.lang === "te" ? "hi" : "te"));
-    assert.deepEqual(missed.map((l) => l.text), []);
   });
 
   it("make a sheet for each reader", () => {
@@ -56,7 +51,7 @@ describe("measuring", () => {
     dir = fake = undefined;
   });
 
-  it("tells right, wrong, held back and lost apart, on recordings", async () => {
+  it("tells right, wrong and lost apart, on recordings", async () => {
     dir = mkdtempSync(join(tmpdir(), "measure-"));
     const recordings = join(dir, "in");
     mkdirSync(recordings);
@@ -69,10 +64,12 @@ describe("measuring", () => {
       [of("no", "hi").id, of("no", "hi").text, "నాకు ఈ రంగు నచ్చలేదు."],
       [of("talk", "hi").id, "", null], // the speech service hears nothing
     ];
-    const key = (text: string, lang: "te" | "hi") => {
-      return lockNumbers(text, lang).masked.replace(/⟦N\d+⟧/g, "#");
+    // Each "#" stands for the next number heard.
+    const filled = (translation: string, heard: string, lang: "te" | "hi") => {
+      const numbers = lockNumbers(heard, lang).numbers.map((n) => String(n.value));
+      return translation.replace(/#/g, () => numbers.shift() ?? "");
     };
-    fake = fakeSarvam(Object.fromEntries(cases.flatMap(([id, heard, translation]) => (translation ? [[key(heard, byId(id).lang), translation]] : []))));
+    fake = fakeSarvam(Object.fromEntries(cases.flatMap(([id, heard, translation]) => (translation ? [[heard, filled(translation, heard, byId(id).lang)]] : []))));
     const waiting: Record<string, string[]> = { "te-IN": [], "hi-IN": [] };
     for (const [id, heard] of cases) {
       writeFileSync(join(recordings, `${id}-asha.wav`), wav(Buffer.concat([tone(400), silence(200)]), RATE));
@@ -87,18 +84,18 @@ describe("measuring", () => {
     assert.deepEqual(got, {
       te001: ["right", ""],
       te002: ["wrong number", ""],
-      [of("unclear", "te").id]: ["right", "check_number"],
-      [of("no", "te").id]: ["held back", "translation_failed (meaning)"],
+      [of("unclear", "te").id]: ["wrong number", ""],
+      [of("no", "te").id]: ["right", ""],
       [of("no", "hi").id]: ["right", ""],
       [of("talk", "hi").id]: ["lost", ""],
     });
     const sheet = readFileSync(join(dir, "out", "judge.csv"), "utf8");
-    assert.equal(sheet.trim().split("\n").length, 5, "the four spoken lines and a heading");
+    assert.equal(sheet.trim().split("\n").length, 6, "the five spoken lines and a heading");
     const answered = sheet.replace(/,,,$/gm, ",yes,no,").replace(/^(te001.*),yes,no,$/m, "$1,yes,yes,");
     const judged = addJudged(results, [answered, sheet.replace(/,,,$/gm, ",yes,no,")]);
     assert.deepEqual(judged.filter((r) => r.reversed).map((r) => r.id), ["te001"]);
     assert.match(report(judged), /Meaning reversed \| 0 \| 1 \| FAIL/);
-    assert.match(report(judged), /Wrong prices or numbers spoken \| 0 \| 1 \| FAIL/);
+    assert.match(report(judged), /Wrong prices or numbers spoken \| 0 \| 2 \| FAIL/);
   });
 
   it("compares numbers with what was meant", () => {

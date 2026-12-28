@@ -21,8 +21,8 @@ See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer c
 - **No greeting.** Nothing on the call tells the customer that a computer translates or where their words go. The owner has to say it.
 - **Voices.** Each language has a voice of its own. Listen first, or
   set others under `voices` in the store config.
-- **Prices.** Numbers said by the owner, and by Hindi customers, are locked before translation. In the other languages only digits are; a
-  price said in words is checked afterwards and, when in doubt, marked "Check the number". These checks can miss errors in speech recognition, amounts and units. Confirm commercial details in writing.
+- **Prices.** Translations are spoken as the vendor returns them. Nothing checks numbers, prices or a "not", and no warning is shown.
+  Confirm commercial details in writing.
 - **Privacy.** Audio and text go to Sarvam or to Google, whichever the popup's "Translation model" says. Set Sarvam's data retention to
   0 days. This project keeps no names, words or audio, only call times,
   counts, costs and a technical log of sound levels in `metrics/`.

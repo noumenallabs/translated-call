@@ -488,7 +488,7 @@ describe("createSarvamSttProvider", () => {
 });
 
 describe("createMockVendors end-to-end", () => {
-  it("loads CSV pairs, preserves numbers, emits STT events and 24kHz PCM16 TTS chunks", async () => {
+  it("loads CSV pairs, emits STT events and 24kHz PCM16 TTS chunks", async () => {
     const mock = createMockVendors({ ttsLatencyMs: 0, translatorLatencyMs: 0 });
     const samples = mock.getSampleUtterances();
     assert.ok(samples.te.length >= 20, "expected Telugu CSV lines");
@@ -528,7 +528,7 @@ describe("createMockVendors end-to-end", () => {
 
     assert.equal(tr.fallbackUsed, false);
     assert.deepEqual(tr.flags, []);
-    assert.match(tr.displayText, /15,000/);
+    assert.match(tr.displayText, /पंद्रह हज़ार/);
 
     const chunks: TtsChunk[] = [];
     for await (const c of mock.tts.synthesize({

@@ -81,8 +81,8 @@ hr{border:0;border-top:1px solid #3a4141;margin:8px 10px}
 .warn .who,.warn .note{color:#ffd279}
 `;
   const WHY = {
-    owner: { failed: 'Say it another way.', voice: 'The voice failed. Say it again.', check: 'Check the number. You can type it in the chat.' },
-    customer: { failed: 'Not translated. Ask them again.', voice: 'The voice failed. Ask them again.', check: 'Check the number.' },
+    owner: { failed: 'Say it another way.', voice: 'The voice failed. Say it again.' },
+    customer: { failed: 'Not translated. Ask them again.', voice: 'The voice failed. Ask them again.' },
   };
 
   /** What one line of the subtitles says. The owner reads their own language first. */

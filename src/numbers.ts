@@ -367,8 +367,6 @@ type Reader = (word: string) => LexMatch[] | null;
 const PERCENT = "percent|per\\s*cent|प्रतिशत|फीसद|परसेंट|परसेन्ट|पर्सेंट|पर्सेन्ट|शतकरा|टक्क|టక్క|శాతం|శాతాన|పర్సెంట్|పర్సంట్|శాతానికి|" +
   "শতাংশ|শতকরা|পার্সেন্ট|পারসেন্ট|পার্সেণ্ট|ટકા|ટકાન|પર્સેન્ટ|પરસેન્ટ|ਪ੍ਰਤੀਸ਼ਤ|ਫੀਸਦ|ਪਰਸੈਂਟ|ਪਰਸੇਂਟ|ପ୍ରତିଶତ|ପରସେଣ୍ଟ|ପର୍ସେଣ୍ଟ|" +
   "சதவீத|சதவிகித|பர்சென்ட்|பெர்சென்ட்|பர்செண்ட்|ಪ್ರತಿಶತ|ಶೇಕಡ|ಪರ್ಸೆಂಟ್|ಪರ್ಸೆಂಟ|ശതമാന|പെർസെന്റ്|പെർസെന്റ|പേർസെന്റ്|പർസെന്റ്";
-/** In these it may also come first: "শতকরা 20", "ಶೇಕಡಾ 20". */
-const PERCENT_FIRST = /(?:शतकरा|শতকরা|ಶೇಕಡಾ?|ಶೇ\.?)\s*$/u;
 
 const EVERYDAY_AFTER_HUNDRED = new RegExp("^(?:" +
   "per|times|बार|गुना|సార్లు|वेळा|বার|વાર|ਵਾਰ|ଥର|தடவை|முறை|வாட்டி|ಬಾರಿ|ಸಲ|തവണ|വട്ടം|" + PERCENT + ")", "u");
@@ -620,12 +618,6 @@ export function spokenNumbers(text: string, lang: Lang): Spoken[] {
   });
 }
 
-/** Whether a counted thing, not money, follows this place in a line: "2 pieces". */
-export function countsThings(rest: string): boolean {
-  const next = tokenize(rest)[0];
-  return isUnitNoun(next) && !MONEY.test(next.text) && /^\s*$/.test(rest.slice(0, next.start));
-}
-
 /** Lock numbers in a line. For languages without number words here, only digits are locked. */
 export function lockNumbers(text: string, lang?: Lang): LockResult {
   const toks = tokenize(text);
@@ -781,200 +773,8 @@ function isBareScaleAfterWord(g: Group, toks: Token[], text: string): boolean {
     /^\s*$/.test(text.slice(prev.end, toks[g.from].start));
 }
 
-/** One number found in a line by reading, not by its placeholder. */
-type Reading = Pick<Group, "loose" | "largest" | "unread"> & {
-  at: number;
-  /** null: an amount whose value isn't clear */
-  value: number | null;
-  /** Other values it may stand for: "five six hundred" is also 500. */
-  others: number[];
-  /** Ordinary words such as "one", "दो" (give) or "half" are numbers only next to money or a count. */
-  sure: boolean;
-  /** Next to a currency. */
-  money: boolean;
-  /** Right beside a placeholder, and "thousand" right after one: ⟦N1⟧ ஆயிரம். */
-  beside: boolean;
-  scalesPlaceholder: boolean;
-};
-
 const MONEY = /^(?:रुप|रूप|रु$|rs|rupee|రూపా|ரூபா|ரூவா|ರೂಪಾ|രൂപ|টাকা|રૂપિ|ਰੁਪ|ਰੁਪੱ|ଟଙ୍କା)/iu;
 
-/**
- * Words that change the amount next to them, spelled with Devanagari letters whatever the script (see
- * `inDevanagari`). One of them beside a placeholder must also have been in the line that was said.
- */
-const CHANGES: Record<string, RegExp> = {
-  half: /^(?:half|आध[ाीे]?|अधा|अर्ध|अॱध|अडध|पाति|अरै$|सगं|अर$|पकुति)/u,
-  double: /^(?:double|twice|thrice|triple|[डट][ॉा]?[बप][ुि]?[लळ]|(?:दु|दो|द्वि).{0,3}ग.?[नण]|दुप्पट|बमण|इरट्टि|रॆट्टिं|रॆंडिंत|ऎरडरष्ट)/u,
-  minus: /^(?:minus|negative|म(?:ै|ा[इय])ना?स)/u,
-  scale: /^(?:k|grand|millions?|billions?|मि(?:ल्)?लियन|बि(?:ल्)?लियन)$/u,
-  foreign: /^(?:dollar|euro|pound|dirham|usd|aed|[डट][ॉाोॊऒ]?[लळ]ा?[रॼ]|यूरो|युरो|पा?[उौ].?ंड|दिर्?हम|[$€£])/u,
-};
-const inDevanagari = (s: string) =>
-  normKey(s).replace(/[\u0980-\u0D7F]/g, (c) => String.fromCodePoint(0x900 + (c.codePointAt(0)! & 0x7f))).replace(/्(?=$)/, "");
-const WORD = /[\p{L}\p{M}\u200C\u200D]+|[$€£]/gu;
-const words = (text: string) => [...text.matchAll(WORD)].map((m) => inDevanagari(m[0]));
-
-/** Whether a word that changes an amount was added beside a placeholder. */
-function changesAmount(output: string, masked: string): boolean {
-  const said = words(masked);
-  const parts = output.split(PLACEHOLDER_ANY);
-  const near = parts.flatMap((p, k) => [...(k > 0 ? words(p).slice(0, 2) : []), ...(k < parts.length - 1 ? words(p).slice(-2) : [])]);
-  return Object.values(CHANGES).some((change) => near.some((w) => change.test(w)) && !said.some((w) => change.test(w))) ||
-    (/(?:^|\s)[-−]⟦/.test(output) && !/[-−]\s*⟦/.test(masked));
-}
-
-/** Every number in a masked line that is not behind a placeholder. `masked` has "⟦⟧" for each placeholder. */
-function readNumbers(text: string, lang: Lang): Reading[] {
-  const toks = tokenize(text);
-  const groups = readGroups(text, toks, readerFor(lang));
-  return groups.map((g, k) => {
-    const head = text.slice(0, toks[g.from].start), tail = text.slice(toks[g.to - 1].end);
-    const next = /^\s*$/.test(text.slice(toks[g.to - 1].end, toks[g.to]?.start)) ? toks[g.to] : undefined;
-    const after = /⟦⟧\s*$/.test(head);
-    const scalesPlaceholder = g.lead === 0 && after;
-    const money = g.currency || /[₹$€£]\s*$/.test(head) || /^\s*[₹$€£]/.test(tail) || (!!next && (MONEY.test(next.text) || CHANGES.foreign.test(inDevanagari(next.text))));
-    // "<a word we don't know> thousand" may be 27,000 (a separate शंभर or நூறு is always 100).
-    const guess = !WORD_LANGS.has(lang) && g.lead === 0 && !g.loose && !(g.scale === 100 && /^(?:mr|ta|kn|ml)$/.test(lang)) &&
-      /[\p{L}\p{M}]\s*$/u.test(head);
-    return {
-      at: toks[g.from].start,
-      value: g.unread || guess ? null : g.value,
-      largest: g.largest,
-      unread: g.unread,
-      loose: g.loose,
-      others: g.range && !g.scale ? [g.value * groups[k + 1].scale!] : [],
-      sure: toks[g.from].digit || money || scalesPlaceholder ||
-        (!(g.value <= 1 && !g.largest) && (!g.ambiguous || (!!next && isUnitNoun(next)))),
-      money,
-      beside: after || /^\s*⟦⟧/.test(tail),
-      scalesPlaceholder,
-    };
-  });
-}
-
-/** Counts up to a dozen are everyday words ("a week" is सात दिन); a larger number may be heard as a price. */
-const isBig = (r: Reading) => r.sure && (r.value === null || r.value > 12);
-const isAmount = (r: Reading) => !r.scalesPlaceholder && (r.loose ? r.money : isBig(r) || (r.money && r.value! > 1));
-
-// The placeholder's own digit must not count, and words on its two sides are not neighbours.
-const PLACEHOLDER_ANY = /⟦\s*N\d+\s*⟧/g;
-const blank = (masked: string) => masked.normalize("NFC").replace(PLACEHOLDER_ANY, "⟦⟧");
-
-/** True when a masked line still has an amount in words that the number lock could not protect. */
-export function hasUnlockedNumberWord(masked: string, lang: Lang): boolean {
-  return readNumbers(blank(masked), lang).some(isAmount);
-}
-
-/** Times as they are written and said, so that साडे पाच is the same as 5:30 and "half past five". */
-const clock = (text: string) =>
-  text.replace(/(?<!\p{Nd})(\d{1,2}):([0-5]\d)(?!\p{Nd})/gu, (_, h, m) => String(Math.round((Number(h) + Number(m) / 60) * 100) / 100))
-    .replace(/\bhalf past\b/gi, "साढ़े").replace(/\bquarter past\b/gi, "सवा").replace(/\bquarter to\b/gi, "पौने");
-
-const idsIn = (text: string) => [...text.matchAll(PLACEHOLDER)].map((m) => m[1]);
-
-/** Every locked number is back as often as it was said, and no other marker. */
-export function numbersBack(output: string, numbers: LockedNumber[]): boolean {
-  const byId = new Map(numbers.map((x) => [x.id, x]));
-  const back = idsIn(output);
-  if (back.some((id) => !byId.has(id)) || /[⟦⟧]/.test(output.replace(PLACEHOLDER_ANY, ""))) return false;
-  const spoken = (ids: string[]) => ids.map((id) => formatNumber(byId.get(id)!)).sort().join(" ");
-  return spoken(back) === spoken([...byId.keys()]);
-}
-
-/**
- * Whether two translations of one line, by translators that don't know of each other, say the same numbers. Then a
- * number that reads differently in the line is more likely one that this file can't read.
- */
-export function sameNumbersIn(a: string, b: string, numbers: LockedNumber[], lang: Lang): boolean {
-  if (!numbersBack(a, numbers) || !numbersBack(b, numbers)) return false;
-  const [x, y] = [a, b].map((text) => readNumbers(blank(clock(text)), lang).filter((r) => r.sure));
-  const values = (found: Reading[]) => found.map((r) => r.value).sort().join(" ");
-  return !x.some((r) => r.scalesPlaceholder) && values(x) === values(y);
-}
-
-/**
- * Whether a translation may be spoken. `masked` is the line as the translator got it.
- * 1. Every locked number is back as often as it was said, and nothing beside it changes it.
- * 2. Amounts said in words are there too, and no other number that could be taken for an amount.
- * 3. Amounts are in the order they were said: two swapped prices look right one by one. But "2,000 instead of 2,500"
- *    has them the other way round in every Indian language, so on its own this is only a doubt: see `pricesInOrder`.
- */
-export function checkNumbers(output: string, numbers: LockedNumber[], masked: string, src: Lang, dst: Lang): boolean {
-  return keepsNumbers(output, numbers, masked, src, dst) && pricesInOrder(output, numbers, masked, src, dst);
-}
-
-/** Points 1 and 2 of `checkNumbers`. */
-export function keepsNumbers(output: string, numbers: LockedNumber[], masked: string, src: Lang, dst: Lang): boolean {
-  if (!numbersBack(output, numbers)) return false;
-  if (changesAmount(output, masked)) return false;
-  if (numbers.length) {
-    // A model can retain every marker yet turn a discount into rupees or move it to another amount.
-    const percentages = (text: string) => [...text.matchAll(PLACEHOLDER)].flatMap((m) => {
-      const suffix = text.slice(m.index + m[0].length);
-      const prefix = text.slice(0, m.index);
-      return PERCENT_NEXT.test(normKey(suffix)) || PERCENT_FIRST.test(prefix) ? [m[1]] : [];
-    }).sort().join(" ");
-    if (percentages(masked) !== percentages(output)) return false;
-  }
-
-  const line = blank(masked), result = blank(clock(output));
-  const said = readNumbers(line, src), got = readNumbers(result, dst);
-  // With all source numbers accounted for by markers, a new literal digit is unexplained.
-  if (numbers.length && !said.length && /\p{Nd}/u.test(result)) return false;
-  // A price we can't read can't be compared, so it is asked for again.
-  if (said.some((s) => s.unread && !s.loose)) return false;
-  const same = (s: Reading, g: Reading) =>
-    s.scalesPlaceholder === g.scalesPlaceholder && g.value !== null &&
-    // "Only thousand" or "<a number we don't know> thousand": at least that much must be said, within reason.
-    (s.value === null ? g.value >= s.largest && g.value <= s.largest * 1000 : [s.value, ...s.others].some((v) => v === g.value || g.others.includes(v)));
-  const risky = (g: Reading) => g.sure && (g.scalesPlaceholder || g.money || g.beside || (!g.loose && isBig(g)));
-  if (got.some((g) => risky(g) && !said.some((s) => same(s, g)))) return false;
-  return !said.some((s) => (s.scalesPlaceholder || isAmount(s)) && !got.some((g) => g.sure && same(s, g)));
-}
-const PERCENT_NEXT = new RegExp(`^\\s*(?:%|${PERCENT.normalize("NFC")})`, "iu");
-
-/** Point 3 of `checkNumbers`. */
-export function pricesInOrder(output: string, numbers: LockedNumber[], masked: string, src: Lang, dst: Lang): boolean {
-  const byId = new Map(numbers.map((x) => [x.id, x]));
-  const spoken = (ids: string[]) => ids.map((id) => formatNumber(byId.get(id)!));
-  const back = idsIn(output);
-  const line = blank(masked), result = blank(clock(output));
-  const said = readNumbers(line, src), got = readNumbers(result, dst);
-  // Counts and measures may move: "500 for 2 metres" is "2 मीटर 500 में".
-  const places = [...line.matchAll(/⟦⟧/g)].map((m) => m.index);
-  const prices = new Set(idsIn(masked).filter((id, k) => {
-    const x = byId.get(id)!;
-    return x.currency || (!x.plain && x.value >= 100 && !isUnitNoun(tokenize(line.slice(places[k] + 2))[0]));
-  }));
-  const priceOrder = (text: string) => spoken(idsIn(text).filter((id) => prices.has(id))).join(" ");
-  if (priceOrder(output) !== priceOrder(masked)) return false;
-  const inWords = (text: string, found: Reading[], ids: string[]) => {
-    const holes = [...text.matchAll(/⟦⟧/g)].flatMap((m, k) => (prices.has(ids[k]) ? [{ at: m.index, value: byId.get(ids[k])!.value }] : []));
-    return [...new Set([...holes, ...found.filter((r) => isAmount(r) && r.value !== null)].sort((a, b) => a.at - b.at).map((x) => x.value))];
-  };
-  const before = inWords(line, said, idsIn(masked)), after = inWords(result, got, back);
-  return before.filter((v) => after.includes(v)).join(" ") === after.filter((v) => before.includes(v)).join(" ");
-}
-
-/** Compare each explicitly read number, including small counts and repeated amounts. */
-export function sameReadNumbers(source: string, result: string, src: Lang, dst: Lang): boolean {
-  const before = readNumbers(clock(source), src).filter((r) => r.sure && !r.loose && r.value !== null);
-  const after = readNumbers(clock(result), dst).filter((r) => r.sure && !r.loose && r.value !== null);
-  // Common paraphrases such as "a week" may introduce a small count.
-  if (!before.length) return true;
-  if (before.length !== after.length) return false;
-  const remaining = [...after];
-  for (const number of before) {
-    const index = remaining.findIndex((candidate) =>
-      [number.value, ...number.others].some((value) => value === candidate.value || candidate.others.includes(value!)));
-    if (index < 0) return false;
-    remaining.splice(index, 1);
-  }
-  return true;
-}
-
-/** Values of the numbers a line contains (used to check translations made without placeholders). */
 export function numberValues(text: string): number[] {
   return lockNumbers(text).numbers.map((x) => x.value).sort((a, b) => a - b);
 }

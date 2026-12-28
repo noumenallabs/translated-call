@@ -35,7 +35,7 @@ Contents:
 3. When they answer, tell them yourself: "A computer translates this call. What you say is sent to a translation service." There is no recorded greeting.
    If they don't want that, switch it off.
 4. Speak in short sentences, one thing at a time (colour, price, length), and pause after each.
-5. If the popup says "Check the number", type the price or size in the chat.
+5. Type the price or size in the chat too. The app does not check numbers.
 6. If the line is bad, ask "Can you hear me?" and wait for the answer.
 7. Calling someone who doesn't need translation? Switch it off.
 
@@ -100,7 +100,7 @@ So the notice is the store's to give: `[in the chat before the call / said by th
 Automated unit tests and mock-mode demos validate software logic only. Complete every applicable external gate below before a live store pilot.
 
 ### Week 0 — Go / No-Go before full live pilot
-- [ ] **Native speaker review:** Have a native Telugu and Hindi speaker review `test-set/telugu-hindi-60.csv` reference translations, the notice in each language used, and the lists of words for "no" and for numbers (`src/meaning.ts`, `src/number-words.ts`).
+- [ ] **Native speaker review:** Have a native Telugu and Hindi speaker review `test-set/telugu-hindi-60.csv` reference translations, the notice in each language used, and the number words (`src/number-words.ts`).
 - [ ] **Sarvam 0-day retention:** Organisation owner sets Model APIs data retention to "No retention (0 days)" in the Sarvam dashboard and saves confirmation.
 - [ ] **Translator LLM written ZDR & region (Q9):** Written zero-data-retention terms and India region (or accepted transfer basis) confirmed for the bake-off winner.
 - [ ] **Translator bake-off from Mumbai (`asia-south1`):** Run `npm run bakeoff` against real API keys from a VM in `asia-south1` and from the store's own connection; native speakers score `blind-sheet.csv` blind (`npm run score`).

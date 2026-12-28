@@ -1,4 +1,3 @@
-import type { LockedNumber } from "../numbers.ts";
 import type { OnCost } from "../prices.ts";
 import type { Gender, Lang, Turn } from "../prompt.ts";
 
@@ -54,19 +53,17 @@ export type TtsProvider = {
   ping?(): Promise<number>;
 };
 
-export type TranslationFlag = "check_number" | "fallback" | "failed";
+export type TranslationFlag = "fallback" | "failed";
 
 export type TranslationResult = {
   sourceText: string;
   translatedText: string;
   displayText: string;
-  numbers: LockedNumber[];
   flags: TranslationFlag[];
   durationMs: number;
   fallbackUsed: boolean;
   error?: string;
-  /** With "failed": held back because of its numbers or its meaning (the service itself works), or too slow. */
-  reason?: "number" | "meaning" | "slow";
+  reason?: "slow";
 };
 
 export type TranslatorService = {

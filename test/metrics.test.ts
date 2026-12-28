@@ -26,7 +26,7 @@ test("percentile handles empty, single, sorted, and unsorted arrays", () => {
 test("summarizeCall computes counts and p50/p95 delay accurately", () => {
   const turns: TurnMetrics[] = [
     { callId: "c1", seq: 1, direction: "shopper", timings: { totalMs: 1000 }, flagged: false, fallbackUsed: false },
-    { callId: "c1", seq: 2, direction: "stylist", timings: { totalMs: 1500 }, flagged: true, numberFlag: true, fallbackUsed: false },
+    { callId: "c1", seq: 2, direction: "stylist", timings: { totalMs: 1500 }, flagged: true, fallbackUsed: false },
     { callId: "c1", seq: 3, direction: "shopper", timings: { totalMs: 2000 }, flagged: true, failed: true, fallbackUsed: true },
     { callId: "c1", seq: 4, direction: "stylist", timings: { totalMs: 3000 }, flagged: true, loopDropped: true, fallbackUsed: false },
   ];
@@ -42,7 +42,6 @@ test("summarizeCall computes counts and p50/p95 delay accurately", () => {
     turns: 4,
     p50DelayMs: 1750,
     p95DelayMs: 2850,
-    numberFlags: 1,
     failedTurns: 1,
     loopDrops: 1,
   });
@@ -85,7 +84,6 @@ test("appendMetricsJsonl strictly strips private fields (names, phones, transcri
       turns: 1,
       p50DelayMs: 1550,
       p95DelayMs: 1550,
-      numberFlags: 0,
       failedTurns: 0,
       loopDrops: 0,
       shopperName: "Lakshmi",
@@ -121,7 +119,6 @@ test("appendMetricsJsonl strictly strips private fields (names, phones, transcri
       "endMs",
       "failedTurns",
       "loopDrops",
-      "numberFlags",
       "p50DelayMs",
       "p95DelayMs",
       "pair",

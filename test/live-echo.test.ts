@@ -207,6 +207,6 @@ test("a price is waited for while its speaker goes on, though the pause inside i
   await wait(1500);
   c.ends("stylist", "eight hundred rupees", "en-IN");
   await wait(1200); // it ends on a price again
-  assert.equal(c.last().sourceText, "I can give it for ₹2,800");
+  assert.equal(c.last().sourceText, "I can give it for two thousand eight hundred rupees");
   await c.session.dispose();
 });

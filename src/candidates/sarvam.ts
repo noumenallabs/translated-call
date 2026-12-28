@@ -47,29 +47,6 @@ const SCRIPT: Partial<Record<Lang, RegExp>> = {
   gu: /[\u0A80-\u0AFF]/, od: /[\u0B00-\u0B7F]/, ta: /[\u0B80-\u0BFF]/, kn: /[\u0C80-\u0CFF]/, ml: /[\u0D00-\u0D7F]/,
 };
 
-// "I'll give it for 2,500" names what the buyer pays. Unless told, the chat model may drop the word for "at" and say
-// "I will give 2,500", which turns the offer round. Only a line that is such an offer, or asks for one, is told.
-const AT_PRICE: Partial<Record<Lang, RegExp>> = {
-  en: /\bgive\b[^.?!]*\b(for|at)\b[^.?!]*⟦N/i,
-  te: /(⟦N\d+⟧|వేలు|వందలు)\s*-?\s*(కి|కు|లో)\s+(\S+\s+)?(ఇస్త|ఇవ్వ)/,
-  hi: /⟦N\d+⟧\s*(रुपये|रुपए)?\s*(में|पर)\s+(\S+\s+)?(दे|दी|दो|दूँ|दूं)/,
-  mr: /(हजार|शे|⟦N\d+⟧)\s*(ात|ाला|ला|ांना|मध्ये)\s+(\S+\s+)?(द्या|दे)/,
-  ta: /(⟦N\d+⟧|ஆயிர|நூற)\S*க்கு\s+(\S+\s+)?(தரு|தர்|தா|கொடு)/,
-  kn: /(⟦N\d+⟧|ಸಾವಿರ|ನೂರ)\S*\s*(ಕ್ಕೆ|ಗೆ)\s+(\S+\s+)?ಕೊಡ/,
-  ml: /(⟦N\d+⟧|ആയിര|ായിര|നൂറ|ഞൂറ)\S*(\s+\S*ൂറി)?ന്\s+(\S+\s+)?(തര|തരു|കൊടു)/,
-  bn: /(⟦N\d+⟧|হাজার|শো|শ)\S{0,3}(ে|তে|য়)\s+(\S+\s+)?(দে|দি)/,
-  gu: /(⟦N\d+⟧|હજાર|સો)\s*-?\s*માં\s+(\S+\s+)?આપ/,
-  pa: /(⟦N\d+⟧|ਹਜ਼ਾਰ|ਸੌ)\s*ਵਿੱਚ\s+(\S+\s+)?(ਦੇ|ਦਿ)/,
-  od: /(⟦N\d+⟧|ହଜାର|ଶହ)\S{0,2}ରେ\s+(\S+\s+)?(ଦେ|ଦି)/,
-};
-
-/** The word or ending for "at (a price)" in each language. */
-const AT: Record<Lang, string> = {
-  en: "for", te: "కి", hi: "में", mr: "ला", ta: "-க்கு", kn: "ಕ್ಕೆ", ml: "-ന്", bn: "-এ", gu: "માં", pa: "ਵਿੱਚ", od: "ରେ",
-};
-
-export const isPriceOffer = (line: string, src: Lang) => AT_PRICE[src]?.test(line) ?? false;
-
 /**
  * The chat model's whole instruction. Nothing about tone, the shop or earlier lines: each of those gave it
  * something of its own to add.
@@ -87,9 +64,6 @@ export function translateOnly(x: TranslateInput): string {
     ...(x.dst === "en" ? [] : [`For "you" use ${POLITE_YOU[x.dst]}. ${x.speakerRole === "shopper" ? `The speaker may be a man or a woman, and the listener is ${x.listenerGender}.` : `The speaker is ${x.speakerGender}. The listener may be a man or a woman: use respectful forms that fit both.`}`]),
     // Named only when the line has one: told of them otherwise, the model makes one up.
     ...(x.placeholders.length ? ["Keep every marker like ⟦N1⟧ exactly once, exactly as written."] : []),
-    ...(isPriceOffer(x.text, x.src)
-      ? [`The amount here is a selling price, which the buyer pays. It is "give it at that price", never "give that amount": in ${LANG_NAME[x.dst]} put "${AT[x.dst]}" right after the amount.`]
-      : []),
     "Reply with the translation only.",
   ].join(" ");
 }

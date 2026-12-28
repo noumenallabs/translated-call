@@ -61,7 +61,7 @@ export class FakeStt {
   }
 }
 
-/** Answers for a translation: what was asked for, by the line without its number placeholders. */
+/** Answers for a translation: what was asked for, by the line. */
 export type FakeTranslations = Record<string, string>;
 
 export function fakeSarvam(translations: FakeTranslations) {
@@ -111,10 +111,7 @@ export function fakeSarvam(translations: FakeTranslations) {
       return Response.json({ choices: [{ message: { content: JSON.stringify({ text }) } }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
     }
     if (url.pathname === "/translate") {
-      // Mayura is sent the digits, and answers with the same ones.
-      const amount = /₹?\d[\d,]*/g;
-      const kept = String(body.input).match(amount) ?? [];
-      const text = translate(String(body.input).replace(amount, "#")).replace(/#/g, () => kept.shift()!);
+      const text = translate(String(body.input));
       return Response.json({ translated_text: text });
     }
     return new Response("not found", { status: 404 });
