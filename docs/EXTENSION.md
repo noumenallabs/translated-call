@@ -130,6 +130,7 @@ The popup's "Translation model" is sent with `call.start` as `model`: a Gemini L
 translation and speech all by Sarvam. `session.ready` lists in `noKey` the models the given keys can't run; the popup shows
 them as "Not set up". The background sends `sarvam` instead of a Gemini choice when Gemini has no key or the customer speaks
 Odia, and the popup ticks it; the stored choice stays. It never moves a choice of Sarvam to Gemini.
+Sarvam is the model until the owner picks another; with no Sarvam key and none picked, Gemini Live 1 is used.
 If Gemini fails during a call and there is a Sarvam key, that side carries on with Sarvam and the popup says so.
 
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only

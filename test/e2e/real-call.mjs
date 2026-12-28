@@ -195,7 +195,7 @@ let patched = worker.replace('127.0.0.1:8080', `127.0.0.1:${port}`);
 if (process.env.GEMINI_LIVE_MODEL) {
   // As if the owner had picked it in the popup's model list, which wins over the server's own setting.
   const before = patched;
-  patched = patched.replace("model: MODELS[0] }", `model: ${JSON.stringify(process.env.GEMINI_LIVE_MODEL)} }`);
+  patched = patched.replace("model: 'sarvam' }", `model: ${JSON.stringify(process.env.GEMINI_LIVE_MODEL)} }`);
   if (patched === before) throw new Error('could not set the popup model');
 }
 writeFileSync(join(dir, 'background.js'), patched);
