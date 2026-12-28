@@ -256,6 +256,7 @@ function show() {
       popout,
       captions,
       lines: mine && call.on && captions ? lines : [],
+      cost: (mine && call.cost) || null,
     };
     const key = JSON.stringify(state);
     if (relay.state !== key) {
@@ -551,6 +552,10 @@ function fromServer(m) {
         call.context = [...call.context, { role: m.direction, lang: m.srcLang, text: m.sourceText.slice(0, 1000) }].slice(-3);
       }
       if (call.note && !m.flags.some((f) => f === 'failed' || f === 'check_number' || f === 'loop_dropped')) note('');
+      show();
+      break;
+    case 'cost':
+      call.cost = { inr: m.inr, usd: m.usd };
       show();
       break;
     case 'turn.back':

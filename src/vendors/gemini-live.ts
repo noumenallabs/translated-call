@@ -11,6 +11,7 @@
 
 import WebSocket from "ws";
 import { LANG_NAME, POLITE_YOU, type Lang } from "../languages.ts";
+import { liveAnswerCost, liveTranslateCost, type OnCost } from "../prices.ts";
 import type { Gender, Role } from "../prompt.ts";
 import { createUtteranceQueue, type Utterance } from "./utterances.ts";
 
@@ -77,6 +78,7 @@ export type LiveOpenOptions = {
   /** The owner's choice for this call, in place of the translator's own model. */
   model?: string;
   onEvent: (e: LiveEvent) => void;
+  onCost?: OnCost;
 };
 
 export type LiveTranslator = {
@@ -84,7 +86,7 @@ export type LiveTranslator = {
   open(opts: LiveOpenOptions): LiveStream;
 };
 
-export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent">): string {
+export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent" | "onCost">): string {
   // The same for both sides. Told to be warm and polite like a shopkeeper, it added words of its own to the
   // owner's lines; given the shop's words, it could say ones that weren't said.
   const who = o.speaker === "stylist" ? "a shop owner in India" : "a customer in India";
@@ -311,7 +313,14 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
     shared?: Utterances,
     connectNow = true,
   ): LiveStream & { pump(): void } {
-      const { onEvent } = options;
+      const { onEvent, onCost } = options;
+      const translateModel = model.includes("translate");
+      /** What the latest answer used, as Google counts it, until that answer is over. */
+      let usage: unknown;
+      /** Letters of the transcripts since the last answer was charged. */
+      let transcribed = 0;
+      /** An answer is over, and what it used has not been told yet. */
+      let owed = false;
       let ws: WebSocket | null = null;
       let ready = false;
       let closed = false;
@@ -333,7 +342,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         const queue = createUtteranceQueue(() => pump());
         return { ...queue, done: () => {} };
       };
-      const utterances: Utterances | null = shared ?? (model.includes("translate") ? null : own());
+      const utterances: Utterances | null = shared ?? (translateModel ? null : own());
       /** An utterance has been sent whole and its turnComplete has not come. */
       let answering = false;
       /** How much of the first waiting utterance this connection has been sent. */
@@ -353,6 +362,15 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       let voiced = false;
       let gapTimer: NodeJS.Timeout | null = null;
       let setupTimer: NodeJS.Timeout | null = null;
+
+      /** Adds what the last answer cost. The count comes with or around its end, and may come more than once before it. */
+      function charge(): void {
+        const cost = usage && !translateModel ? liveAnswerCost(model, usage, transcribed) : undefined;
+        if (cost) onCost?.(cost);
+        transcribed = 0;
+        usage = undefined;
+        owed = false;
+      }
 
       function endTurn(): void {
         if (gapTimer) clearTimeout(gapTimer);
@@ -459,7 +477,10 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (closed || answering || !ready || ws?.readyState !== WebSocket.OPEN) return;
         const next = utterances?.first();
         if (!next) return;
-        if (!sentChunks) ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+        if (!sentChunks) {
+          owed = false;
+          ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+        }
         while (sentChunks < next.chunks.length) send(ws, next.chunks[sentChunks++]!);
         if (!next.ended) return;
         ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
@@ -499,6 +520,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       /** Forget the socket. The next audio frame opens a new one. */
       function drop(sock: WebSocket, expected = false): void {
         if (ws !== sock) return;
+        charge();
         if (setupTimer) clearTimeout(setupTimer);
         setupTimer = null;
         const wasReady = ready;
@@ -550,6 +572,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       }
 
       function send(sock: WebSocket, pcm: Buffer): void {
+        if (translateModel) onCost?.(liveTranslateCost(pcm.length / 32_000, 0));
         sock.send(
           JSON.stringify({
             realtimeInput: {
@@ -587,6 +610,15 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         }
 
         const content = msg.serverContent;
+        transcribed += (content?.inputTranscription?.text?.length ?? 0) + (content?.outputTranscription?.text?.length ?? 0);
+        if (msg.usageMetadata) {
+          usage = msg.usageMetadata;
+          if (owed) charge();
+        }
+        if (content?.turnComplete) {
+          if (usage) charge();
+          else owed = true;
+        }
         if (!content) return;
         // The marker, and whatever comes with it, up to the end of its turn.
         if (junk) {
@@ -617,6 +649,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           const inline = part.inlineData;
           if (!inline?.data) continue;
           const pcm16 = Buffer.from(inline.data, "base64");
+          const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1]) || 24000;
+          if (translateModel) onCost?.(liveTranslateCost(0, pcm16.length / 2 / rate));
           // Silence between lines must not hold the turn open or reach the listener.
           if (isSilent(pcm16) && !gapTimer) continue;
           if (!isSilent(pcm16)) {
@@ -624,7 +658,6 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             translated = true;
             failedConnects = 0;
           }
-          const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1]) || 24000;
           if (answering) {
             answerStartedAt ||= Date.now();
             answerMs += (pcm16.length / 2 / rate) * 1000;
@@ -662,6 +695,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       }
 
       function shutdown(): void {
+        charge();
         closed = true;
         if (gapTimer) clearTimeout(gapTimer);
         if (setupTimer) clearTimeout(setupTimer);

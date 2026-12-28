@@ -1,6 +1,7 @@
 // Sarvam Bulbul v4 Flash HTTP Streaming TTS provider (SPEC 7.5).
 // Linear PCM 24kHz mono with loudness normalization targeting -16 LUFS without clipping.
 // Privacy: never logs synthesized text content.
+import { spokenText } from "../prices.ts";
 import type { TtsChunk, TtsProvider } from "./types.ts";
 
 export const DEFAULT_SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech/stream";
@@ -132,7 +133,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
   } = opts;
 
   return {
-    async *synthesize({ text, languageCode, voice, pace, signal }): AsyncIterable<TtsChunk> {
+    async *synthesize({ text, languageCode, voice, pace, signal, onCost }): AsyncIterable<TtsChunk> {
       if (!text.trim()) {
         yield { pcm16: Buffer.alloc(0), sampleRate, isFinal: true };
         return;
@@ -164,6 +165,8 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
         throw new Error(`Sarvam TTS HTTP ${empty ? 402 : res.status}`);
       }
 
+      const cost = spokenText(text, model);
+      if (cost) onCost?.(cost);
       if (!res.body) {
         const arr = new Uint8Array(await res.arrayBuffer());
         if (!arr.byteLength || arr.byteLength % 2) throw new Error("Sarvam TTS returned invalid PCM");

@@ -555,6 +555,27 @@ it("shows the call in a pop-out window and takes the switch from there", async (
   await until(() => tab.last("state")!.popout === false, "pop-out closed");
 });
 
+it("shows what the call has cost, through a change of language, and nothing on the next call", async () => {
+  const charge: Array<((cost: { inr?: number; usd?: number }) => void) | undefined> = [];
+  const server = await startServer((mock) => ({
+    stt: { openStream: (o) => (charge.push(o.onCost), mock.stt.openStream(o)) },
+  }));
+  const { worker, tab } = await startCall(server);
+  assert.equal(tab.last("state")!.cost, null);
+  charge.at(-1)!({ inr: 1.5 });
+  await until(() => tab.last("state")!.cost?.inr === 1.5, "the first part");
+
+  tab.send({ type: "set", customerLang: "ta" });
+  await until(() => worker.count("call.greeting_done") === 2 && charge.length === 4, "Tamil");
+  charge.at(-1)!({ inr: 1, usd: 0.25 });
+  await until(() => tab.last("state")!.cost?.usd === 0.25, "the second part");
+  assert.deepEqual(tab.last("state")!.cost, { inr: 2.5, usd: 0.25 });
+
+  tab.call("none", null);
+  tab.call("connected", "another");
+  await until(() => tab.last("state")!.call && tab.last("state")!.cost === null, "the next call");
+});
+
 it("starts every call with translation off: no greeting, nothing sent, until the owner switches it on", async () => {
   const server = await startServer();
   const worker = startWorker(server.port);

@@ -43,6 +43,9 @@ export type CallMetrics = {
   numberFlags: number;
   failedTurns: number;
   loopDrops: number;
+  /** What the services charged, before tax: Sarvam in rupees, Google in dollars. */
+  costInr?: number;
+  costUsd?: number;
 };
 
 export type MetricsRecord = CallMetrics | TurnMetrics;
@@ -136,6 +139,8 @@ function sanitizeRecord(record: MetricsRecord): CallMetrics | (TurnMetrics & { t
       numberFlags: finiteNum(r.numberFlags),
       failedTurns: finiteNum(r.failedTurns),
       loopDrops: finiteNum(r.loopDrops),
+      ...(r.costInr !== undefined && { costInr: finiteNum(r.costInr) }),
+      ...(r.costUsd !== undefined && { costUsd: finiteNum(r.costUsd) }),
     };
     if (typeof r.parentCallId === "string" && r.parentCallId.trim()) {
       out.parentCallId = r.parentCallId.trim();

@@ -108,7 +108,7 @@ export function fakeSarvam(translations: FakeTranslations) {
       const line = String(body.messages[1].content).split("\n").at(-1)!;
       const kept = line.match(/⟦N\d+⟧/g) ?? [];
       const text = translate(line.replace(/⟦N\d+⟧/g, "#")).replace(/#/g, () => kept.shift()!);
-      return Response.json({ choices: [{ message: { content: JSON.stringify({ text }) } }] });
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ text }) } }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
     }
     if (url.pathname === "/translate") {
       // Mayura is sent the digits, and answers with the same ones.

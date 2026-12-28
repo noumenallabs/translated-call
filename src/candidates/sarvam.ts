@@ -3,6 +3,7 @@
 // bake-off alone: on real calls' kind of lines it changed what was said ("I am appalled", a man became a woman).
 // Docs: https://docs.sarvam.ai/api-reference/text/translate-text  and  /v2/chat/completions
 import { POLITE_YOU } from "../languages.ts";
+import { chatReplyCost, translatedText } from "../prices.ts";
 import { LANG_NAME, SARVAM_CODE, parseReply, type Lang, type TranslateInput } from "../prompt.ts";
 import { httpJson, type Candidate } from "./types.ts";
 
@@ -14,7 +15,7 @@ function translateApi(name: string, model: string, mode: string, getKey = key): 
     name,
     kind: "mt",
     unavailable: () => getKey() ? null : "SARVAM_API_KEY not set",
-    async translate(x, signal) {
+    async translate(x, signal, onCost) {
       const r = await httpJson("https://api.sarvam.ai/translate", {
         method: "POST",
         headers: headers(getKey),
@@ -27,7 +28,11 @@ function translateApi(name: string, model: string, mode: string, getKey = key): 
           speaker_gender: x.speakerGender === "female" ? "Female" : "Male",
           numerals_format: "international",
         }),
-      }, signal);
+      }, signal).catch((error) => {
+        if (signal.aborted) onCost?.(translatedText(x.text)); // the other translator was faster, but this one was asked
+        throw error;
+      });
+      onCost?.(translatedText(x.text));
       return translated(String(r.translated_text ?? ""), x.dst);
     },
   };
@@ -118,7 +123,7 @@ function chat(getKey = key): Candidate {
     name: "sarvam-chat",
     kind: "llm",
     unavailable: () => getKey() ? null : "SARVAM_API_KEY not set",
-    async translate(x, signal) {
+    async translate(x, signal, onCost) {
       const r = await httpJson("https://api.sarvam.ai/v2/chat/completions", {
         method: "POST",
         headers: headers(getKey),
@@ -133,6 +138,7 @@ function chat(getKey = key): Candidate {
           reasoning_effort: null,
         }),
       }, signal);
+      onCost?.(chatReplyCost(r.usage));
       return chatReply(String(r.choices?.[0]?.message?.content ?? ""), x.text, x.dst);
     },
   };

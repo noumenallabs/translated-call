@@ -1,3 +1,4 @@
+import type { OnCost } from "../prices.ts";
 import type { TranslateInput } from "../prompt.ts";
 
 export type Candidate = {
@@ -6,7 +7,7 @@ export type Candidate = {
   unavailable: () => string | null;
   /** Whether it reads instructions (LLM) or is a plain translation API that only sees the text. */
   kind: "llm" | "mt";
-  translate: (x: TranslateInput, signal: AbortSignal) => Promise<string>;
+  translate: (x: TranslateInput, signal: AbortSignal, onCost?: OnCost) => Promise<string>;
 };
 
 export async function httpJson(url: string, init: RequestInit, signal: AbortSignal): Promise<any> {

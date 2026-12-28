@@ -1,4 +1,5 @@
 import type { LockedNumber } from "../numbers.ts";
+import type { OnCost } from "../prices.ts";
 import type { Gender, Lang, Turn } from "../prompt.ts";
 
 export type Direction = "shopper" | "stylist";
@@ -31,6 +32,7 @@ export type SttProvider = {
     direction: Direction;
     languageCode: string;
     onEvent: (e: SttEvent) => void;
+    onCost?: OnCost;
   }): SttStream;
 };
 
@@ -47,6 +49,7 @@ export type TtsProvider = {
     voice: string;
     pace: number;
     signal?: AbortSignal;
+    onCost?: OnCost;
   }): AsyncIterable<TtsChunk>;
   ping?(): Promise<number>;
 };
@@ -76,5 +79,6 @@ export type TranslatorService = {
     text: string;
     context: Turn[];
     signal?: AbortSignal;
+    onCost?: OnCost;
   }): Promise<TranslationResult>;
 };

@@ -69,7 +69,20 @@ instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes i
 **Sarvam** is in the same list. It needs `SARVAM_API_KEY=` in `.env`; then stop the translator and start it again. Until then
 the list says **Not set up** beside it. Keep your Gemini key: with both, the list decides who translates each call. With Sarvam
 chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. It has not yet been tried with a real key. Sarvam charges by use:
-about ₹2 to ₹3 a minute of a call (an estimate from its price list, 25 Dec 2026). New accounts get ₹100 free.
+about ₹1.50 to ₹2.50 a minute of a call (an estimate from its price list, 28 Dec 2026). New accounts get ₹100 free.
+
+## What the call costs
+
+The popup shows what the call has cost so far, like **₹4.12** or **~$0.041**. Sarvam's part is in rupees and Gemini's in dollars,
+as each is billed, before tax. It goes on counting when you change the language or the model, and starts again with the next call.
+
+- **Sarvam** is counted from the sound, words and tokens it is sent, at the prices of your plan. Put the plan in `.env` as
+  `SARVAM_PLAN=`: `payg` (pay as you go, the one used when it's empty), `pro`, `growth` or `business`.
+- **Gemini** is an estimate, from the counts Google sends, at its paid prices. A key on Google's free tier isn't charged.
+
+Each call's cost is also kept in `metrics/metrics.jsonl` (`costInr`, `costUsd`). The prices are in `src/prices.ts`, as they were on
+28 December 2026. Sarvam's price for its chat model is an introductory one, "through the end of 2026". The bill itself is in the
+Sarvam dashboard and Google AI Studio.
 
 ## If the popup shows a message
 

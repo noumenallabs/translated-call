@@ -1,6 +1,7 @@
 // Sarvam Saaras v4 Realtime Streaming STT provider (SPEC 7.2).
 // Uses Node 22 global WebSocket with subprotocol auth so no `ws` dependency is needed.
 // Privacy: never logs transcript text or raw audio.
+import { heardSeconds } from "../prices.ts";
 import type { SttEvent, SttProvider, SttStream } from "./types.ts";
 
 export const DEFAULT_SARVAM_STT_WS_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws";
@@ -29,6 +30,8 @@ const IDLE = 1008;
 const REFUSED = 1003;
 const BAD_KEY = "invalid_subscription_key";
 const DEFAULT_REFUSED_DELAYS_MS = [2000, 4000, 8000, 16000];
+/** How long to wait, once a stream is over, for the service to say how much sound it charges for. */
+const BILL_MS = 2000;
 const WORKED_AFTER_MS = 10_000; // a connection that lasted this long was not refused
 
 export type WebSocketLike = {
@@ -128,7 +131,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
   const maxReplayBytes = STT_SAMPLE_RATE * BYTES_PER_SAMPLE * Math.ceil(replayBufferMs / 1000);
 
   return {
-    openStream({ direction, languageCode, onEvent }): SttStream {
+    openStream({ direction, languageCode, onEvent, onCost }): SttStream {
       let ws: WebSocketLike | null = null;
       let closed = false;
       let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -154,6 +157,31 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let shortPause = false;
       let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
       let gapTimer: ReturnType<typeof setTimeout> | null = null;
+
+      // Sarvam charges for the sound it gets on a connection, by the second. This is counted as it is sent. At the end of
+      // the connection the service says what it charges for (`audio_duration_s`), and that is what stays counted.
+      const sent = new WeakMap<WebSocketLike, { bytes: number; seconds: number }>();
+      const countSeconds = (count: { seconds: number }, seconds: number) => {
+        if (seconds === count.seconds) return;
+        onCost?.(heardSeconds(seconds - count.seconds));
+        count.seconds = seconds;
+      };
+      const sendSound = (socket: WebSocketLike, data: Buffer) => {
+        if (socket.readyState !== 1) return;
+        sendAudioFrame(socket, data);
+        const count = sent.get(socket)!;
+        count.bytes += data.length;
+        countSeconds(count, Math.ceil(count.bytes / (STT_SAMPLE_RATE * BYTES_PER_SAMPLE)));
+      };
+      const bill = (socket: WebSocketLike, raw: unknown) => {
+        if (typeof raw !== "string" || !raw.includes('"session.end"')) return;
+        try {
+          const { event, audio_duration_s: seconds } = JSON.parse(raw);
+          if (event === "session.end" && Number.isFinite(seconds) && seconds >= 0) countSeconds(sent.get(socket)!, Math.ceil(seconds));
+        } catch {
+          // not ours to read
+        }
+      };
 
       const emit = (event: SttEvent) => {
         if (!closed) onEvent(event);
@@ -204,7 +232,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       /** Ends the turn now: the server hears a pause long enough to end it. */
       const endTurn = () => {
         setShortPause(true);
-        if (ws) sendAudioFrame(ws, Buffer.alloc(STT_SAMPLE_RATE * BYTES_PER_SAMPLE * ((pauseFlushMs + 150) / 1000)));
+        if (ws) sendSound(ws, Buffer.alloc(STT_SAMPLE_RATE * BYTES_PER_SAMPLE * ((pauseFlushMs + 150) / 1000)));
         resetTurnState();
       };
 
@@ -300,13 +328,25 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         const socket = ws;
         ws = null;
         if (socket) {
-          try {
-            if (socket.readyState === 1) {
-              socket.send(JSON.stringify({ event: "end" }));
+          const shut = () => {
+            try {
+              socket.close(1000, "client_close");
+            } catch {
+              // ignore close errors
             }
-            socket.close(1000, "client_close");
+          };
+          try {
+            if (socket.readyState !== 1) return shut();
+            // It answers with what is left and the bill, and leaves the closing to us.
+            socket.send(JSON.stringify({ event: "end" }));
+            const timer = setTimeout(shut, BILL_MS);
+            socket.addEventListener("message", (ev: { data?: unknown }) => {
+              if (typeof ev?.data !== "string" || !ev.data.includes('"session.end"')) return;
+              clearTimeout(timer);
+              shut();
+            });
           } catch {
-            // ignore close errors
+            shut();
           }
         }
       };
@@ -337,6 +377,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         openedAt = null;
         lastErrorCode = "";
         shortPause = false;
+        sent.set(socket, { bytes: 0, seconds: 0 });
 
         socket.addEventListener("open", () => {
           if (closed || ws !== socket) return;
@@ -345,7 +386,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           // What was said while connecting: the first words of the call, or those during a drop.
           pruneReplayBuffer(openedAt);
           for (const frame of replayBuffer) {
-            sendAudioFrame(socket, frame.data);
+            sendSound(socket, frame.data);
           }
           clearKeepalive();
           keepaliveTimer = setInterval(() => {
@@ -357,6 +398,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         });
 
         socket.addEventListener("message", (ev: { data?: unknown }) => {
+          bill(socket, ev?.data);
           if (closed || ws !== socket) return;
           handleServerMessage(ev?.data);
         });
@@ -417,7 +459,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           pushReplayBuffer(buf, ts);
 
           if (ws && ws.readyState === 1) {
-            sendAudioFrame(ws, buf);
+            sendSound(ws, buf);
           } else if (idle) {
             idle = false;
             connect(); // sends what is buffered once open
