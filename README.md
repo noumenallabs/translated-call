@@ -12,6 +12,7 @@ with a switch and a language list. The customer hears the owner in their own lan
 run `npm ci` and `npm start`, load the `extension` folder in Chrome, and try it with a spare number first.
 
 See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer calls.
+Compare [speech costs and provider tradeoffs](docs/LOW-COST-SPEECH.md) offline with `npm run speech:compare`.
 
 ## Before real calls
 
