@@ -4,6 +4,13 @@
 
 // The translator on this computer, unless a hosted one was set up: chrome.storage.local `hosted` = { server, key }.
 const SERVER = 'ws://127.0.0.1:8080/ws';
+// A copy made for clients names their server in its manifest. It never uses a translator on this computer.
+const HOSTED_SERVER = chrome.runtime.getManifest?.().hosted_server;
+const openSetup = () => chrome.tabs.create({ url: chrome.runtime.getURL('setup.html') });
+if (HOSTED_SERVER) {
+  chrome.runtime.onInstalled?.addListener(({ reason }) => reason === 'install' && openSetup());
+  chrome.action?.onClicked.addListener(openSetup); // the way back, for a new key
+}
 /** Why a hosted translator turns a connection away. */
 const REFUSED = {
   bad_key: 'Check your access key',
@@ -364,6 +371,10 @@ function connect() {
   if (retryTimer) return;
   losePatience();
   if (badHosted) return fail('Check the server address');
+  if (HOSTED_SERVER && !hosted) {
+    openSetup(); // the owner has just switched translation on
+    return fail('Finish setting up translation');
+  }
 
   const ws = new WebSocket(hosted?.server ?? SERVER);
   const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
