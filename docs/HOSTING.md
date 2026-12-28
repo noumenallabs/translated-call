@@ -57,6 +57,8 @@ that, not of the command.
 
 ## Usage, monitoring and data
 
+- Call timings and per-request cost records (`requests.jsonl`) are written only by the server on the owner's computer. Hosted
+  calls do not write them yet.
 - The server writes one JSON line per event: `usage` (client, key id, start, seconds), `call_problem`, `refused`, `call_too_fast`,
   `call_ended_by_server`. No words, audio, names of customers or keys.
 - `npm run access -- usage` adds up `metrics/usage.jsonl`. On Cloud Run that file is lost on restart: add up the `usage` log lines instead.
