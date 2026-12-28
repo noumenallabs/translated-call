@@ -95,6 +95,8 @@ Each call's cost is also kept in `metrics/metrics.jsonl` (`costInr`, `costUsd`).
 28 December 2026. Sarvam's price for its chat model is an introductory one, "through the end of 2026". The bill itself is in the
 Sarvam dashboard and Google AI Studio.
 
+It also keeps how long each step of a line took. `npm run timings` prints where the wait before the translation goes.
+
 ## If the popup shows a message
 
 | Message | What to do |
