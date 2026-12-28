@@ -4,6 +4,19 @@
 
 // The translator on this computer, unless a hosted one was set up: chrome.storage.local `hosted` = { server, key }.
 const SERVER = 'ws://127.0.0.1:8080/ws';
+// A copy made for clients names their server in its manifest. It never uses a translator on this computer.
+const HOSTED_SERVER = chrome.runtime.getManifest?.().hosted_server;
+async function openSetup() {
+  const url = chrome.runtime.getURL('setup.html');
+  const [open] = (await chrome.runtime.getContexts?.({ contextTypes: ['TAB'], documentUrls: [url] })) ?? [];
+  if (open) chrome.tabs.update(open.tabId, { active: true });
+  else chrome.tabs.create({ url });
+}
+const notSetUp = () => Boolean(HOSTED_SERVER) && !hosted;
+if (HOSTED_SERVER) {
+  chrome.runtime.onInstalled?.addListener(({ reason }) => reason === 'install' && openSetup());
+  chrome.action?.onClicked.addListener(openSetup); // the way back, for a new key
+}
 /** Why a hosted translator turns a connection away. */
 const REFUSED = {
   bad_key: 'Check your access key',
@@ -61,7 +74,9 @@ let badHosted = false; // a hosted server was set up, but not so that it can be 
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
 
 /** Only an encrypted connection may carry the key, except to this computer. */
-function setHosted(value) {
+function setHosted(stored) {
+  // A client's copy takes only the key from storage, so a new copy can move to a new address.
+  const value = stored && HOSTED_SERVER ? { ...stored, server: HOSTED_SERVER } : stored;
   const ok = value && typeof value.key === 'string' && value.key
     && /^(wss:\/\/|ws:\/\/127\.0\.0\.1[:/])/.test(value.server ?? '');
   hosted = ok ? { server: value.server, key: value.key } : null;
@@ -155,7 +170,7 @@ function fromRelay(port, m) {
           call.backup = m.backup;
           save();
         }
-        if ((changed || switched) && call?.failed) Object.assign(call, { failed: '', on: true }); // choosing is trying again
+        if ((changed || switched) && call?.failed && !notSetUp()) Object.assign(call, { failed: '', on: true }); // choosing is trying again
       }
       if (typeof m.captions === 'boolean') {
         captions = m.captions;
@@ -365,6 +380,10 @@ function connect() {
   if (retryTimer) return;
   losePatience();
   if (badHosted) return fail('Check the server address');
+  if (notSetUp()) {
+    openSetup(); // the owner has just switched translation on
+    return fail('Finish setting up translation');
+  }
 
   const ws = new WebSocket(hosted?.server ?? SERVER);
   const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
