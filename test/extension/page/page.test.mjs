@@ -171,6 +171,7 @@ describe('page.js', { concurrency: 1 }, () => {
     const levels = await wa.said('level');
     assert.ok(levels.length >= 6 && levels.length <= 10, `${levels.length} levels`);
     assert.ok(levels.every((m) => m.value > 0.8 && m.value <= 1));
+    assert.ok(levels.every((m) => m.who === 'owner' || m.who === 'customer'), 'the popup is told who is speaking');
 
     await wa.run(() => wa.mute(true));
     await wait(100);

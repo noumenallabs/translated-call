@@ -74,8 +74,8 @@ Real-time spoken translation between the shopper's language and the owner's (Eng
 ### 4. Sub-Processors & Written Retention Controls
 | Sub-processor | Role | Region | Retention setting / status |
 |---|---|---|---|
-| Sarvam AI (the "Sarvam" model in the popup, and the stand-in for Gemini) | Streaming STT (Saaras v4), translation (Sarvam 105B, Mayura), TTS (Bulbul v4 Flash) | India | **Organisation owner MUST set "No retention (0 days)" before first test call** (dashboard default is indefinite). Verified on: `[Date / Screenshot ref]` |
-| Google (only if a Gemini key is set and a Gemini model is picked in the popup) | Speech and translation (Gemini Live) | Outside India: `[transfer basis]` | **Never a free-tier key on a customer's call: Google may use that audio to improve its products.** Paid key and its retention terms confirmed on: `[Date / Ref]`. Leave `GEMINI_API_KEY` empty to rule Google out. |
+| Sarvam AI (translates every call, and stands in for Gemini) | Streaming STT (Saaras v4), translation (Sarvam 105B, Mayura), TTS (Bulbul v4 Flash) | India | **Organisation owner MUST set "No retention (0 days)" before first test call** (dashboard default is indefinite). Verified on: `[Date / Screenshot ref]` |
+| Google (only if a Gemini key is set and "Use backup translator" is on in the popup) | Speech and translation (Gemini Live) | Outside India: `[transfer basis]` | **Never a free-tier key on a customer's call: Google may use that audio to improve its products.** Paid key and its retention terms confirmed on: `[Date / Ref]`. Leave `GEMINI_API_KEY` empty to rule Google out. |
 
 ### 5. Notice & Gate Before Processing
 Nothing is sent to any speech service while translation is off, and every call starts with it off. From the moment the owner switches it on, **both people's audio is sent at once**: the software plays no greeting and gives the shopper no notice of its own.

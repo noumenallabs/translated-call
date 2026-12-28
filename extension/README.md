@@ -29,7 +29,7 @@ Each day after that, you only need step 3 (`npm start`).
 
 Always update both together: the popup says **Update the translator** when the program is older than the extension.
 
-With both keys in `.env`, Sarvam translates and Gemini stays in the popup's list as a backup. To turn Gemini off and
+With both keys in `.env`, Sarvam translates and Gemini is the popup's backup translator. To turn Gemini off and
 refuse mock voices, type `npm run start:sarvam` instead.
 
 ### Using Gemini instead of Sarvam
@@ -53,11 +53,13 @@ On that first call, check that:
 
 The popup appears by itself.
 
-- **Moving bars:** they follow the voices on the call.
-- **Languages:** click to choose what the customer speaks (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi or
-  Odia) and what you speak (English or Telugu). It remembers your last choice. If you can, choose before the customer answers.
-- **Your voice:** in the same list, pick Female or Male. The customer hears your words in that voice. With Gemini 4 Live
-  Translate only the voice changes: in Hindi and similar languages its wording may still not match.
+- **The card:** before you switch on, it says which language the customer speaks, so you can check it. Under it, one line says
+  what is happening: listening, who is speaking, or what is wrong.
+- **Languages:** click them to choose what the customer speaks (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati,
+  Punjabi or Odia), what you speak (English or Telugu) and **Your voice** (Female or Male), in which the customer hears you.
+  It remembers your choices. If you can, choose before the customer answers.
+- **CC:** shows or hides the last few lines of what was said.
+- **Arrows:** open the whole conversation down the side. It is not saved, and is cleared when translation goes off.
 - **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
 
 **Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
@@ -68,19 +70,15 @@ yourself that the call is translated. Speak in short sentences.
 If the popup says **Can't hear your microphone**, your voice isn't reaching the call: pick another microphone (Bluetooth earbuds
 often come through nearly silent), or check that it isn't muted in Windows.
 
-## Choosing the translation model
+## The two translators
 
-Sarvam is picked to start with. Removing the extension forgets your choices, so check the languages in the popup after
-loading it again.
+Sarvam translates. It needs `SARVAM_API_KEY=` in `.env`; then stop the translator and start it again. Sarvam charges by use:
+about ₹1.50 to ₹2.50 a minute of a call (an estimate from its price list, 28 Dec 2026). New accounts get ₹100 free. Odia has not
+been tried on a real call.
 
-Open the list in the popup (the language name) and pick under **Translation model**. It applies at once, also during a
-call, and is remembered. Gemini Live 1 has a small free allowance; when Google refuses it, Gemini 3.8 Live is used
-instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes in tests.
-
-**Sarvam** is in the same list. It needs `SARVAM_API_KEY=` in `.env`; then stop the translator and start it again. Until then
-the list says **Not set up** beside it. Keep your Gemini key: with both, the list decides who translates each call. With Sarvam
-chosen, speech, translation and voices all go to Sarvam. Odia always goes to Sarvam when it is set up. Odia has not been tried on a real call. Sarvam charges by use:
-about ₹1.50 to ₹2.50 a minute of a call (an estimate from its price list, 28 Dec 2026). New accounts get ₹100 free.
+With a Gemini key in `.env` too, the list that opens from the languages offers **Use backup translator**. It puts Gemini on for
+that call only, at more than twice the cost. Gemini doesn't do Odia. Removing the extension forgets your choices, so check the
+languages after loading it again.
 
 ## What the call costs
 
@@ -110,7 +108,7 @@ Sarvam dashboard and Google AI Studio.
 | Update the translator | The program and the extension are from different versions. See "Getting a new version". |
 | Didn't catch that. Say it again | Your last sentence brought no words back. |
 | Translation is off. Switch it on | You are back on a call that was being translated. |
-| Language not available | The service in use doesn't do that language. Choose another, or another model. |
+| Language not available | The service in use doesn't do that language. Choose another, or switch the backup translator off. |
 | Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |

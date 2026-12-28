@@ -36,9 +36,12 @@ test('toggle, language choice and closing by mouse', async () => {
   assert.deepEqual(await sets(page), [{ on: false }]);
   const button = page.getByRole('button', { name: 'Languages: Tamil and English' });
   await button.click();
-  assert.equal(await page.getByRole('menuitemradio').count(), 17);
-  assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 4);
-  await page.getByRole('menuitemradio', { name: 'Kannada English' }).click();
+  assert.equal(await page.getByRole('menuitemradio').count(), 13);
+  assert.equal(await page.getByRole('menuitemradio', { checked: true }).count(), 3);
+  await page.getByRole('menuitemcheckbox', { name: /backup translator/, checked: false }).click();
+  assert.deepEqual((await sets(page)).at(-1), { backup: true });
+  await button.click();
+  await page.getByRole('menuitemradio', { name: 'Kannada' }).click();
   assert.deepEqual((await sets(page)).at(-1), { customerLang: 'kn' });
   assert.equal(await page.getByRole('menu').count(), 0);
   assert.equal(await focused(page), 'box', 'the message box has the focus back');
@@ -69,7 +72,7 @@ test('keyboard', async () => {
   await page.keyboard.press('ArrowDown');
   assert.match(await focused(page), /^Kannada/);
   await page.keyboard.press('End');
-  assert.match(await focused(page), /^Sarvam/);
+  assert.match(await focused(page), /^Use backup translator/);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('p');
   assert.match(await focused(page), /^Punjabi/);
@@ -78,6 +81,7 @@ test('keyboard', async () => {
   await page.keyboard.press('Enter');
   await page.keyboard.press('Escape');
   assert.equal(await page.getByRole('menu').count(), 0);
+  await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Space');
   assert.deepEqual((await sets(page)).at(-1), { captions: false });
@@ -233,5 +237,101 @@ test('shows what the call has cost, each service in its own currency', async () 
   assert.equal(await cost(), '₹1.20 + ~$1.50', 'still there when translation is switched off');
   await page.evaluate(() => popup.update({ cost: null }));
   assert.equal(await cost(), null, 'gone with the next call');
+  await page.close();
+});
+
+test('the status line names who is speaking, and a problem takes its place', async () => {
+  const page = await open({ state: { cost: { inr: 4.12, usd: 0 } } });
+  const status = () => page.locator('.status > :visible').allInnerTexts().then((all) => all.join(' · '));
+  assert.equal(await status(), 'Listening · ₹4.12');
+  await page.evaluate(() => popup.level(0.8, 'customer'));
+  assert.equal(await status(), 'Customer is speaking · ₹4.12');
+  await page.evaluate(() => popup.level(0.8, 'owner'));
+  assert.equal(await status(), 'You are speaking · ₹4.12');
+  await page.waitForTimeout(1100);
+  assert.equal(await status(), 'Listening · ₹4.12');
+  await page.evaluate(() => popup.update({ problem: "Can't hear your microphone" }));
+  assert.equal(await status(), "Can't hear your microphone");
+  assert.equal(await page.locator('.cust').innerText(), 'Tamil', 'the languages stay');
+  await page.evaluate(() => popup.update({ problem: null, on: false, status: 'off', cost: null }));
+  assert.equal(await status(), 'Translation is off');
+  assert.equal(await page.locator('.lang').innerText().then((t) => t.replace(/\s+/g, ' ').trim()), 'Customer speaks Tamil');
+  await page.close();
+});
+
+test('the backup translator is offered only with both keys, and not for Odia', async () => {
+  const page = await open();
+  const backup = page.getByRole('menuitemcheckbox', { name: /backup translator/ });
+  for (const [next, count] of [[{ noKey: ['sarvam'] }, 0], [{ noKey: ['gemini-live-1'] }, 0], [{ noKey: [], customerLang: 'od' }, 1]]) {
+    await page.evaluate((n) => popup.update(n), next);
+    await page.locator('.lang').click();
+    assert.equal(await backup.count(), count);
+    if (count) assert.equal(await backup.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Escape');
+  }
+  await page.close();
+});
+
+test('the whole conversation opens down the side and goes back', async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 760 } });
+  await page.setContent(`<style>body{margin:0}</style>${CALL}`);
+  await page.evaluate(() => {
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function () {
+      const root = attach.call(this, { mode: 'open' });
+      if (this.className === 'captions') window.captions = root;
+      return root;
+    };
+  });
+  await page.addScriptTag({ path: POPUP });
+  await page.evaluate(() => {
+    window.sets = [];
+    window.popup = TcPopup.mount(document, { onSet: (change) => sets.push(change) });
+    const lines = Array.from({ length: 30 }, (_, i) => ({ id: `${i}`, who: i % 2 ? 'owner' : 'customer', heard: `line ${i}`, said: `said ${i}`, problem: '' }));
+    popup.update({ on: true, status: 'live', customerLang: 'ta', ownerLang: 'en', captions: false, lines });
+    popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 });
+  });
+  const count = () => page.evaluate(() => captions.querySelectorAll('.row').length);
+  const box = () => page.evaluate(() => [popup.host.shadowRoot.querySelector('.pop'), captions.host].map((el) => el.getBoundingClientRect().toJSON()));
+  await page.getByRole('button', { name: 'Whole conversation' }).click();
+  assert.deepEqual(await page.evaluate(() => sets), [{ captions: true }], 'opening it turns the subtitles on');
+  await page.evaluate(() => popup.update({ captions: true }));
+  assert.equal(await count(), 30);
+  let [card, body] = await box();
+  assert.ok(card.right === 1112 && card.top === 8 && body.left === card.left && body.top === card.bottom && body.bottom === 688, JSON.stringify({ card, body }));
+  const atEnd = () => page.evaluate(() => { const c = captions.querySelector('.caps'); return c.scrollHeight - c.scrollTop - c.clientHeight < 2 && c.scrollTop > 0; });
+  assert.ok(await atEnd(), 'newest in view');
+  await page.locator('.lang').click();
+  await page.keyboard.press('Escape');
+  assert.ok(await atEnd(), 'still the newest after the settings');
+  // Someone reading further up stays there.
+  await page.evaluate(() => (captions.querySelector('.caps').scrollTop = 0));
+  await page.locator('.lang').click();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => captions.querySelector('.caps').scrollTop), 0);
+  // A menu of WhatsApp's down that side puts it away.
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: innerHeight - 72, crowded: true }));
+  [card] = await box();
+  assert.equal(card.width, 420);
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 }));
+  [card] = await box();
+  assert.equal(card.width, 340);
+  // Never where the call is not below the card.
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: 200 }));
+  assert.equal(await page.evaluate(() => popup.panel()), null);
+  await page.evaluate(() => popup.place({ x: innerWidth / 2, bottom: innerHeight - 72 }));
+  await page.getByRole('button', { name: 'Back to the small card' }).click();
+  assert.equal(await count(), 3);
+  [card] = await box();
+  assert.equal(card.width, 420);
+  await page.getByRole('button', { name: 'Whole conversation' }).click();
+  await page.evaluate(() => popup.update({ on: false }));
+  [card, body] = await box();
+  assert.equal(card.width, 420, 'off closes it');
+  // No room for it in a small window.
+  await page.evaluate(() => popup.update({ on: true }));
+  await page.setViewportSize({ width: 360, height: 500 });
+  await page.evaluate(() => popup.place({ x: 180, bottom: 428 }));
+  assert.equal(await page.getByRole('button', { name: 'Whole conversation' }).count(), 0);
   await page.close();
 });
