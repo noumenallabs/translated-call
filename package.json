@@ -11,6 +11,8 @@
     "bakeoff": "node --env-file-if-exists=.env scripts/bakeoff.ts",
     "bakeoff:dry": "node scripts/bakeoff.ts --dry",
     "score": "node scripts/score.ts",
+    "access": "node --env-file-if-exists=.env scripts/access.ts",
+    "start:hosted": "node --env-file-if-exists=.env src/hosted/main.ts",
     "models": "node --env-file-if-exists=.env scripts/models.ts",
     "test": "node --test test/*.test.ts",
     "test:extension": "node --test test/extension/*/*.test.mjs",

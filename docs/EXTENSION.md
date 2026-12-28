@@ -168,3 +168,8 @@ If Gemini fails during a call and there is a Sarvam key, that side carries on wi
 when it comes from the same computer, not through a proxy, and its `Origin` is
 `chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi`. That id is fixed by `key` in the manifest, and a web page can't fake its
 origin. Everything else is refused. Another program on the same computer can fake it, and could then use up Sarvam credit.
+
+## A hosted server
+
+With `hosted` = `{ server, key }` in `chrome.storage.local`, the worker connects there, sends `{type: 'auth', key, version}` first, and
+switches translation off with the reason if it gets `auth.refused`. Without it, nothing changes. See `HOSTING.md`.

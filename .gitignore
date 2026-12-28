@@ -6,3 +6,4 @@ results/
 metrics/
 cache/
 debug.jsonl
+config/access.json

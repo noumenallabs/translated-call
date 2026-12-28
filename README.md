@@ -40,6 +40,7 @@ See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer c
 | `src/numbers.ts` | Keeps prices and sizes intact |
 | `src/prices.ts` | What the services charge, for the cost in the popup |
 | `src/vendors/`, `src/candidates/` | Speech and translation services, and mocks of them |
+| `src/hosted/` | The same server for several clients, with access keys ([`docs/HOSTING.md`](docs/HOSTING.md)) |
 | `config/store.example.json` | Voices, speaking speeds, words to keep untranslated |
 | `scripts/`, `test-set/` | Comparing translators (below) |
 

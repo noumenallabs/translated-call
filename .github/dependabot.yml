@@ -1,0 +1,17 @@
+# Once a month, one pull request for library updates and one for CI tool updates. The tests run on each.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      libraries:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      ci-tools:
+        patterns: ["*"]
