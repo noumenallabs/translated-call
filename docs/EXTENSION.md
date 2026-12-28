@@ -34,6 +34,8 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 ## Rules that must hold
 
 1. Every call starts with translation off; the owner switches it on for a customer. On: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
+   Coming back to a call that was being
+   translated, after a second one, it says so ("Translation is off. Switch it on") with the alert sound.
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
 3. No spoken greeting (Hemanth, 24 Dec 2026): once switched on, both sides are sent for translation straight away.
    The extension still sends `call.greeting_done` after `call.start` to open the customer's side on the server.
@@ -48,12 +50,17 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it and on/off, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
-   longer while the speaker goes on (`src/line.ts`). A price that can be read two ways, or was probably written down
+   longer while the speaker goes on (`src/line.ts`). Two numbers that a pause
+   separated are never guessed into a price: "eighteen ... five hundred" is not spoken. A price that can be read two ways, or was probably written down
    wrongly, is never spoken (`price_unclear`). The owner's speech is transcribed word for word, so that "eighteen five" does not
    arrive as 185. On the customer's side that would drop question marks, so there a small or uneven price with no
-   "rupees" is held instead. An offer to sell "for" a price is told to the translator as one (`src/candidates/sarvam.ts`). A translation that loses a "not" goes to the second translator (`src/meaning.ts`). Gemini Live
+   "rupees" is held instead. An offer to sell "for" a price is told to the translator as one (`src/candidates/sarvam.ts`). Lines that
+   queue behind a slow one are merged, but never so that one unclear price drops clear lines. A translation that loses a "not" goes to the second translator (`src/meaning.ts`). Gemini Live
    speaks as it hears, so none of these apply to it.
-9. Sarvam only: the customer is heard in the language picked in the popup. Their line is not spoken when it is the
+9. Sarvam only: when the owner spoke and no words came back, they are told ("Didn't catch that"). When the speech service
+   can't be reached for 6 seconds, translation switches off and the owner's own voice comes back. When audio stops in the
+   middle of speech, as on muting, the line is finished with what was heard.
+10. Sarvam only: the customer is heard in the language picked in the popup. Their line is not spoken when it is the
    owner's own voice coming through the other phone: either it is English that the translation merely repeats, or,
    in whatever letters, it says what the owner just said before the customer could have heard it from us. A single
    word, such as "hello", can still slip through.

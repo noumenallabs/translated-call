@@ -521,6 +521,49 @@ const readerFor = (lang: Lang): Reader =>
     return /^[a-z]+$/i.test(word) ? lexPartsWithMeta(word) : null;
   };
 
+/** A number as it stands in a line, locked or not. */
+export type Spoken = {
+  start: number;
+  end: number;
+  value: number;
+  currency: boolean;
+  /** Has "hundred", "thousand" or "lakh" in it. */
+  scaled: boolean;
+  /** A year, phone number or date. */
+  plain: boolean;
+  /** Said in words. */
+  word: boolean;
+  /** Its size was named just before it: "size 38". */
+  sized: boolean;
+};
+
+/**
+ * Every number in a line, its words read in any supported language. The lock reads words in only a few, so this is
+ * for seeing whether a pause cut a price in two, never for putting a number back.
+ */
+export function spokenNumbers(text: string, lang: Lang): Spoken[] {
+  const toks = tokenize(text);
+  return readGroups(text, toks, readerFor(lang)).filter((g) => !g.loose).map((g) => {
+    const start = toks[g.from].start;
+    return {
+      start,
+      end: toks[g.to - 1].end,
+      value: g.value,
+      currency: g.currency && !/^(?:₹|Rs)/i.test(toks[g.from].text),
+      scaled: g.largest > 0,
+      plain: Boolean((g.plain && !/^2000$/.test(g.plain)) || g.ordinal),
+      word: !toks[g.from].digit,
+      sized: toks.filter((t) => t.end <= start).slice(-3).some((t) => startsAny(t, SIZE_NAMES)),
+    };
+  });
+}
+
+/** Whether a counted thing, not money, follows this place in a line: "2 pieces". */
+export function countsThings(rest: string): boolean {
+  const next = tokenize(rest)[0];
+  return isUnitNoun(next) && !MONEY.test(next.text) && /^\s*$/.test(rest.slice(0, next.start));
+}
+
 /** Lock numbers in a line. For languages without number words here, only digits are locked. */
 export function lockNumbers(text: string, lang?: Lang): LockResult {
   const toks = tokenize(text);

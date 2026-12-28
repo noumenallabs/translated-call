@@ -1,8 +1,8 @@
-import { isOpen, join } from "../src/line.ts";
+import { cutPrice, isOpen, join } from "../src/line.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Lang } from "../src/languages.ts";
-import { checkNumbers, lockNumbers, checkPlaceholders, hasUnlockedNumberWord, restoreNumbers } from "../src/numbers.ts";
+import { countsThings, spokenNumbers, checkNumbers, lockNumbers, checkPlaceholders, hasUnlockedNumberWord, restoreNumbers } from "../src/numbers.ts";
 
 const values = (s: string) => lockNumbers(s).numbers.map((n) => n.value);
 
@@ -344,4 +344,12 @@ test("a translated discount stays attached to the same locked amount", () => {
   const { numbers, masked } = lockNumbers("5% off 500 rupees", "en");
   assert.equal(checkNumbers("⟦N1⟧ पर ⟦N2⟧% छूट", numbers, masked, "en", "hi"), false);
   assert.equal(checkNumbers("⟦N2⟧ पर ⟦N1⟧% छूट", numbers, masked, "en", "hi"), true);
+});
+
+test("numbers as they stand, for telling a price that a pause cut in two", () => {
+  assert.deepEqual(spokenNumbers("விலை பதினைந்து", "ta").map((n) => [n.value, n.word]), [[15, true]]);
+  assert.deepEqual(spokenNumbers("size 38", "en").map((n) => n.sized), [true]);
+  assert.equal(countsThings(" pieces, please"), true);
+  assert.equal(countsThings(" rupees"), false);
+  assert.equal(cutPrice("The price is eighteen.", "five hundred rupees", "en"), true);
 });

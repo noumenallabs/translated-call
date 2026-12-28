@@ -776,3 +776,35 @@ it("isolates audio across seeded call lifecycles", async () => {
   }
   assert.equal(checks, 24);
 });
+
+it("says translation is off on a call that comes back after a second one", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  const before = tab.of("tick").length;
+  tab.call("none", null); // the page says the first is gone before it reports the second
+  tab.call("connected", "call-2");
+  await until(() => tab.last("translate")!.on === false, "off on the second call");
+  assert.equal(tab.of("tick").length, before, "a new call is off without a word");
+  tab.call("none", null);
+  tab.call("connected", "call-1");
+  await until(() => tab.last("state")!.problem === "Translation is off. Switch it on", "notice");
+  assert.equal(tab.last("translate")!.on, false);
+  assert.equal(tab.of("tick").length, before + 1);
+  tab.send({ type: "set", on: true });
+  await until(() => tab.last("state")!.problem !== "Translation is off. Switch it on" && tab.last("translate")!.on, "on again");
+});
+
+it("says nothing on coming back to a call the owner had switched off", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  tab.send({ type: "set", on: false });
+  await until(() => tab.last("translate")!.on === false, "off");
+  const before = tab.of("tick").length;
+  tab.call("none", null); // the page says the first is gone before it reports the second
+  tab.call("connected", "call-2");
+  tab.call("none", null);
+  tab.call("connected", "call-1");
+  await sleep(100);
+  assert.equal(tab.last("state")!.problem, null);
+  assert.equal(tab.of("tick").length, before);
+});
