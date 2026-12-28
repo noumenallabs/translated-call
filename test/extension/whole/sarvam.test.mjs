@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../../../src/config.ts';
-import { createGatewayServer } from '../../../src/server.ts';
+import { buildDefaultVendors, createGatewayServer } from '../../../src/server.ts';
 import { fakeSarvam } from '../../fake-sarvam.ts';
 import { rmsDb, steady, tone, wait, wav, whatsApp } from '../page/stand-in.mjs';
 import { CALL_PAGE, chromium, ORIGIN, pill, until } from '../popup/helpers.mjs';
@@ -29,7 +29,11 @@ after(async () => {
 });
 
 async function open(env) {
-  server = createGatewayServer({ config: loadConfig({ PORT: '0', METRICS_DIR: '', ...env }) });
+  const config = loadConfig({ PORT: '0', METRICS_DIR: '', ...env });
+  const vendors = buildDefaultVendors(config);
+  // The language menu needs Gemini's real capability list, never a live connection.
+  if (vendors.live) vendors.live.open = () => ({ sendAudio() {}, close() {} });
+  server = createGatewayServer({ config, vendors });
   const { port } = await server.start();
   cpSync(fileURLToPath(new URL('../../../extension/', import.meta.url)), dir, { recursive: true });
   const worker = readFileSync(join(dir, 'background.js'), 'utf8');
