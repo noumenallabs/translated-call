@@ -59,6 +59,9 @@ often come through nearly silent), or check that it isn't muted in Windows.
 
 ## Choosing the translation model
 
+Sarvam is picked to start with. Removing the extension forgets your choices, so check the languages in the popup after
+loading it again.
+
 Open the list in the popup (the language name) and pick under **Translation model**. It applies at once, also during a
 call, and is remembered. Gemini Live 1 has a small free allowance; when Google refuses it, Gemini 3.8 Live is used
 instead. Gemini 4 Live Translate starts speaking sooner but made more mistakes in tests.

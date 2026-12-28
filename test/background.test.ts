@@ -301,7 +301,7 @@ it("greets in a new customer language, once each, and not for a new owner langua
   await until(() => worker.count("call.greeting_done") === 4, "back to Hindi");
   assert.equal(tab.greetings().length, 0);
   assert.deepEqual(sessions(), ["hi-en", "hi-te", "ta-te", "hi-te"]);
-  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", voice: "female", model: "gemini-live-1" });
+  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", voice: "female" }, "no model is stored until one is picked");
 
   tab.send({ type: "set", customerLang: "klingon" });
   await sleep(50);
@@ -331,13 +331,23 @@ it("starts a new session for another model, without greeting again", async () =>
 
   tab.send({ type: "set", model: "gemini-3.8-live" });
   await until(() => worker.count("call.greeting_done") === 2, "open again");
-  assert.deepEqual(models(), ["gemini-live-1", "gemini-3.8-live"]);
+  assert.deepEqual(models(), ["sarvam", "gemini-3.8-live"]);
   assert.equal(tab.greetings().length, 0);
   assert.equal(worker.storage.local.model, "gemini-3.8-live");
 
   tab.send({ type: "set", model: "made-up" });
   await sleep(50);
   assert.equal(models().length, 2);
+});
+
+it("uses Gemini when Sarvam has no key and nobody picked a model", async () => {
+  const server = await startServer(() => ({ noKey: ["sarvam"] }));
+  const { worker, tab } = await startCall(server);
+  const last = () => worker.sent.filter((m) => m.type === "call.start").at(-1)!.model;
+
+  await until(() => last() === "gemini-live-1", "moved to Gemini");
+  assert.equal(tab.last("state")!.model, "gemini-live-1");
+  assert.equal(worker.storage.local.model, undefined);
 });
 
 it("gives the owner's voice back when the server isn't running, and translates once it is", async () => {

@@ -151,6 +151,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       // Sarvam's "flush" works only with endpointing=manual, so this is done through its own pause detection.
       let speechActive = false;
       let speechStartMs: number | null = null;
+      let lastLoudMs = 0;
       let shortPause = false;
       let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
       let gapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -438,6 +439,14 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           // Track continuous speech duration locally (SPEC 7.2).
           const rms = computeRms(buf);
           const isSilent = rms < silenceRmsThreshold;
+
+          // The 6 s and 12 s are of speech without a real pause. Counted from any earlier sound, such as a click that
+          // brought no words, they would cut the next sentence into pieces.
+          if (!isSilent) lastLoudMs = ts;
+          else if (speechActive && ts - lastLoudMs >= silenceDurationMs) {
+            resetTurnState();
+            setShortPause(false);
+          }
 
           if (!speechActive) {
             if (!isSilent) {

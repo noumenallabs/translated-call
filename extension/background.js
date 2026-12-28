@@ -24,7 +24,8 @@ const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', model: MODELS[0] }; // everything chosen in the popup
+const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female', model: 'sarvam' }; // everything chosen in the popup
+let modelChosen = false; // until the owner picks a model, none is stored
 let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the last lines of the call, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
@@ -106,7 +107,8 @@ function fromRelay(port, m) {
       break;
     case 'set':
       if (setLangs(m)) {
-        chrome.storage.local.set({ ...langs });
+        const { model, ...rest } = langs;
+        chrome.storage.local.set(modelChosen ? { ...rest, model } : rest);
         if (call?.failed) Object.assign(call, { failed: '', on: true }); // choosing a language is trying again
       }
       if (typeof m.captions === 'boolean') {
@@ -132,7 +134,10 @@ function fromRelay(port, m) {
 
 function setLangs({ customerLang, ownerLang, voice, model }) {
   const before = Object.values(langs).join();
-  if (MODELS.includes(model)) langs.model = model;
+  if (MODELS.includes(model)) {
+    langs.model = model;
+    modelChosen = true;
+  }
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
   if (VOICES.includes(voice)) langs.voice = voice;
@@ -144,6 +149,8 @@ function setLangs({ customerLang, ownerLang, voice, model }) {
  * other way round, and the choice itself is kept.
  */
 function model() {
+  // Nobody picked Sarvam and there is no key for it, so Gemini translates.
+  if (!modelChosen && noKey.includes('sarvam')) return MODELS[0];
   const gemini = langs.model !== 'sarvam' && !noKey.includes('sarvam');
   return gemini && (noKey.includes(langs.model) || langs.customerLang === 'od') ? 'sarvam' : langs.model;
 }
