@@ -1,0 +1,188 @@
+// Voice messages: the real extension in Chrome, a stand-in chat with WhatsApp's own names for its parts, and the
+// server with mock voices. Set SHOTS to a folder to keep pictures.
+import assert from 'node:assert/strict';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadConfig } from '../../../src/config.ts';
+import { createGatewayServer } from '../../../src/server.ts';
+import { tone, wav } from '../page/stand-in.mjs';
+import { chromium, ORIGIN, until } from '../popup/helpers.mjs';
+
+const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#0b141a;color:#e9edef;font:14px Roboto,sans-serif}
+#main{height:100vh;display:flex;flex-direction:column}header{background:#202c33;padding:18px}
+#rows{flex:1;display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:70px}
+.b{margin:4px 9%;width:260px;background:#202c33;border-radius:10px;padding:18px}
+footer{background:#202c33;padding:22px;color:#8696a0}</style></head>
+<body><div id="main"><header>Lakshmi</header><div id="rows">
+<div data-id="false_91@c.us_AAA"><div class="b">Voice message 0:02</div></div>
+<div data-id="false_91@c.us_TXT"><div class="b">Hello</div></div>
+</div><footer>Type a message</footer></div></body></html>`;
+
+/** What WhatsApp Web offers its own code, as far as notes-page.js asks for it. */
+function whatsApp(sound) {
+  const wa = (window.wa = { sent: [], open: '91@c.us', fail: false });
+  const id = (part, fromMe) => ({ _serialized: `${fromMe}_91@c.us_${part}`, id: part, fromMe });
+  const blob = new Blob([new Uint8Array(sound)], { type: 'audio/wav' });
+  const messages = [
+    { id: id('AAA', false), type: 'ptt', mediaData: {}, async downloadMedia() { this.mediaData.mediaBlob = { forceToBlob: () => blob }; } },
+    { id: id('TXT', false), type: 'chat' },
+  ];
+  const chats = { '91@c.us': 'Lakshmi', '92@g.us': 'Family' };
+  const modules = {
+    WAWebCollections: {
+      Msg: { get: (key) => messages.find((m) => m.id._serialized === key), getModelsArray: () => messages },
+      Chat: { getActive: () => ({ id: { _serialized: wa.open }, formattedTitle: chats[wa.open], msgs: { getModelsArray: () => messages } }) },
+    },
+    WAWebMediaOpaqueData: { createFromData: async (data, type) => ({ data, type }) },
+    WAWebPrepRawMedia: {
+      prepRawMedia: (data, options) => ({
+        async sendToChat({ chat }) {
+          while (wa.hold) await new Promise((r) => setTimeout(r, 50));
+          if (wa.fail) return { messageSendResult: 'ERROR_UNKNOWN' };
+          wa.sent.push({ ...data, options, chat: chat.id._serialized });
+          const key = `OUT${wa.sent.length}`;
+          messages.push({ id: id(key, true), type: 'ptt' });
+          const row = document.createElement('div');
+          row.dataset.id = `true_91@c.us_${key}`;
+          row.innerHTML = '<div class="b" style="margin-left:auto;background:#005c4b">Voice message</div>';
+          document.getElementById('rows').append(row);
+          return { messageSendResult: 'OK' };
+        },
+      }),
+    },
+  };
+  window.require = (name) => modules[name];
+}
+
+let server, dir, context, page;
+
+before(async () => {
+  server = createGatewayServer({ config: loadConfig({ PORT: '0', MOCK_MODE: '1', METRICS_DIR: '' }) });
+  const { port } = await server.start();
+  dir = mkdtempSync(join(tmpdir(), 'tc-notes-'));
+  cpSync(fileURLToPath(new URL('../../../extension/', import.meta.url)), dir, { recursive: true });
+  const edit = (file, from, to) => {
+    const code = readFileSync(join(dir, file), 'utf8');
+    assert.ok(code.includes(from), `${file}: ${from}`);
+    writeFileSync(join(dir, file), code.replaceAll(from, to));
+  };
+  edit('background.js', '127.0.0.1:8080', `127.0.0.1:${port}`);
+  edit('notes.js', "mode: 'closed'", "mode: 'open'"); // so that the test can reach the buttons
+  writeFileSync(join(dir, 'mic.wav'), wav(tone(600, 1, 48000, 0.3), 48000));
+  context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    viewport: { width: 760, height: 760 },
+    deviceScaleFactor: 2,
+    args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`, '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(dir, 'mic.wav')}`, '--autoplay-policy=no-user-gesture-required'],
+  });
+  const headers = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self' blob:;script-src 'self' blob:;style-src 'self' 'unsafe-inline'" };
+  await context.route(`${ORIGIN}/**`, (route) => route.fulfill({ headers, body: CHAT }));
+  await context.addInitScript(whatsApp, [...wav(tone(300, 1, 16000, 2), 16000)]);
+  page = await context.newPage();
+  await page.goto(ORIGIN);
+});
+after(async () => {
+  await context?.close();
+  await server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
+const card = (id) => page.locator(`[data-id$="${id}"] [data-tc-note="card"]`);
+const pill = () => page.locator('[data-tc-note="pill"] button');
+const sheet = () => page.locator('[data-tc-note="sheet"]');
+const press = (where, name) => where.getByRole('button', { name, exact: true }).click();
+const sees = (where, words) => where.getByText(words).first().waitFor({ timeout: 8000 });
+
+test('only a voice message gets Translate; the translation can be read and heard', async () => {
+  await card('AAA').waitFor();
+  assert.equal(await card('TXT').count(), 0);
+  await shot('1-their-message');
+  await press(card('AAA'), 'Translate');
+  await sees(card('AAA'), 'इसकी कीमत कितनी है?');
+  await press(card('AAA'), 'Listen in English');
+  await card('AAA').getByRole('button', { name: 'Stop' }).waitFor();
+  await shot('2-translated');
+});
+
+test('a reply is shown before it is sent, and sent once as an Ogg Opus voice message', async () => {
+  assert.equal(await pill().textContent(), 'Voice reply in Hindi');
+  await pill().click();
+  await sees(sheet(), 'Voice reply to Lakshmi');
+  await page.waitForTimeout(1200);
+  await shot('3-recording');
+  await press(sheet(), 'Done');
+  await sees(sheet(), 'Yes, we have it in green.');
+  await sees(sheet(), 'Lakshmi will hear');
+  assert.equal((await page.evaluate(() => wa.sent.length)), 0);
+  await shot('4-check');
+  await press(sheet(), 'Send');
+  await until(async () => (await page.evaluate(() => wa.sent.length)) === 1, 'the message sent');
+  const sent = await page.evaluate(async () => {
+    const { data, type, options, chat } = wa.sent[0];
+    const head = new TextDecoder().decode((await data.arrayBuffer()).slice(0, 64));
+    const sound = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await data.arrayBuffer());
+    return { type, chat, head, seconds: sound.duration, peak: Math.max(...sound.getChannelData(0).map(Math.abs)),
+      isPtt: options.isPtt, duration: options.precomputedFields.duration, bars: options.precomputedFields.waveform.length };
+  });
+  assert.equal(sent.type, 'audio/ogg; codecs=opus');
+  assert.equal(sent.chat, '91@c.us');
+  assert.ok(sent.head.startsWith('OggS') && sent.head.includes('OpusHead'));
+  assert.equal(sent.isPtt, true);
+  assert.equal(sent.bars, 64);
+  assert.ok(Math.abs(sent.seconds - sent.duration) <= 1.1, `${sent.seconds} s, said to be ${sent.duration}`);
+  assert.ok(sent.peak > 0.05, `peak ${sent.peak}`);
+  await sees(card('OUT1'), /Sent in Hindi/);
+  await shot('5-sent');
+});
+
+test('nothing can be pressed while a reply is on its way', async () => {
+  await page.evaluate(() => (wa.hold = true));
+  await pill().click();
+  await page.waitForTimeout(600);
+  await press(sheet(), 'Done');
+  await press(sheet(), 'Send');
+  await sees(sheet(), 'Sending to Lakshmi');
+  assert.equal(await sheet().getByRole('button').count(), 0);
+  await page.evaluate(() => (wa.hold = false));
+  await until(async () => (await sheet().count()) === 0, 'the sheet closed');
+  assert.equal(await page.evaluate(() => wa.sent.length), 2);
+});
+
+test('a send that fails says so and offers no second Send', async () => {
+  await page.evaluate(() => (wa.fail = true));
+  await pill().click();
+  await page.waitForTimeout(600);
+  await press(sheet(), 'Done');
+  await press(sheet(), 'Send');
+  await sees(sheet(), "It didn't send");
+  assert.equal(await sheet().getByRole('button', { name: 'Send' }).count(), 0);
+  await press(sheet(), 'Discard');
+});
+
+test('a reply is dropped when another chat is opened, and a group gets no voice reply', async () => {
+  await pill().click();
+  await sees(sheet(), 'Voice reply to Lakshmi');
+  await page.evaluate(() => (wa.open = '92@g.us'));
+  await until(async () => (await sheet().count()) === 0 && (await pill().count()) === 0, 'no reply in a group');
+  await page.evaluate(() => (wa.open = '91@c.us'));
+});
+
+test('with the translator stopped it says why, and tries again', async () => {
+  await page.reload();
+  await card('AAA').waitFor();
+  const { port } = server.server.address();
+  await server.close();
+  await press(card('AAA'), 'Translate');
+  await sees(card('AAA'), "The translator isn't running on this computer.");
+  await shot('6-failed');
+  server = createGatewayServer({ config: loadConfig({ PORT: String(port), MOCK_MODE: '1', METRICS_DIR: '' }) });
+  await server.start();
+  await press(card('AAA'), 'Try again');
+  await sees(card('AAA'), 'इसकी कीमत कितनी है?');
+});

@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,6 +7,7 @@ import { z } from "zod";
 import { sarvamTranslators } from "./candidates/sarvam.ts";
 import { loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
 import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
+import { handleNote, MAX_NOTE_BYTES, NoteSchema, type NoteResult } from "./note.ts";
 import {
   CallSession,
   SARVAM_MODEL,
@@ -17,6 +18,7 @@ import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } f
 import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import type { SttEvent } from "./vendors/types.ts";
+import { createSarvamTranscriber, type Transcriber } from "./vendors/sarvam-file-stt.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
 import { createTranslator } from "./vendors/translator.ts";
@@ -164,6 +166,8 @@ export type VendorBundle = {
   tts: TtsProvider;
   translator: TranslatorService;
   live?: LiveTranslator;
+  /** Speech to text for voice messages. Without it they can't be translated. */
+  transcribe?: Transcriber;
   /** False when stt and translator are absent and only `live` translates. */
   pipeline?: boolean;
   /** Models in the popup's list that can't be chosen with the keys given. */
@@ -215,6 +219,7 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
     return {
       stt: mock.stt,
       tts: mock.tts,
+      transcribe: async ({ direction }) => (direction === "stylist" ? "Yes, we have it in green." : "इसकी कीमत कितनी है?"),
       translator: createTranslator({
         primary: mock.primaryTranslator,
         fallback: mock.fallbackTranslator,
@@ -254,6 +259,7 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
   // Choosing Sarvam means Sarvam does every step, whatever other keys are set.
   return {
     stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
+    transcribe: createSarvamTranscriber({ apiKey: config.sarvamApiKey }),
     tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
     live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],
@@ -285,7 +291,39 @@ export function createGatewayServer(
   const activeCallSessions = new Set<CallSession>();
   const activeSockets = new Set<WebSocket>();
 
+  /** A voice message from our extension. Only on the owner's computer: a hosted server has no way to take one yet. */
+  async function note(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const type = { "Content-Type": "application/json; charset=utf-8" };
+    const answer = (status: number, body: NoteResult) => {
+      if (!res.headersSent) res.writeHead(status, type);
+      res.end(JSON.stringify(body));
+    };
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      // Read to the end all the same, or the answer is lost with the connection.
+      if (size <= MAX_NOTE_BYTES) chunks.push(chunk);
+    }
+    if (size > MAX_NOTE_BYTES) return answer(413, { ok: false, code: "too_long" });
+    let parsed;
+    try {
+      parsed = NoteSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    } catch {
+      return answer(400, { ok: false, code: "failed" });
+    }
+    if (!parsed.success) return answer(400, { ok: false, code: "failed" });
+    // Sent ahead: Chrome stops an extension worker that waits over 30 s for the start of an answer.
+    res.writeHead(200, type);
+    res.flushHeaders();
+    answer(200, await handleNote(parsed.data, own!, config.store));
+  }
+
   const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/note") {
+      if (!own || !isOurExtension(req)) return void res.writeHead(403).end();
+      return void note(req, res).catch(() => res.destroy());
+    }
     const found = req.method === "GET" && req.url === "/";
     res.writeHead(found ? 200 : 404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end(found ? RUNNING : "Not found\n");

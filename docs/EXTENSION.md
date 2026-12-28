@@ -71,6 +71,23 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    have heard it from us. A longer line in English that shares half its words with what the owner just said counts too. A single
    word, such as "hello", can still slip through.
 
+## Voice messages
+
+Translating WhatsApp voice messages is separate from calls, and nothing in it runs until the owner presses a button.
+
+| File | Job |
+|---|---|
+| `extension/notes-page.js` | Page world. Says which messages are voice messages, hands over their sound, and sends a reply with WhatsApp's own code, as Ogg Opus. |
+| `extension/notes.js` | Isolated world. The Translate button, the card under a message, and the reply: record, check, Send. Closed shadow roots. |
+| `src/note.ts` | `POST /note` on the translator: speech to text (Sarvam, under 30 s a piece), translation, and the voice when asked. |
+
+- A reply is sent only by pressing Send, only into the chat it was recorded for, and never offered again after a failed send.
+- Voice replies are for one person, not groups. Voice messages need the Sarvam key and the translator on this computer: a hosted
+  translator takes calls only.
+- No audio or words are stored or logged. They stay in the tab's memory until it is reloaded. Their cost is not shown.
+- The WhatsApp modules used (`WAWebCollections`, `WAWebDownloadManager`, `WAWebMediaOpaqueData`, `WAWebPrepRawMedia`) and the
+  `data-id` of a chat row were read from WhatsApp Web's code on 28 December 2026. They can change with any WhatsApp update.
+
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
 
 From the page, `{ __tc: 'page', type, ... }`:

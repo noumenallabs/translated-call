@@ -11,6 +11,7 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - Only what was said is translated. Nothing is added, on either side.
 - If translation fails, the call goes on in the owner's own voice within seconds. Never a silent call.
 - The owner controls it with one switch, which starts off on every call.
+- Voice messages are translated when the owner asks, one at a time, and a reply is read over before it is sent.
 
 **What it does not do**
 

@@ -762,3 +762,29 @@ function missed() {
   if (call.misses >= 3) fail("Translation isn't working");
   else note('Not translated. Say it another way');
 }
+
+/* ---------- voice messages ---------- */
+
+// notes.js asks for one translation at a time. Nothing is kept here.
+const NOTE_URL = SERVER.replace('ws://', 'http://').replace('/ws', '/note');
+
+chrome.runtime.onMessage?.addListener((m, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || (m?.type !== 'note' && m?.type !== 'note.choices')) return false;
+  loaded.then(async () => {
+    const { customerLang, ownerLang, voice } = langs;
+    if (m.type === 'note.choices') return reply({ customerLang, ownerLang, voice, hosted: Boolean(hosted || badHosted) });
+    // A hosted translator takes calls only.
+    if (hosted || badHosted) return reply({ ok: false, code: 'hosted' });
+    // A long message takes longer than Chrome waits before it stops an idle worker.
+    const awake = setInterval(() => chrome.runtime.getPlatformInfo?.(), 20 * SECOND);
+    try {
+      const res = await fetch(NOTE_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m.note) });
+      reply(await res.json());
+    } catch {
+      reply({ ok: false, code: 'not_running' });
+    } finally {
+      clearInterval(awake);
+    }
+  });
+  return true; // the reply comes later
+});

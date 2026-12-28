@@ -12,6 +12,9 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - The WhatsApp page is untrusted. Validate every message that comes from it.
 - Audio goes to Sarvam or Gemini, and text to the chosen translator, only while translation is on. For the "Customer hears" subtitle, text also goes to the text translator (Sarvam when it has a key) when a Gemini model is chosen.
 - The extension sends both sides immediately when enabled on a connected call. The owner must disclose processing and obtain consent before switching on. There is no automatic notice or consent check.
+- A voice message goes to Sarvam only when the owner presses Translate, and a reply only when they press Done. It is sent
+  in the chat only when they press Send. Nothing of either is stored.
+- `POST /note` takes requests from this extension on this computer only, like the call socket.
 - Logs and `metrics/` hold times and counts only.
 
 **Realistic threats:** another website or program reaching the local server, keys being committed or logged, and audio being sent when the owner believes translation is off.
