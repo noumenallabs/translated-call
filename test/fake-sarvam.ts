@@ -61,6 +61,18 @@ export class FakeStt {
   }
 }
 
+/** What goes wrong with one request. They are used in order, one a request, and then the path works again. */
+export type Fault = {
+  /** Answer after this long. A request that is cancelled meanwhile is counted in `cancelled`. */
+  delayMs?: number;
+  /** Answer with this HTTP status. */
+  status?: number;
+  /** Sent as `Retry-After`, in seconds. */
+  retryAfter?: number;
+  /** For a voice: the start of it arrives and then the connection breaks. */
+  cut?: boolean;
+};
+
 /** Answers for a translation: what was asked for, by the line. */
 export type FakeTranslations = Record<string, string>;
 
@@ -74,6 +86,9 @@ export function fakeSarvam(translations: FakeTranslations) {
   const state = {
     chatDown: false,
     refused: {} as Record<string, number>,
+    /** Scripted faults by path. */
+    faults: {} as Record<string, Fault[]>,
+    cancelled: [] as string[],
     /** Lets the speech streams hear by themselves: called with the stream's language after each stretch of sound. */
     hears: undefined as ((language: string) => string | undefined) | undefined,
   };
@@ -86,15 +101,44 @@ export function fakeSarvam(translations: FakeTranslations) {
 
   globalThis.fetch = (async (input: any, init: any = {}) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
-    if (url.host !== "api.sarvam.ai") return realFetch(input, init);
+    if (url.host !== "api.sarvam.ai") {
+      // A test never reaches a real service: nothing but this computer.
+      if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") throw new Error(`test tried to reach ${url.hostname}`);
+      return realFetch(input, init);
+    }
     const body = JSON.parse(init.body);
     requests.push({ path: url.pathname, key: init.headers["api-subscription-key"], body });
-    const status = state.refused[url.pathname];
-    if (status) return Response.json({ error: { code: "refused", message: "refused" } }, { status });
+    const fault = state.faults[url.pathname]?.shift();
+    if (fault?.delayMs) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, fault.delayMs);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          state.cancelled.push(url.pathname);
+          reject(new DOMException("aborted", "AbortError"));
+        }, { once: true });
+      });
+    }
+    const status = fault?.status ?? state.refused[url.pathname];
+    if (status) {
+      const headers: Record<string, string> = fault?.retryAfter === undefined ? {} : { "retry-after": String(fault.retryAfter) };
+      return Response.json({ error: { code: "refused", message: "refused" } }, { status, headers });
+    }
     if (url.pathname === "/text-to-speech/stream") {
       // Half a second of a 440 Hz tone, in two pieces.
       const pcm = Buffer.alloc(24000);
       for (let i = 0; i < 12000; i++) pcm.writeInt16LE(Math.round(9000 * Math.sin((2 * Math.PI * 440 * i) / 24000)), i * 2);
+      if (fault?.cut) {
+        let pieces = 0;
+        return new Response(new ReadableStream({
+          async pull(c) {
+            // Two pieces, as the server holds one back to know which is the last.
+            if (pieces++ < 2) return c.enqueue(new Uint8Array(pcm.subarray(0, 12000)));
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            c.error(new Error("connection lost"));
+          },
+        }));
+      }
       return new Response(new ReadableStream({
         start(c) {
           c.enqueue(new Uint8Array(pcm.subarray(0, 12001)));
