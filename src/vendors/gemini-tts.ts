@@ -65,6 +65,7 @@ export function createGeminiTtsProvider(opts: {
   }
 
   return {
+    name: "gemini-tts",
     async *synthesize({ text, signal }) {
       const file = fileFor(text);
       const known = spoken.get(text) ?? (file ? await stored(file) : null);

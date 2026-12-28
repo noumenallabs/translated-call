@@ -1,6 +1,7 @@
 // One line in, one translation out, as the translator gave it: a slow or failed one gets a second translator, and
 // nothing comes back after the time limit.
 // Privacy: never logs or leaks source/translated text content in errors.
+import { outcomeOf } from "../accounting.ts";
 import type { OnCost } from "../prices.ts";
 import type { TranslateInput } from "../prompt.ts";
 import type { Candidate } from "../candidates/types.ts";
@@ -63,6 +64,7 @@ async function callWithTimeout(
   timeoutMs: number,
   outerSignal?: AbortSignal,
   onCost?: OnCost,
+  onRequest?: Parameters<TranslatorService["translate"]>[0]["onRequest"],
 ): Promise<string> {
   const controller = new AbortController();
   let timedOut = false;
@@ -82,9 +84,21 @@ async function callWithTimeout(
   timer.unref?.();
 
   try {
+    const started = Date.now();
+    const spent = { inr: 0, usd: 0 };
+    const asked = candidate.translate(input, controller.signal, (cost) => {
+      spent.inr += cost.inr ?? 0;
+      spent.usd += cost.usd ?? 0;
+      onCost?.(cost);
+    });
+    const record = (outcome: string) =>
+      onRequest?.({ service: candidate.name, outcome, ms: Date.now() - started, letters: [...input.text].length, ...spent });
+    // Recorded when the request itself ends, which is when what it cost is known.
+    asked.then(() => record("ok"), (err) => record(timedOut ? "timeout" : controller.signal.aborted ? "cancelled" : outcomeOf(err)));
+
     // Not every candidate stops when told to, so don't wait for it either.
     const raw = await Promise.race([
-      candidate.translate(input, controller.signal, onCost),
+      asked,
       new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })),
     ]);
     const trimmed = raw.trim();
@@ -145,7 +159,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
       const attempt = async (candidate: Candidate, signal: AbortSignal): Promise<Attempt> => {
         try {
           const left = timeoutMs - (Date.now() - startMs);
-          return { output: await callWithTimeout(candidate, input, left, signal, req.onCost) };
+          return { output: await callWithTimeout(candidate, input, left, signal, req.onCost, req.onRequest) };
         } catch (err) {
           return { error: err instanceof Error ? err.message : "translation_error" };
         }

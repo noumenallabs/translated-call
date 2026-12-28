@@ -1,11 +1,12 @@
 // A call with things going wrong: the real server and vendors, with scripted faults in the stand-in for api.sarvam.ai.
 // Each case says how many requests each service may get, and what the two sides hear.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import WebSocket from "ws";
+import { costsReport } from "../scripts/costs.ts";
 import { timingsReport } from "../scripts/timings.ts";
 import { loadConfig } from "../src/config.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
@@ -59,6 +60,16 @@ async function call() {
     requests: (path: string) => fake!.requests.filter((r) => r.path === path).length,
     /** Pieces of voice the customer got. */
     voice: () => events.filter((e) => e.type === "tts.audio" && e.direction === "shopper"),
+    /** The request records so far, once there are `count` of them. */
+    records: (count: number) =>
+      until(() => {
+        try {
+          const lines = readFileSync(join(dir, "requests.jsonl"), "utf8").split("\n").filter(Boolean);
+          return lines.length >= count && lines.map((line) => JSON.parse(line));
+        } catch {
+          return false;
+        }
+      }, `${count} request records`),
     voiced: () => until(() => events.some((e) => e.type === "tts.audio" && e.direction === "shopper" && e.isFinal), "the whole voice"),
     notice: (code: string) => until(() => events.some((e) => e.type === "notice" && e.code === code), code),
   };
@@ -130,6 +141,31 @@ describe("a call with faults", () => {
     (await c.owner()).hear(LINE);
     await c.voiced();
     assert.equal(c.requests(VOICE), 1);
+  });
+
+  it("records every request with its outcome and cost, and no words", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ delayMs: 3000 }];
+    fake!.state.faults[VOICE] = [{ status: 429 }];
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    c.send({ type: "call.end" });
+    const records = await c.records(4);
+    const rows = records.filter((r) => r.stage !== "speech").map((r) => `${r.stage} ${r.service} ${r.outcome}`).sort();
+    assert.deepEqual(rows, ["translate sarvam-chat cancelled", "translate sarvam-mayura ok", "voice bulbul:v4-flash http_429", "voice bulbul:v4-flash ok"]);
+    const voice = records.find((r) => r.stage === "voice" && r.outcome === "ok");
+    assert.equal(voice.letters, [...LINE_HI].length);
+    assert.ok(voice.inr > 0);
+    const text = readFileSync(join(dir, "requests.jsonl"), "utf8");
+    assert.ok(!text.includes("blue") && !text.includes("नीली") && !text.includes('"k"'), "words or a key in the records");
+    assert.match(costsReport(text), /before tax[\s\S]*voice bulbul:v4-flash\s+2 requests, 1 failed, 0 cancelled/);
+  });
+
+  it("goes on when the records can't be written", async () => {
+    const c = await call();
+    mkdirSync(join(dir, "requests.jsonl")); // a folder where the file should be
+    (await c.owner()).hear(LINE);
+    await c.voiced();
   });
 
   it("records where the wait before the voice went, and no words", async () => {

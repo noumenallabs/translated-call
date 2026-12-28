@@ -96,6 +96,7 @@ Each call's cost is also kept in `metrics/metrics.jsonl` (`costInr`, `costUsd`).
 Sarvam dashboard and Google AI Studio.
 
 It also keeps how long each step of a line took. `npm run timings` prints where the wait before the translation goes.
+Every request to a service is noted in `metrics/requests.jsonl`, with its outcome and cost, and `npm run costs` adds them up per day.
 
 ## If the popup shows a message
 
