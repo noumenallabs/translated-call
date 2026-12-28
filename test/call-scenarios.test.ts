@@ -1,0 +1,158 @@
+// A call with things going wrong: the real server and vendors, with scripted faults in the stand-in for api.sarvam.ai.
+// Each case says how many requests each service may get, and what the two sides hear.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import WebSocket from "ws";
+import { timingsReport } from "../scripts/timings.ts";
+import { loadConfig } from "../src/config.ts";
+import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle } from "../src/server.ts";
+import type { ClientMessage, ServerEvent } from "../src/session.ts";
+import { fakeSarvam, type FakeStt } from "./fake-sarvam.ts";
+
+const LINE = "Do you like this blue one?";
+const LINE_HI = "क्या आपको यह नीली पसंद है?";
+const CHAT = "/v2/chat/completions";
+const BACKUP = "/translate";
+const VOICE = "/text-to-speech/stream";
+
+let server: GatewayServerHandle | undefined;
+let fake: ReturnType<typeof fakeSarvam> | undefined;
+let dir = "";
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+  fake?.restore();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until<T>(get: () => T | undefined | false, label: string): Promise<T> {
+  for (const start = Date.now(); Date.now() - start < 5000; await sleep(10)) {
+    const value = get();
+    if (value) return value;
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function call() {
+  dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  fake = fakeSarvam({ [LINE]: LINE_HI });
+  server = createGatewayServer({ config: loadConfig({ PORT: "0", METRICS_DIR: dir, SARVAM_API_KEY: "k" }) });
+  const { port } = await server.start();
+  const events: ServerEvent[] = [];
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Origin: EXTENSION_ORIGIN } });
+  ws.on("message", (data) => events.push(JSON.parse(data.toString())));
+  await new Promise((resolve) => ws.once("open", resolve));
+  const send = (m: ClientMessage) => ws.send(JSON.stringify(m));
+  send({ type: "call.start", pair: { shopper: "hi", stylist: "en" }, model: "sarvam" });
+  send({ type: "call.greeting_done" });
+  const owner = (): Promise<FakeStt> => until(() => fake!.stream("auto"), "the owner's speech stream");
+  await owner();
+  return {
+    events,
+    send,
+    owner,
+    requests: (path: string) => fake!.requests.filter((r) => r.path === path).length,
+    /** Pieces of voice the customer got. */
+    voice: () => events.filter((e) => e.type === "tts.audio" && e.direction === "shopper"),
+    voiced: () => until(() => events.some((e) => e.type === "tts.audio" && e.direction === "shopper" && e.isFinal), "the whole voice"),
+    notice: (code: string) => until(() => events.some((e) => e.type === "notice" && e.code === code), code),
+  };
+}
+
+describe("a call with faults", () => {
+  it("a slow translator: the backup answers and the slow request is cancelled", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ delayMs: 3000 }];
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    assert.deepEqual([c.requests(CHAT), c.requests(BACKUP), c.requests(VOICE)], [1, 1, 1]);
+    assert.deepEqual(fake!.state.cancelled, [CHAT]);
+  });
+
+  it("both translators down: nothing is spoken and the owner is told", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ status: 500 }];
+    fake!.state.faults[BACKUP] = [{ status: 500 }];
+    (await c.owner()).hear(LINE);
+    await c.notice("translation_failed");
+    assert.deepEqual([c.requests(CHAT), c.requests(BACKUP), c.requests(VOICE)], [1, 1, 0]);
+    assert.equal(c.voice().length, 0);
+  });
+
+  it("a voice refused as too fast is asked for once more", async () => {
+    const c = await call();
+    fake!.state.faults[VOICE] = [{ status: 429 }];
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    assert.equal(c.requests(VOICE), 2);
+  });
+
+  it("a voice that breaks off is not started again", async () => {
+    const c = await call();
+    fake!.state.faults[VOICE] = [{ cut: true }];
+    (await c.owner()).hear(LINE);
+    await c.notice("voice_failed");
+    assert.equal(c.requests(VOICE), 1);
+  });
+
+  it("the same words sent twice are spoken once", async () => {
+    const c = await call();
+    const stream = await c.owner();
+    const final = { event: "transcript.final", utterance_idx: 0, text: LINE };
+    stream.message(final);
+    stream.message(final);
+    await c.voiced();
+    await sleep(100);
+    assert.equal(c.requests(VOICE), 1);
+  });
+
+  it("stopping the voice during a translation leaves nothing to play", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ delayMs: 500 }];
+    (await c.owner()).hear(LINE);
+    await until(() => c.requests(CHAT) === 1, "the translation request");
+    c.send({ type: "call.stop_voice" });
+    await sleep(700);
+    assert.deepEqual([c.requests(VOICE), c.voice().length], [0, 0]);
+    assert.deepEqual(fake!.state.cancelled, [CHAT]);
+  });
+
+  it("a lost speech connection is opened again and the next line is spoken", async () => {
+    const c = await call();
+    const first = await c.owner();
+    first.close(1006);
+    await until(() => fake!.stream("auto") !== undefined && fake!.stream("auto") !== first, "a new speech stream");
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    assert.equal(c.requests(VOICE), 1);
+  });
+
+  it("records where the wait before the voice went, and no words", async () => {
+    const c = await call();
+    fake!.state.faults[CHAT] = [{ delayMs: 200 }];
+    const stream = await c.owner();
+    const frame = (value: number, seq: number) =>
+      c.send({ type: "audio.chunk", direction: "stylist", seq, sampleRate: 16000, pcmBase64: Buffer.alloc(1280, value).toString("base64") });
+    frame(9, 1); // 2313 as a 16-bit level
+    await until(() => stream.audioBytes === 1280, "the sound");
+    await sleep(300);
+    frame(0, 2);
+    stream.hear(LINE);
+    await c.voiced();
+    c.send({ type: "call.end" });
+    const file = join(dir, "metrics.jsonl");
+    const jsonl = await until(() => { try { return readFileSync(file, "utf8"); } catch { return false; } }, "the metrics file");
+    const turn = jsonl.split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((r) => r.type === "turn");
+    const { sttFinalMs, holdMs, translateMs, speechToVoiceMs } = turn.timings;
+    assert.ok(sttFinalMs >= 280 && sttFinalMs < 2000, `words back ${sttFinalMs}`);
+    assert.ok(translateMs >= 190, `translating ${translateMs}`);
+    assert.ok(speechToVoiceMs >= sttFinalMs + holdMs + translateMs - 5, `speech to voice ${speechToVoiceMs}`);
+    assert.ok(!jsonl.includes("blue") && !jsonl.includes("नीली"), "words in the metrics file");
+    assert.match(timingsReport(jsonl), /Owner to customer: 1 lines, 0 failed[\s\S]*speech to voice/);
+  });
+});

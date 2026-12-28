@@ -9,7 +9,12 @@ export type MetricsDirection = "shopper" | "stylist";
 
 export type TurnStageTimings = {
   eosMs?: number;
+  /** From the last sound of the line to its words coming back. */
   sttFinalMs?: number;
+  /** From the words to the start of translating them: the wait for the rest of a line, and for the line before. */
+  holdMs?: number;
+  /** From the last sound of the line to the first sound of its translation leaving the server. */
+  speechToVoiceMs?: number;
   translateMs?: number;
   ttsFirstAudioMs?: number;
   playbackStartMs?: number;
@@ -117,6 +122,10 @@ function sanitizeTimings(raw: TurnStageTimings): TurnStageTimings {
   if (translateMs !== undefined) out.translateMs = translateMs;
   if (ttsFirstAudioMs !== undefined) out.ttsFirstAudioMs = ttsFirstAudioMs;
   if (playbackStartMs !== undefined) out.playbackStartMs = playbackStartMs;
+  const holdMs = optionalFiniteNum(raw?.holdMs);
+  const speechToVoiceMs = optionalFiniteNum(raw?.speechToVoiceMs);
+  if (holdMs !== undefined) out.holdMs = holdMs;
+  if (speechToVoiceMs !== undefined) out.speechToVoiceMs = speechToVoiceMs;
   return out;
 }
 

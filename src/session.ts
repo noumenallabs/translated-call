@@ -332,10 +332,13 @@ const VOICE_RETRY_MS = 600;
 /** Pieces of one line, at most. */
 const MAX_PIECES = 4;
 
-type HeldLine = { text: string; lang: Lang; pieces: number; startedAt?: number; timer?: NodeJS.Timeout };
+/** When the line's last sound arrived and when its words came back, for the timings. */
+type Heard = { soundAt?: number; wordsAt?: number };
+
+type HeldLine = Heard & { text: string; lang: Lang; pieces: number; startedAt?: number; timer?: NodeJS.Timeout };
 
 /** A whole line waiting to be translated, with the language it was heard in. */
-type WaitingLine = {
+type WaitingLine = Heard & {
   text: string;
   lang: Lang;
   /** When its speaker began, when the speech service says so. */
@@ -346,6 +349,19 @@ type WaitingLine = {
 
 /** A place in a listener's voice queue. `turn` comes when the voices before it are done. */
 type VoiceSlot = { turn: Promise<void>; done: () => void };
+
+/** A frame counts as sound, for the timings, at this level and this share of the line's loudest. */
+const SOUND_MIN_RMS = 100;
+const SOUND_OF_PEAK = 0.3;
+
+const between = (from?: number, to?: number) => (from === undefined || to === undefined ? undefined : Math.max(0, to - from));
+
+function rmsOf(pcm: Buffer): number {
+  const samples = Math.floor(pcm.length / 2);
+  let sum = 0;
+  for (let i = 0; i < samples; i++) sum += pcm.readInt16LE(i * 2) ** 2;
+  return samples ? Math.sqrt(sum / samples) : 0;
+}
 
 /** Speech this loud (16-bit RMS), this much of it, should come back as words. */
 const LOUD_RMS = 650;
@@ -430,10 +446,13 @@ export class CallSession {
     texts: string[];
     timer: NodeJS.Timeout | null;
     turnIds: string[];
+    soundAt: Array<number | undefined>;
     lastShopperTextAt: number;
     startedWaitingAt: number;
   } | null = null;
 
+  /** The last time each side made a sound, for the timings. Cleared when its words come. */
+  private sound: Partial<Record<Direction, { peak: number; at: number }>> = {};
   /** The owner's speech that no words have come back for yet. */
   private unworded = { loudMs: 0, since: 0, last: 0 };
   private pendingQueue: Record<Direction, WaitingLine[]> = {
@@ -1166,6 +1185,8 @@ export class CallSession {
 
         if (msg.direction === "stylist" && this.stylistStream) this.expectWords(pcmBuf, msg.sampleRate);
 
+        this.noteSound(msg.direction, pcmBuf);
+
         const stream =
           this.liveStreams[msg.direction] ??
           (msg.direction === "shopper" ? this.shopperStream : this.stylistStream);
@@ -1262,6 +1283,7 @@ export class CallSession {
   /** Drops every line that waits, is being translated or is being spoken. */
   private dropLines(): void {
     this.voiceGen += 1;
+    this.sound = {};
     for (const ctrl of this.activeTtsAborts) {
       ctrl.abort();
     }
@@ -1365,6 +1387,17 @@ export class CallSession {
     });
   }
 
+  /**
+   * Judged against the loudest sound of the line, as microphones differ widely. With noise close to the level of
+   * the voice the end can't be told apart, and the timings from it come out short.
+   */
+  private noteSound(direction: Direction, pcm: Buffer): void {
+    const rms = rmsOf(pcm);
+    const heard = this.sound[direction];
+    const peak = Math.max(rms, heard?.peak ?? 0);
+    if (rms >= Math.max(SOUND_MIN_RMS, peak * SOUND_OF_PEAK)) this.sound[direction] = { peak, at: this.now() };
+  }
+
   private wordsCame(): void {
     this.unworded = { loudMs: 0, since: 0, last: 0 };
   }
@@ -1373,12 +1406,10 @@ export class CallSession {
   private expectWords(pcm: Buffer, sampleRate: number): void {
     const now = this.now();
     const samples = Math.floor(pcm.length / 2);
-    let sum = 0;
-    for (let i = 0; i < samples; i++) sum += pcm.readInt16LE(i * 2) ** 2;
     const heard = this.unworded;
     // A cough or a knock is not speech, and doesn't add up to it over a long while.
     if (heard.loudMs < SPOKE_MS && now - heard.last > WORDS_AFTER_QUIET_MS) this.wordsCame();
-    if (Math.sqrt(sum / samples) >= LOUD_RMS) {
+    if (rmsOf(pcm) >= LOUD_RMS) {
       this.unworded.loudMs += (samples / sampleRate) * 1000;
       this.unworded.since ||= now;
       this.unworded.last = now;
@@ -1500,7 +1531,10 @@ export class CallSession {
           lang,
           pieces: (held?.pieces ?? 0) + 1,
           startedAt: held ? held.startedAt : startedAt,
+          soundAt: this.sound[ev.direction]?.at ?? held?.soundAt,
+          wordsAt: this.now(),
         };
+        delete this.sound[ev.direction];
         this.held[ev.direction] = line;
         if (this.holdMs > 0 && line.pieces < MAX_PIECES && isOpen(line.text, lang)) {
           this.hold(ev.direction, this.holdMs);
@@ -1543,7 +1577,8 @@ export class CallSession {
       this.customerHeardAt = this.now();
     }
 
-    await this.queueLine(direction, { text: held.text, lang: held.lang, startedAt: held.startedAt });
+    const { text, lang, startedAt, soundAt, wordsAt } = held;
+    await this.queueLine(direction, { text, lang, startedAt, soundAt, wordsAt });
   }
 
   /** Lines of one direction queue while one is processed. */
@@ -1587,7 +1622,12 @@ export class CallSession {
   private takeLines(direction: Direction): WaitingLine {
     const waiting = this.pendingQueue[direction];
     const line = { ...waiting.shift()! };
-    while (waiting[0]?.lang === line.lang && !line.slot && !waiting[0].slot) line.text = `${line.text} ${waiting.shift()!.text}`;
+    while (waiting[0]?.lang === line.lang && !line.slot && !waiting[0].slot) {
+      const next = waiting.shift()!;
+      line.text = `${line.text} ${next.text}`;
+      line.soundAt = next.soundAt;
+      line.wordsAt = next.wordsAt;
+    }
     return { ...line, text: line.text.trim() };
   }
 
@@ -1624,7 +1664,7 @@ export class CallSession {
 
   private async processFinalTurn(
     direction: Direction,
-    { text: sourceText, lang: srcLang, startedAt, slot }: WaitingLine,
+    { text: sourceText, lang: srcLang, startedAt, soundAt, wordsAt, slot }: WaitingLine,
     gen = this.callGen,
   ): Promise<void> {
     if (this.disposed || !this.callActive || this.callGen !== gen) return;
@@ -1876,13 +1916,15 @@ export class CallSession {
     if (!slot && playbackDirection === "shopper" && (this.shopperSpeaking || this.pendingShopperWait)) {
       // Turn-taking (SPEC 7.6): wait while shopper is speaking, capped at 1.5s if no new text arrives.
       // A line may not overtake the ones already waiting.
-      this.enqueueShopperPlayback(result.translatedText, turnId);
+      this.enqueueShopperPlayback(result.translatedText, turnId, soundAt);
       this.turnMetrics.push({
         type: "turn",
         callId: this.callId,
         seq,
         direction,
         timings: {
+          sttFinalMs: between(soundAt, wordsAt),
+          holdMs: between(wordsAt, turnStartMs),
           translateMs,
           totalMs: this.now() - turnStartMs,
         },
@@ -1894,6 +1936,7 @@ export class CallSession {
 
     const ttsStart = this.now();
     let ttsFirstChunkMs: number | undefined;
+    let voiceAt: number | undefined;
     const voice =
       playbackDirection === "shopper"
         ? getVoiceForLang(this.store, dstLang, this.stylistGender)
@@ -1912,7 +1955,8 @@ export class CallSession {
       voiceGen,
       slot,
       onFirstChunk: () => {
-        ttsFirstChunkMs = this.now() - ttsStart;
+        voiceAt = this.now();
+        ttsFirstChunkMs = voiceAt - ttsStart;
       },
     });
 
@@ -1930,8 +1974,11 @@ export class CallSession {
       seq,
       direction,
       timings: {
+        sttFinalMs: between(soundAt, wordsAt),
+        holdMs: between(wordsAt, turnStartMs),
         translateMs,
         ttsFirstAudioMs: ttsFirstChunkMs,
+        speechToVoiceMs: between(soundAt, voiceAt),
         totalMs,
       },
       flagged: !ok,
@@ -1953,12 +2000,13 @@ export class CallSession {
     }
   }
 
-  private enqueueShopperPlayback(text: string, turnId: string): void {
+  private enqueueShopperPlayback(text: string, turnId: string, soundAt: number | undefined): void {
     const now = this.now();
     if (!this.pendingShopperWait) {
       this.pendingShopperWait = {
         texts: [text],
         turnIds: [turnId],
+        soundAt: [soundAt],
         timer: null,
         lastShopperTextAt: now,
         startedWaitingAt: now,
@@ -1967,6 +2015,7 @@ export class CallSession {
       // Merge waiting lines instead of dropping (SPEC 7.5).
       this.pendingShopperWait.texts.push(text);
       this.pendingShopperWait.turnIds.push(turnId);
+      this.pendingShopperWait.soundAt.push(soundAt);
     }
     if (this.pendingShopperWait.texts.length >= MAX_WAITING_LINES) void this.flushPendingShopperAudio();
     else this.schedulePendingShopperFlush();
@@ -2016,6 +2065,12 @@ export class CallSession {
       cacheForRepeat: true,
       callGen: gen,
       voiceGen,
+      onFirstChunk: () => {
+        wait.turnIds.forEach((id, i) => {
+          const waited = this.turnMetrics.find((t) => `${this.callId}-t${t.seq}` === id);
+          if (waited) waited.timings.speechToVoiceMs = between(wait.soundAt[i], this.now());
+        });
+      },
     });
 
     if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== voiceGen) {
