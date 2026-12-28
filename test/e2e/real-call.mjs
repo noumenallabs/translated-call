@@ -2,7 +2,7 @@
 // WhatsApp call, the real server and engine, and recorded speech going both ways. Each line is played into one
 // side; what the other side hears is recorded, transcribed and compared with what was said.
 //
-//   GEMINI_API_KEY=... node --experimental-strip-types test/e2e/real-call.mjs [out-dir]
+//   GEMINI_API_KEY=... node test/e2e/real-call.mjs [out-dir]
 //
 // Introductions use a made-up name (Asha), so no real name goes to Google's text-to-speech or the judge.
 // PAUSE=<line>:<seconds> (default 7:75): a quiet stretch after that line, as when both listen or look at a saree,

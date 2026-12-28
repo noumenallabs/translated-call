@@ -180,6 +180,7 @@ function fromRelay(port, m) {
   }
 }
 
+/** @param {{ customerLang?: any, ownerLang?: any, voice?: any }} chosen */
 function setLangs({ customerLang, ownerLang, voice }) {
   const before = Object.values(langs).join();
   if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
