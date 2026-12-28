@@ -42,6 +42,8 @@ export type TtsChunk = {
 };
 
 export type TtsProvider = {
+  /** The model or service, for the request records. */
+  name?: string;
   synthesize(opts: {
     text: string;
     languageCode: string;
@@ -77,5 +79,7 @@ export type TranslatorService = {
     context: Turn[];
     signal?: AbortSignal;
     onCost?: OnCost;
+    /** Told of each translator asked, when it has finished or given up. */
+    onRequest?: (request: { service: string; outcome: string; ms: number; letters: number; inr: number; usd: number }) => void;
   }): Promise<TranslationResult>;
 };

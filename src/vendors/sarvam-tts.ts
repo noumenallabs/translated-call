@@ -133,6 +133,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
   } = opts;
 
   return {
+    name: model,
     async *synthesize({ text, languageCode, voice, pace, signal, onCost }): AsyncIterable<TtsChunk> {
       if (!text.trim()) {
         yield { pcm16: Buffer.alloc(0), sampleRate, isFinal: true };
