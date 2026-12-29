@@ -638,7 +638,7 @@ export class CallSession {
   /** For the translator to say what it asked for, noted against the call it was asked in. */
   private requestLog(direction: Direction, reverse = false): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
     const callId = this.callId;
-    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request, reverse });
+    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request, reverse, service: request.service + (reverse ? " subtitle" : "") });
   }
 
   private recordStreams(): void {

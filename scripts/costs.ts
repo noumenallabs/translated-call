@@ -25,7 +25,9 @@ export function costsReport(jsonl: string): string {
     }
     const day = r.at.slice(0, 10);
     const services = days.get(day) ?? days.set(day, new Map()).get(day)!;
-    const key = `${r.reverse ? "translate-back" : r.stage} ${r.service}`;
+    const subtitle = r.stage === "translate" && typeof r.service === "string" && r.service.endsWith(" subtitle");
+    const service = subtitle ? r.service.slice(0, -" subtitle".length) : r.service;
+    const key = `${r.reverse || subtitle ? "translate-back" : r.stage} ${service}`;
     const sum = services.get(key) ?? services.set(key, { requests: 0, cancelled: 0, failed: 0, inr: 0, usd: 0 }).get(key)!;
     if (!r.adjustment) {
       sum.requests++;
