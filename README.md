@@ -13,7 +13,12 @@ run `npm ci` and `npm start`, load the `extension` folder in Chrome, and try it 
 
 See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer calls.
 Compare [speech costs and provider tradeoffs](docs/LOW-COST-SPEECH.md) offline with `npm run speech:compare`.
-The experimental [hybrid gateway](docs/HYBRID.md) runs recognition and translation locally and uses Bulbul for new speech.
+For the two-engine Linux desktop, follow the [setup and architecture decisions](docs/adr/README.md).
+`npm run start:engines` defaults to Economy with local recognition and translation plus Bulbul voice.
+Premium uses Gemini Live 1 directly through the Google SDK. Both keys and local model assets are required.
+See the [release checks](docs/adr/005-release.md) before any customer deployment.
+
+The [hybrid gateway](docs/HYBRID.md) runs recognition and translation locally and uses Bulbul for new speech.
 
 ## Before real calls
 

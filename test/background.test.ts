@@ -1018,3 +1018,28 @@ it("defers planned reconnect until queued playback ends on the right side", asyn
   tab.send({ type: "voice-end", to: "customer", id: last.id });
   await until(() => worker.count("call.start") === 2, "reconnect after playback");
 });
+
+it("advertises tiers and blocks a competing desktop call before opening workers", async () => {
+  const liveModels: string[] = [];
+  const server = await startServer(() => ({
+    tiers: true,
+    live: {
+      supports: () => true,
+      open(options) {
+        liveModels.push(options.model!);
+        return { sendAudio() {}, close() {} };
+      },
+    },
+  }));
+  const { worker, tab } = await startCall(server);
+  assert.equal(tab.last("state")!.tiers, true);
+  assert.equal(worker.sent.find(m => m.type === "call.start")?.model, "sarvam");
+  const second = startWorker(server.port).open();
+  second.call("connected");
+  await until(() => second.last("state")?.problem === "Another call is active", "competing call refused");
+  assert.equal(server.opened(), 2);
+  tab.send({ type: "set", backup: true });
+  await until(() => liveModels.length === 2, "Premium opened");
+  assert.deepEqual(liveModels, ["gemini-live-1", "gemini-live-1"]);
+  assert.equal(server.opened(), 2);
+});

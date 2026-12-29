@@ -1,5 +1,7 @@
 # Call translation for WhatsApp Web
 
+For `npm run start:engines`, see the [two-engine desktop decisions](../docs/adr/README.md). This mode offers Economy with local recognition and translation plus Sarvam voice, and Premium with Gemini Live 1. Its provider and spending policies differ from the original deployment.
+
 A small Chrome extension. When you are on a call in WhatsApp Web, it shows a popup on the call and translates both ways.
 It works together with a program on the same computer, which has to be running.
 

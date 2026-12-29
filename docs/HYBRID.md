@@ -1,5 +1,7 @@
 # Local recognition and translation with Bulbul playback
 
+For `npm run start:engines`, see the [two-engine desktop decisions](adr/README.md). This mode offers Economy with local recognition and translation plus Sarvam voice, and Premium with Gemini Live 1. Its provider and spending policies differ from the original deployment.
+
 This experimental Linux desktop mode sends only voice synthesis requests to Sarvam. The local gateway starts two persistent Python processes over private pipes. TinyASR, Silero and TinyLID handle audio. Two IndicTrans2 INT8 models handle translation. The gateway runs the checks below before giving a translated line to Bulbul v4 Flash. An already approved [fixed phrase](LOW-COST-SPEECH.md) can play locally.
 
 The normal server and hosted service keep their existing behavior. The extension still uses its Sarvam selection. Check for `"hybrid":true` in the server startup log to confirm the local route. If the local runtime fails, there is **no automatic cloud recognition or translation fallback**. A failed line is withheld. Stop and restart the server if a worker exits. Switching back to `npm start` explicitly restores the original paid pipeline.

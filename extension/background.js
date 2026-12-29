@@ -55,6 +55,7 @@ let verify = true; // reverse translation verification
 let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the call's lines, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
+let tiers = false;
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
 // Ids of calls that were being translated, in memory only. One waiting behind a second call comes back off.
@@ -99,6 +100,7 @@ chrome.storage.onChanged?.addListener((changes, area) => {
     call.input = undefined;
     call.cost = null;
     call.backup = false;
+    tiers = false;
     noKey = [];
     unavailable = [];
     remember(call.id, false);
@@ -235,6 +237,7 @@ function setLangs({ customerLang, ownerLang, voice }) {
  * no Sarvam key, Gemini. Gemini doesn't do Odia.
  */
 function model() {
+  if (tiers) return call?.backup ? BACKUP_MODEL : "sarvam";
   if (noKey.includes('sarvam')) return BACKUP_MODEL;
   return call?.backup && !noKey.includes(BACKUP_MODEL) && langs.customerLang !== 'od' ? BACKUP_MODEL : 'sarvam';
 }
@@ -340,6 +343,7 @@ function show() {
       backup: mine ? call.backup : false,
       unavailable,
       noKey,
+      tiers,
       popout,
       captions, verify,
       lines: mine && call.on && captions ? lines : [],
@@ -658,6 +662,7 @@ function fromServer(m) {
     case 'session.ready':
       link.ready = true;
       unavailable = m.unavailable ?? [];
+      tiers = m.tiers === true;
       noKey = m.noKey ?? [];
       link.timers.push(setTimeout(works, PATIENCE));
       update();
@@ -737,6 +742,12 @@ function noticed({ code, direction, message, turnIds = [] }) {
   switch (code) {
     case 'language_unavailable':
       fail('Language not available');
+      break;
+    case 'call_limit':
+      fail('Call spending limit reached');
+      break;
+    case 'call_busy':
+      fail('Another call is active');
       break;
     case 'engine_failed':
       fail("Translation isn't working");

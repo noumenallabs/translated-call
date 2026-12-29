@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { PREMIUM_MODEL } from "./engine-policy.ts";
 import {
   getPaceForListener,
   getVoiceForLang,
@@ -73,6 +74,7 @@ export type ServerEvent =
       unavailable?: CustomerLang[];
       /** Models that can't be chosen with the keys given. */
       noKey?: string[];
+      tiers?: boolean;
     }
   | {
       type: "state";
@@ -205,6 +207,9 @@ export type SessionOptions = {
   live?: LiveTranslator;
   /** False when there is no STT, translator and TTS pipeline to fall back to (no Sarvam key). */
   pipeline?: boolean;
+  callLimits?: Cost;
+  /** Isolate Premium and Economy for the lifetime of each call. */
+  tiers?: boolean;
   /** True when words reach a service that may keep them, so the notice must not promise otherwise. */
   sharesWithGoogle?: boolean;
   emit: (event: ServerEvent) => void;
@@ -316,6 +321,8 @@ function noticesFor(callId: string, parentCallId = ""): Set<Lang> {
 
 /** What each call has cost so far, across its reconnects and changes of language or model. Kept like the notices above. */
 const costByCall = new Map<string, Required<Cost>>();
+// Listeners exist only while their sessions are active; late provider usage can arrive after a reconnect.
+const costListeners = new WeakMap<Required<Cost>, Set<() => void>>();
 
 function costFor(callId: string, parentCallId = ""): Required<Cost> {
   const cost = costByCall.get(parentCallId) ?? { inr: 0, usd: 0 };
@@ -384,7 +391,15 @@ export class CallSession {
   private readonly tts: TtsProvider;
   private readonly translator: TranslatorService;
   private readonly live?: LiveTranslator;
-  private readonly pipeline: boolean;
+  private readonly callLimits?: Cost;
+  private readonly hasPipeline: boolean;
+  private readonly tiers: boolean;
+  private get premium(): boolean {
+    return this.tiers && this.liveModel === PREMIUM_MODEL;
+  }
+  private get pipeline(): boolean {
+    return this.hasPipeline && !this.premium;
+  }
   private readonly sharesWithGoogle: boolean;
   private liveStreams: Partial<Record<Direction, LiveStream>> = {};
   private liveLines: Partial<Record<Direction, LiveLine>> = {};
@@ -472,6 +487,7 @@ export class CallSession {
   private customerHeardAt = 0;
   private cost: Required<Cost> = { inr: 0, usd: 0 };
   private costBefore: Required<Cost> = { inr: 0, usd: 0 };
+  private unsubscribeCost?: () => void;
   /** What each side's speech and live streams have cost, written down when the call ends. */
   private streamed = new Map<string, StreamTotal>();
   private readonly holdMs: number;
@@ -498,7 +514,9 @@ export class CallSession {
     this.tts = opts.tts;
     this.translator = opts.translator;
     this.live = opts.live;
-    this.pipeline = opts.pipeline ?? true;
+    this.callLimits = opts.callLimits;
+    this.hasPipeline = opts.pipeline ?? true;
+    this.tiers = opts.tiers ?? false;
     this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
     this.emit = (event) => {
       opts.emit(event);
@@ -535,7 +553,7 @@ export class CallSession {
    * which costs one more text translation. It never delays the voice, and without it the line just has less.
    */
   private async sayBack(turn: Extract<ServerEvent, { type: "turn.final" }>): Promise<void> {
-    if (!this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
+    if (this.premium || !this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
     if (turn.flags.some((f) => f === "failed" || f === "loop_dropped")) return;
     const gen = this.callGen;
     const abort = new AbortController(); // ending the call or Stop Voice cancels it with the others
@@ -564,13 +582,40 @@ export class CallSession {
     this.emit({ type: "turn.back", turnId: turn.turnId, text });
   }
 
+  private limitReached(): boolean {
+    return this.cost.inr >= (this.callLimits?.inr ?? Infinity) || this.cost.usd >= (this.callLimits?.usd ?? Infinity);
+  }
+
+  private stopForLimit(): void {
+    if (this.disposed || !this.callActive || !this.limitReached()) return;
+    this.emit({ type: "notice", code: "call_limit", level: "error", message: "Call spending limit reached." });
+    void this.endCall();
+  }
+
+  private watchCost(): void {
+    const cost = this.cost;
+    const gen = this.callGen;
+    const listeners = costListeners.get(cost) ?? new Set<() => void>();
+    costListeners.set(cost, listeners);
+    const onChange = () => {
+      if (this.disposed || !this.callActive || this.cost !== cost || this.callGen !== gen) return;
+      this.emit({ type: "cost", ...cost });
+      // Closing a stream may itself report usage. Finish this callback before tearing down.
+      if (this.limitReached()) queueMicrotask(() => {
+        if (this.cost === cost && this.callGen === gen) this.stopForLimit();
+      });
+    };
+    listeners.add(onChange);
+    this.unsubscribeCost = () => { listeners.delete(onChange); };
+  }
+
   /** For the services to say what they charge, as it happens. What comes late still belongs to the call it was for. */
   private counter(): (cost: Cost) => void {
     const { cost } = this;
     return ({ inr = 0, usd = 0 }) => {
       cost.inr += inr;
       cost.usd += usd;
-      if (cost === this.cost && this.callActive && !this.disposed) this.emit({ type: "cost", ...cost });
+      for (const listener of costListeners.get(cost) ?? []) listener();
     };
   }
 
@@ -812,6 +857,7 @@ export class CallSession {
           message: "Gemini is unavailable.",
           direction,
         });
+        if (this.premium) void this.endCall();
         return;
       }
       this.emit({
@@ -1033,6 +1079,8 @@ export class CallSession {
       }
 
       case "call.start": {
+        this.unsubscribeCost?.();
+        this.unsubscribeCost = undefined;
         this.callGen += 1;
         this.recordStreams();
         this.closeSttStreams();
@@ -1072,7 +1120,16 @@ export class CallSession {
         this.shopperGender = msg.shopperGender ?? this.store.pair.shopper.gender;
         this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
         this.shopperName = (msg.shopperName ?? "").trim();
-        this.liveModel = msg.model;
+        this.liveModel = msg.model ?? (this.tiers ? SARVAM_MODEL : undefined);
+        if (this.tiers && this.liveModel !== SARVAM_MODEL &&
+            (!this.premium || !this.live?.supports(this.stylistLang, this.shopperLang))) {
+          this.callActive = false;
+          this.clearSensitiveMemory();
+          this.emitState();
+          this.emit({ type: "notice", level: "error", code: this.premium ? "language_unavailable" : "engine_failed",
+            message: "This engine or language is unavailable." });
+          return;
+        }
         this.captions = msg.captions === true;
 
         // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
@@ -1084,6 +1141,8 @@ export class CallSession {
             }))
           : [];
 
+        if (this.limitReached()) return this.stopForLimit();
+        this.watchCost();
         // Open ONLY stylist STT stream initially. Shopper stream opens on call.greeting_done.
         this.openSttStream("stylist");
         this.emitState();
@@ -1092,6 +1151,11 @@ export class CallSession {
       }
 
       case "call.greet": {
+        // The extension uses greeting_done. A legacy greeting must never invoke Bulbul on Premium.
+        if (this.premium) {
+          this.emit({ type: "notice", level: "warn", code: "greeting_unavailable", message: "Premium has no spoken greeting." });
+          return;
+        }
         if (!this.callActive) {
           this.emit({
             type: "notice",
@@ -1108,7 +1172,7 @@ export class CallSession {
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
         const greetingText = renderTemplate(
-          greetingFor(this.shopperLang, { sharesWithGoogle: this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
+          greetingFor(this.shopperLang, { sharesWithGoogle: !this.tiers && this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
           { name: this.shopperName },
         );
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
@@ -1303,6 +1367,8 @@ export class CallSession {
     }
     this.recordStreams();
     this.disposed = true;
+    this.unsubscribeCost?.();
+    this.unsubscribeCost = undefined;
     this.callGen += 1;
     this.callActive = false;
     this.dropLines();
@@ -1410,6 +1476,8 @@ export class CallSession {
     }
 
     this.recordStreams();
+    this.unsubscribeCost?.();
+    this.unsubscribeCost = undefined;
     this.callGen += 1;
     this.callActive = false;
     this.parentCallId = undefined;
@@ -2252,6 +2320,7 @@ export class CallSession {
   }
 
   private async speak(opts: SpeakOptions): Promise<boolean> {
+    if (this.premium) return false;
     const { callGen: gen, voiceGen: vGen } = opts;
     if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== vGen) {
       return false;

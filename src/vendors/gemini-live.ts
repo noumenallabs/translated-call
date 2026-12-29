@@ -9,14 +9,15 @@
 //
 // Session resumption is deliberately not requested, so Google keeps no session state to resume from.
 
-import WebSocket from "ws";
+import { GoogleGenAI, Modality, type LiveConnectConfig, type LiveServerMessage, type Session } from "@google/genai";
+
 import { LANG_NAME, POLITE_YOU, type Lang } from "../languages.ts";
 import { liveAnswerCost, liveTranslateCost, type OnCost } from "../prices.ts";
 import type { Gender, Role } from "../prompt.ts";
 import { createUtteranceQueue, type Utterance } from "./utterances.ts";
 
-export const GEMINI_LIVE_URL =
-  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+type Connection = { session?: Session };
+
 export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-1";
 /**
  * Google caps gemini-live-1 much harder on the free tier: a few dozen short sessions used it up. A
@@ -106,28 +107,21 @@ export function interpreterInstruction(o: Omit<LiveOpenOptions, "onEvent" | "onC
   ].join(" ");
 }
 
-function setupFor(model: string, o: LiveOpenOptions): object {
+function setupFor(model: string, o: LiveOpenOptions): LiveConnectConfig {
   // Told the languages, the transcripts come in their own scripts and not in Latin letters or another's.
   const transcripts = { inputAudioTranscription: { languageCodes: [`${o.source}-IN`] }, outputAudioTranscription: { languageCodes: [`${o.target}-IN`] } };
   const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICES[o.speakerGender] } } };
   if (model.includes("translate")) {
     return {
-      model: `models/${model}`,
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        translationConfig: { targetLanguageCode: o.target, echoTargetLanguage: false },
-        // Left to itself this model copies the speaker's voice. The owner picks theirs; the customer's is copied.
-        ...(o.speaker === "stylist" && { speechConfig }),
-      },
+      responseModalities: [Modality.AUDIO],
+      translationConfig: { targetLanguageCode: o.target, echoTargetLanguage: false },
+      ...(o.speaker === "stylist" && { speechConfig }),
       ...transcripts,
     };
   }
   return {
-    model: `models/${model}`,
-    generationConfig: {
-      responseModalities: ["AUDIO"],
-      speechConfig,
-    },
+    responseModalities: [Modality.AUDIO],
+    speechConfig,
     systemInstruction: { parts: [{ text: interpreterInstruction(o) }] },
     // We say where each utterance begins and ends (see utterances.ts), and begin the next one only
     // when the whole answer has arrived, so the interruption that causes cuts nothing off.
@@ -141,7 +135,9 @@ function setupFor(model: string, o: LiveOpenOptions): object {
 export type GeminiLiveOptions = {
   apiKey: string;
   model?: string;
+  /** Loopback server for protocol tests. */
   url?: string;
+  allowModelFallback?: boolean;
   /** Quiet time, in the translation and in what is heard, that ends a line. */
   turnGapMs?: number;
   setupTimeoutMs?: number;
@@ -195,7 +191,15 @@ const CONNECTIONS = 2;
 
 export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTranslator {
   const model = opts.model ?? DEFAULT_GEMINI_LIVE_MODEL;
-  const url = opts.url ?? GEMINI_LIVE_URL;
+  if (opts.url && !/^ws:\/\/127\.0\.0\.1:\d+$/.test(opts.url)) throw Error("Expected a loopback Live test endpoint.");
+  const client = new GoogleGenAI({
+    apiKey: opts.apiKey,
+    vertexai: false,
+    httpOptions: {
+      apiVersion: "v1beta",
+      baseUrl: opts.url?.replace(/^ws/, "http") ?? "https://generativelanguage.googleapis.com",
+    },
+  });
   // Real calls showed 900 ms cutting Telugu sentences in two.
   const turnGapMs = opts.turnGapMs ?? 1500;
   const setupTimeoutMs = opts.setupTimeoutMs ?? 5000;
@@ -214,7 +218,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
   function openWithFallback(options: LiveOpenOptions): LiveStream {
     const chosen = options.model ?? model;
-    const fallback = FALLBACKS[chosen];
+    const fallback = opts.allowModelFallback === false ? undefined : FALLBACKS[chosen];
     if (!fallback) return openModel(chosen, options);
     if (Date.now() < (refusedUntil.get(chosen) ?? 0)) return openModel(fallback, options);
     let closed = false;
@@ -246,21 +250,32 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
   /** Shares the utterances between connections, and hands on their lines in the order spoken. */
   function openInTurns(model: string, { onEvent, ...options }: LiveOpenOptions): LiveStream {
-    type Line = { events: LiveEvent[]; done: boolean };
+    type Line = { events: LiveEvent[]; done: boolean; voiced: boolean; utterance: Utterance };
     const lines: Line[] = [];
+    const retries = new Map<Utterance, Line>();
+    let closed = false;
     const queue = createUtteranceQueue(() => connections.forEach((c) => c.pump()));
 
     function finish(line: Line): void {
       line.done = true;
       while (lines[0]?.done) {
         lines.shift();
-        for (const e of lines[0]?.events.splice(0) ?? []) onEvent(e);
+        const next = lines[0];
+        for (const e of next?.events.splice(0) ?? []) emit(next!, e);
       }
     }
 
+    function emit(line: Line, e: LiveEvent): void {
+      if (e.type === "audio") line.voiced = true;
+      else if (e.type === "retract") line.voiced = false;
+      onEvent(e);
+    }
+
     function close(): void {
+      closed = true;
       queue.clear();
       lines.length = 0;
+      retries.clear();
       for (const c of connections) c.close();
     }
 
@@ -284,14 +299,19 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
                 return;
               }
               // The other one carries on, with what this one was given too.
+              const failedLeft = (e as Failure).left ?? [];
               if (line) {
-                if (line === lines[0]) onEvent({ type: "retract" });
-                lines.splice(lines.indexOf(line), 1);
+                if (line === lines[0] && line.voiced) onEvent({ type: "retract" });
+                line.voiced = false;
+                line.events.length = 0;
+                if (failedLeft.includes(line.utterance)) retries.set(line.utterance, line);
+                else finish(line);
                 line = undefined;
               }
-              for (const u of ((e as Failure).left ?? []).reverse()) queue.unshift(u);
+              for (const u of [...failedLeft].reverse()) queue.unshift(u);
               for (const other of working) connections[other]!.pump();
-            } else if (!line || line === lines[0]) onEvent(e);
+            } else if (!line) onEvent(e);
+            else if (line === lines[0]) emit(line, e);
             else line.events.push(e);
           },
         },
@@ -300,7 +320,11 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
           first() {
             if (!taken && (taken = queue.first())) {
               queue.shift();
-              lines.push((line = { events: [], done: false }));
+              line = retries.get(taken);
+              if (line) retries.delete(taken);
+              else lines.push((line = { events: [], done: false, voiced: false, utterance: taken }));
+              // Lines may have queued while the primary was still setting up.
+              if (index === 0 && queue.first() && working.has(1)) connections[1]!.wake();
             }
             return taken;
           },
@@ -322,9 +346,12 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
     return {
       sendAudio(pcm16) {
-        // Cut first: a connection that is closed opens only if there is something for it.
+        if (closed) return;
+        // The spare must not claim the first line while the primary is setting up.
         queue.push(pcm16);
-        for (const index of working) connections[index]!.sendAudio(pcm16);
+        for (const index of working) {
+          if (index === 0 || lines.length || !working.has(0)) connections[index]!.sendAudio(pcm16);
+        }
       },
       close,
     };
@@ -336,7 +363,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
     options: LiveOpenOptions,
     shared?: Utterances,
     connectNow = true,
-  ): LiveStream & { pump(): void; alive(): boolean } {
+  ): LiveStream & { pump(): void; wake(): void; alive(): boolean } {
       const { onEvent, onCost } = options;
       const translateModel = model.includes("translate");
       /** What the latest answer used, as Google counts it, until that answer is over. */
@@ -345,7 +372,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       let transcribed = 0;
       /** An answer is over, and what it used has not been told yet. */
       let owed = false;
-      let ws: WebSocket | null = null;
+      let ws: Connection | null = null;
       let ready = false;
       let closed = false;
       let failedConnects = 0;
@@ -513,16 +540,16 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
       /** Sends what there is of the first waiting utterance. */
       function pump(): void {
-        if (closed || answering || !ready || ws?.readyState !== WebSocket.OPEN) return;
+        if (closed || answering || !ready || !ws?.session) return;
         const next = utterances?.first();
         if (!next) return;
         if (!sentChunks) {
           owed = false;
-          ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+          ws.session.sendRealtimeInput({ activityStart: {} });
         }
         while (sentChunks < next.chunks.length) send(ws, next.chunks[sentChunks++]!);
         if (!next.ended) return;
-        ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+        ws.session.sendRealtimeInput({ activityEnd: {} });
         utterances!.shift();
         asked = next;
         sentChunks = 0;
@@ -530,16 +557,20 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         awaitAnswer();
       }
 
+      function wake(): void {
+        if (!closed && !ws && !answering && utterances?.first()) connect();
+      }
+
       function deliver(pcm16: Buffer): void {
         if (closed) return;
         if (utterances) {
           utterances.push(pcm16);
           // Google counts connections against a daily allowance, so none is opened to sit quiet.
-          if (!ws && !answering && utterances.first()) connect();
+          wake();
           return;
         }
         if (!ws) connect();
-        if (ready && ws?.readyState === WebSocket.OPEN) {
+        if (ready && !!ws?.session) {
           send(ws, pcm16);
           return;
         }
@@ -556,12 +587,13 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         const left = [...silent, ...(answering && asked && !silent.includes(asked) ? [asked] : []), ...(utterances?.rest() ?? [])];
         for (const u of left) u.retried = false;
         if (voiced) onEvent({ type: "retract" });
+        const unanswered = [...left.flatMap((u) => u.chunks), ...buffered];
         shutdown();
-        onEvent({ type: "failed", error, unanswered: [...left.flatMap((u) => u.chunks), ...buffered], left } as Failure);
+        onEvent({ type: "failed", error, unanswered, left } as Failure);
       }
 
       /** Forget the socket. The next audio frame opens a new one. */
-      function drop(sock: WebSocket, expected = false): void {
+      function drop(sock: Connection, expected = false): void {
         if (ws !== sock) return;
         charge();
         if (setupTimer) clearTimeout(setupTimer);
@@ -569,9 +601,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         const wasReady = ready;
         ws = null;
         ready = false;
-        sock.removeAllListeners();
-        sock.on("error", () => {});
-        sock.terminate();
+        sock.session?.close();
         leaving = false;
         // Lost before its end: ask the next connection. The caller holds a line until it is whole, so none of it was heard.
         const unanswered = answering && !complete && !asked?.retried ? asked : null;
@@ -606,7 +636,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
       function connect(): void {
         if (retryTimer) return;
-        const sock = new WebSocket(url, { headers: { "x-goog-api-key": opts.apiKey } });
+        const sock: Connection = {};
         ws = sock;
         ready = false;
         reached = false;
@@ -614,44 +644,46 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         setupTimer = setTimeout(() => drop(sock), setupTimeoutMs);
         setupTimer.unref?.();
 
-        sock.on("open", () => {
-          reached = true;
-          unreached = 0;
-          sock.send(JSON.stringify({ setup: setupFor(model, options) }));
-        });
-        sock.on("message", (data) => onMessage(sock, data.toString()));
-        sock.on("error", (err) => {
-          console.warn(`gemini-live: ${err.message}`);
-          drop(sock);
-        });
-        sock.on("close", (code, reason) => {
-          console.warn(`gemini-live: closed ${code} ${reason.toString().slice(0, 200)}`);
-          drop(sock);
-          // Trying again would only be refused again.
-          if (/exceeded your current quota/i.test(reason.toString())) fail("Gemini quota is used up.");
-        });
-      }
-
-      function send(sock: WebSocket, pcm: Buffer): void {
-        if (translateModel) onCost?.(liveTranslateCost(pcm.length / 32_000, 0));
-        sock.send(
-          JSON.stringify({
-            realtimeInput: {
-              audio: { data: pcm.toString("base64"), mimeType: "audio/pcm;rate=16000" },
+        // The SDK delivers setupComplete before its promise returns the writable session.
+        const early: LiveServerMessage[] = [];
+        void client.live.connect({
+          model,
+          config: setupFor(model, options),
+          callbacks: {
+            onopen() {
+              if (ws !== sock) return;
+              reached = true;
+              unreached = 0;
             },
-          }),
-        );
+            onmessage(msg) {
+              if (ws !== sock || closed) return;
+              if (sock.session) onMessage(sock, msg);
+              else early.push(msg);
+            },
+            // SDK errors can include the authenticated URL. Never log or forward them.
+            onerror: () => drop(sock),
+            onclose(event) {
+              if (ws !== sock || closed) return;
+              drop(sock);
+              if (/exceeded your current quota/i.test(event.reason)) fail("Gemini quota is used up.");
+            },
+          },
+        }).then(session => {
+          if (ws !== sock || closed) return session.close();
+          sock.session = session;
+          for (const msg of early) onMessage(sock, msg);
+        }).catch(() => drop(sock));
       }
 
-      function onMessage(sock: WebSocket, raw: string): void {
-        if (ws !== sock || closed) return;
-        let msg: any;
-        try {
-          msg = JSON.parse(raw);
-        } catch {
-          return;
-        }
+      function send(sock: Connection, pcm: Buffer): void {
+        if (translateModel) onCost?.(liveTranslateCost(pcm.length / 32_000, 0));
+        sock.session!.sendRealtimeInput({
+          audio: { data: pcm.toString("base64"), mimeType: "audio/pcm;rate=16000" },
+        });
+      }
 
+      function onMessage(sock: Connection, msg: LiveServerMessage): void {
+        if (ws !== sock || closed) return;
         if (msg.setupComplete) {
           if (setupTimer) clearTimeout(setupTimer);
           setupTimer = null;
@@ -774,14 +806,15 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         if (retryTimer) clearTimeout(retryTimer);
         stopWaiting();
         utterances?.clear();
+        buffered = [];
+        bufferedBytes = 0;
         nextSource = "";
         sourceText = "";
         translatedText = "";
         if (ws) {
-          ws.removeAllListeners();
-          ws.on("error", () => {});
-          ws.terminate();
+          const session = ws.session;
           ws = null;
+          session?.close();
         }
       }
 
@@ -791,7 +824,8 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
         sendAudio: deliver,
         close: shutdown,
         pump,
-        alive: () => ready && ws?.readyState === WebSocket.OPEN,
+        wake,
+        alive: () => ready && !!ws?.session,
       };
   }
 }

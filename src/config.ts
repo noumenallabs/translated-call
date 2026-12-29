@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { CUSTOMER_LANGS, DEFAULT_VOICES, LANGS, OWNER_LANGS, type Lang } from "./languages.ts";
 import { SARVAM_PLANS } from "./prices.ts";
+import { PREMIUM_MODEL } from "./engine-policy.ts";
 import type { Gender, Role } from "./prompt.ts";
 
 const GenderSchema = z.enum(["female", "male"]);
@@ -62,6 +63,7 @@ export const EnvSchema = z.object({
 });
 
 export type AppConfig = {
+  callLimits?: { inr?: number; usd?: number };
   port: number;
   storeConfigPath: string;
   store: StoreConfig;
@@ -155,6 +157,24 @@ export function loadSarvamConfig(env: NodeJS.ProcessEnv = process.env): AppConfi
   if (!config.sarvamApiKey) throw new Error("SARVAM_API_KEY is required for Sarvam calls.");
   if (config.port !== 8080) throw new Error("The Chrome extension requires PORT=8080.");
   return config;
+}
+
+/** The dual-engine desktop has explicit provider boundaries and a fixed Premium model. */
+export function loadEnginesConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const config = loadSarvamConfig(env);
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw Error("GEMINI_API_KEY is required for Premium.");
+  if (env.GEMINI_LIVE_MODEL?.trim() && env.GEMINI_LIVE_MODEL.trim() !== PREMIUM_MODEL) {
+    throw Error(`Premium requires GEMINI_LIVE_MODEL=${PREMIUM_MODEL}.`);
+  }
+  const limit = (key: string) => {
+    if (env[key] === undefined) return undefined;
+    const value = Number(env[key]);
+    if (!Number.isFinite(value) || value <= 0) throw Error(key + " must be a positive amount.");
+    return value;
+  };
+  const callLimits = { inr: limit("CALL_LIMIT_INR"), usd: limit("CALL_LIMIT_USD") };
+  return { ...config, callLimits, geminiLive: { apiKey, model: PREMIUM_MODEL }, sharesWithGoogle: true, promiseNothingKept: false };
 }
 
 /** Fill in the customer's name, or drop the gap cleanly when no name was given. */

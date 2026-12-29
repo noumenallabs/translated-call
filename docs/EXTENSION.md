@@ -1,5 +1,7 @@
 # Translation inside WhatsApp Web: how the parts fit
 
+For `npm run start:engines`, see the [two-engine desktop decisions](adr/README.md). This mode offers Economy with local recognition and translation plus Sarvam voice, and Premium with Gemini Live 1. Its provider and spending policies differ from the original deployment.
+
 The owner starts a call in WhatsApp Web. A small popup shows on the call with a voice animation, an on/off
 toggle, a settings sheet, subtitles and a conversation panel. Everything else happens in the background. There is no separate website.
 

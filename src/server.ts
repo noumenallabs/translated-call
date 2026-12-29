@@ -5,8 +5,9 @@ import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 import { sarvamTranslators } from "./candidates/sarvam.ts";
-import { loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
+import { loadEnginesConfig, loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
 import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
+import { PREMIUM_MODEL } from "./engine-policy.ts";
 import {
   CallSession,
   SARVAM_MODEL,
@@ -169,6 +170,7 @@ export type VendorBundle = {
   live?: LiveTranslator;
   /** False when stt and translator are absent and only `live` translates. */
   pipeline?: boolean;
+  tiers?: boolean;
   /** Models in the popup's list that can't be chosen with the keys given. */
   noKey?: string[];
 };
@@ -346,6 +348,8 @@ export function createGatewayServer(
       translator: vendors.translator,
       live: vendors.live,
       pipeline: vendors.pipeline,
+      tiers: vendors.tiers,
+      callLimits: config.callLimits,
       sharesWithGoogle: seat.sharesWithGoogle,
       metricsDir: seat.metricsDir || undefined,
       promiseNothingKept: config.promiseNothingKept,
@@ -365,6 +369,7 @@ export function createGatewayServer(
       storeId: seat.store.storeId,
       version: config.version,
       pair: seat.store.pair,
+      ...(vendors.tiers && { tiers: true }),
       ...(vendors.noKey?.length && { noKey: vendors.noKey }),
       ...(vendors.pipeline === false && {
         unavailable: CUSTOMER_LANGS.filter((lang) => !vendors.live!.supports("en", lang)),
@@ -403,6 +408,11 @@ export function createGatewayServer(
 
       const message = seat.allow ? seat.allow(parsed.data as ClientMessage) : (parsed.data as ClientMessage);
       if (!message) return;
+      if (vendors.tiers && message.type === "call.start" &&
+          [...activeCallSessions].some(other => other !== session && other.getState().callActive)) {
+        safeSendWs(ws, { type: "notice", level: "error", code: "call_busy", message: "Another call is active." });
+        return;
+      }
       if (parsed.data.type === "client.debug") {
         writeDebug(seat.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats(), heard: heardStats } });
         audioStats = newAudioStats();
@@ -461,15 +471,31 @@ export function createGatewayServer(
 
 async function main(): Promise<void> {
   const sarvamOnly = process.argv.includes("--sarvam-only");
-  const hybrid = process.argv.includes("--hybrid");
-  if (sarvamOnly && hybrid) throw Error("Choose one of --sarvam-only and --hybrid.");
-  const config = sarvamOnly || hybrid ? loadSarvamConfig() : loadConfig();
-  const local = hybrid ? await (await import("./hybrid.ts")).hybridVendors(
-    process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || "cache/hybrid/venv/bin/python",
-    createSarvamTtsProvider({ apiKey: config.sarvamApiKey!, health: createAccountHealth() }),
-    config.translatorTimeoutMs, process.env.LOCAL_PHRASE_IDS,
-  ) : undefined;
-  const gateway = createGatewayServer({ config, vendors: local?.vendors });
+  const tiers = process.argv.includes("--engines");
+  const hybrid = tiers || process.argv.includes("--hybrid");
+  if ((sarvamOnly && hybrid) || (tiers && process.argv.includes("--hybrid"))) {
+    throw Error("Choose one of --sarvam-only, --hybrid and --engines.");
+  }
+  const config = tiers ? loadEnginesConfig() : sarvamOnly || hybrid ? loadSarvamConfig() : loadConfig();
+  const local = hybrid ? await (async () => {
+    if (!config.sarvamApiKey) throw Error("SARVAM_API_KEY is required for local calls.");
+    return (await import("./hybrid.ts")).hybridVendors(
+      process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || "cache/hybrid/venv/bin/python",
+      createSarvamTtsProvider({ apiKey: config.sarvamApiKey, health: createAccountHealth() }),
+      config.translatorTimeoutMs, process.env.LOCAL_PHRASE_IDS,
+    );
+  })() : undefined;
+  let vendors: VendorBundle | undefined = local?.vendors;
+  if (tiers) {
+    if (!local || !config.geminiLive) throw Error("Both local and Premium providers are required for dual-engine calls.");
+    vendors = {
+      ...local.vendors,
+      tiers: true,
+      live: createGeminiLiveTranslator({ ...config.geminiLive, allowModelFallback: false }),
+      noKey: GEMINI_LIVE_MODELS.filter(model => model !== PREMIUM_MODEL),
+    };
+  }
+  const gateway = createGatewayServer({ config, vendors });
   if (local) process.once("exit", local.close);
   const { port } = await gateway.start();
 
@@ -491,6 +517,7 @@ async function main(): Promise<void> {
     JSON.stringify({
       event: "server_started",
       sarvamOnly,
+      tiers,
       hybrid,
       port,
       storeId: gateway.config.store.storeId,
