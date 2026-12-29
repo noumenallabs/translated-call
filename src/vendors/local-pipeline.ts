@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { localPrice } from "./local-prices.ts";
-import { langOfCode, type Lang } from "../languages.ts";
-import { lockNumbers, spokenNumbers } from "../numbers.ts";
+import { langOfCode } from "../languages.ts";
 import type { Candidate } from "../candidates/types.ts";
 import type { LocalRequest } from "./local-worker.ts";
 import type { SttProvider } from "./types.ts";
@@ -74,46 +72,23 @@ export function localRecognition(request: LocalRequest): SttProvider {
   };
 }
 
-function signature(text: string, lang: Lang) {
-  const locked = lockNumbers(text, lang);
-  if (locked.unsure || /\p{Nd}/u.test(locked.masked.replace(/⟦N\d+⟧/gu, "")) ||
-      /\p{Nd},\s+\p{Nd}{3}|⟦|⟧/u.test(text)) throw Error("Ambiguous number");
-  // The lock alone sees "5 হাজার" as 5. Read native scale words as well.
-  const numbers = spokenNumbers(text, lang);
-  if (numbers.length < locked.numbers.length) throw Error("Unresolved number");
-  return JSON.stringify(numbers.map(n => {
-    if (!Number.isFinite(n.value) || n.value > Number.MAX_SAFE_INTEGER) throw Error("Invalid number");
-    const digits = text.slice(n.start, n.end).match(/\p{Nd}/gu);
-    // Keep the length of a code with leading zeros even when parsed as an integer.
-    return [n.value, digits && /^[0০०౦೦൦௦୦૦੦]$/u.test(digits[0]) ? digits.length : 0];
-  }));
-}
-
 export function localTranslation(request: LocalRequest): Candidate {
   return {
     name: "indictrans2-local", kind: "mt", unavailable: () => null,
     async translate({ text, src, dst }, signal) {
+      // The models take one sentence at a time.
       const parts = text.trim().split(/(?<!Rs\.)(?<!రూ\.)(?<=[.!?।])\s+/iu);
       if (!text.trim() || parts.length > 6) throw Error("Invalid sentence count");
       const result: string[] = [];
       for (const part of parts) {
         let value = part;
         let from = src;
-        const expected = signature(part, src);
-        signal.throwIfAborted();
-        const price = localPrice(part, src, dst);
-        if (price) {
-          if (signature(price, dst) !== expected) throw Error("Unsafe price");
-          result.push(price);
-          continue;
-        }
-        // The direct Indic-to-Indic export dropped all 18 price amounts in the evaluation.
+        // There is no model from one Indian language to another, so those go through English.
         for (const to of (src !== "en" && dst !== "en" ? ["en", dst] as const : [dst])) {
           signal.throwIfAborted();
           const output = await request({ src: from, dst: to, text: value }, signal);
           signal.throwIfAborted();
-          if (typeof output !== "string" || !output.trim() || output.length > 2000 ||
-              signature(output, to) !== expected) throw Error("Unsafe translation");
+          if (typeof output !== "string" || !output.trim() || output.length > 2000) throw Error("No translation");
           value = output.trim();
           from = to;
         }

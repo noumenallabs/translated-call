@@ -1,3 +1,4 @@
+import type { ComputerReport } from "./computer.ts";
 import { randomUUID } from "node:crypto";
 import { PREMIUM_MODEL } from "./engine-policy.ts";
 import {
@@ -75,7 +76,10 @@ export type ServerEvent =
       /** Models that can't be chosen with the keys given. */
       noKey?: string[];
       tiers?: boolean;
+      /** Translation runs on the owner's computer, which can be asked how it is doing. */
+      local?: boolean;
     }
+  | ({ type: "computer.status" } & ComputerReport)
   | {
       type: "state";
       callId?: string;

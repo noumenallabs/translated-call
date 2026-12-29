@@ -23,6 +23,9 @@ export function localWorker(kind: "recognition" | "translation", root: string, p
   let serial = 0;
   let stopped = false;
   let ready = false;
+  let usage = { memory: 0, cpuSeconds: 0 };
+  let sentAt = 0;
+  let lastMs = 0;
   let resolveReady!: () => void;
   let rejectReady!: (error: Error) => void;
   const started = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
@@ -45,6 +48,7 @@ export function localWorker(kind: "recognition" | "translation", root: string, p
         continue;
       }
       timer = setTimeout(close, 15_000);
+      sentAt = performance.now();
       child.stdin.write(JSON.stringify({ ...current.data, id: current.id }) + "\n");
       return;
     }
@@ -56,13 +60,20 @@ export function localWorker(kind: "recognition" | "translation", root: string, p
     try {
       const msg = JSON.parse(line);
       clearTimeout(timer);
+      if (msg.usage) usage = msg.usage;
       if (!ready && msg.ready === true) {
         ready = true;
         resolveReady();
       } else {
         if (!current || msg.id !== current.id) return close();
         if (msg.failed || current.signal?.aborted) current.reject(failure);
-        else current.resolve(msg.result);
+        else {
+          // How long a line took: the reply that carries one, not the replies to single audio frames.
+          if (typeof msg.result === "string" || (Array.isArray(msg.result) && msg.result.some((e: { type?: string }) => e?.type === "final"))) {
+            lastMs = performance.now() - sentAt;
+          }
+          current.resolve(msg.result);
+        }
         current = undefined;
       }
       pump();
@@ -73,5 +84,5 @@ export function localWorker(kind: "recognition" | "translation", root: string, p
     queue.push({ id: ++serial, data, signal, resolve, reject });
     pump();
   });
-  return { started, request, close };
+  return { started, request, close, usage: () => usage, lastMs: () => lastMs };
 }

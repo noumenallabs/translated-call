@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { computerReport } from "./computer.ts";
 import { createTranslator } from "./vendors/translator.ts";
 import { localRecognition, localTranslation } from "./vendors/local-pipeline.ts";
 import { localWorker } from "./vendors/local-worker.ts";
@@ -17,6 +18,7 @@ export async function hybridVendors(root: string, python: string, voice: TtsProv
     return {
       close,
       vendors: {
+        computer: computerReport(resolve(root), [speech, translation]),
         stt: localRecognition(speech.request),
         translator: createTranslator({ primary: localTranslation(translation.request), timeoutMs }),
         tts: clips ? withLocalPhrases(voice, "cache/local-phrases", clips) : voice,

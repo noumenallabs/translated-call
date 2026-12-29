@@ -25,6 +25,19 @@ const BACKUP_MODEL = 'gemini-live-1';
   /** Sarvam's part in rupees and Gemini's in dollars, as each is billed. */
   const money = ({ inr, usd }) =>
     [inr > 0 && `₹${inr.toFixed(2)}`, usd > 0 && `~$${usd.toFixed(usd < 1 ? 3 : 2)}`].filter(Boolean).join(' + ');
+  const gb = (bytes) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  const mb = (bytes) => bytes >= 1024 ** 3 ? gb(bytes) : `${Math.round(bytes / 1024 ** 2)} MB`;
+  /** How this computer is doing, in the words of the row and of its own view. */
+  const health = ({ slow, lineMs }) => slow ? 'Busy. Translation is slow' : lineMs ? `Running well · about ${(lineMs / 1000).toFixed(1)} s a line` : 'Ready';
+  function computerStats({ memory, cpu, disk, downloads }) {
+    const row = (name, value, under = '') => `<div class="stat"><span>${name}${under && `<small>${under}</small>`}</span><em>${value}</em></div>`;
+    const meter = (name, value, share) => `${row(name, value)}<div class="meter" aria-hidden="true"><i style="width:${Math.max(1, Math.min(100, share)).toFixed(0)}%"></i></div>`;
+    const missing = downloads.filter((d) => !d.bytes).map((d) => d.name);
+    return meter('Memory', `${(memory.used / 1024 ** 3).toFixed(1)} of ${Math.round(memory.total / 1024 ** 3)} GB`, memory.used / memory.total * 100)
+      + meter('Processor', `${cpu}%`, cpu)
+      + meter('Disk', `${gb(disk.used)} · ${Math.round(disk.free / 1024 ** 3)} GB free`, disk.used / (disk.used + disk.free) * 100)
+      + row('Downloaded', missing.length ? 'Not all' : 'All ✓', downloads.map((d) => `${d.name} ${mb(d.bytes)}`).join(', '));
+  }
   const nameOf = (list, code) => list.find(([c]) => c === code)?.[1] ?? '';
 
   // Colours are WhatsApp's dark call screen, which is dark in both themes.
@@ -103,6 +116,14 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
 .item:focus{filter:brightness(1.3)}
 .chips .item:hover:not([aria-disabled=true]):not([aria-checked=true]){background:#3a4141}
 hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
+.pc{display:flex;align-items:center;justify-content:space-between;gap:12px;border-radius:8px}
+.pc small,.stat small{display:block;font-size:12.5px;line-height:17px;color:#a3adaf}
+.stat{display:flex;justify-content:space-between;gap:12px;margin-bottom:6px}
+.stat em{font-style:normal;white-space:nowrap;font-variant-numeric:tabular-nums;color:#c3ced0}
+.meter{height:6px;border-radius:3px;background:#1d3a2e;overflow:hidden;margin-bottom:12px}
+.meter i{display:block;height:100%;border-radius:3px;background:#21c063}
+.slow .meter{background:#3d3320}
+.slow .meter i{background:#ffd279}
 .short{padding:10px;gap:6px}
 .short .chips{gap:4px;margin-top:4px}
 .short .chips .item{height:28px;font-size:13px}
@@ -193,6 +214,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
     let state = { on: false, status: 'off', problem: null, customerLang: 'hi', ownerLang: 'en', voice: 'female', backup: false };
     let spot = null; // where the pill's bottom centre goes, or null while it must not show
     let menu = null;
+    let computerOpen = false; // the settings are showing "This computer"
     let focusBefore = null;
 
     // --- voice animation ---
@@ -346,6 +368,24 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
 
     // --- settings ---
     function openMenu() {
+      focusBefore = shadow.activeElement ?? doc.activeElement;
+      menu = doc.createElement('div');
+      menu.className = 'menu';
+      menu.setAttribute('role', 'menu');
+      fillMenu();
+      root.prepend(menu);
+      lang.setAttribute('aria-expanded', 'true');
+      layout();
+      (menu.querySelector('[aria-checked=true]') ?? menu.querySelector('.item')).focus();
+    }
+    /** The settings, or "This computer" in their place. */
+    function fillMenu() {
+      if (computerOpen && state.computer) {
+        menu.setAttribute('aria-label', 'This computer');
+        menu.innerHTML = `<button class="item pc" role="menuitem" tabindex="-1" data-key="computer" data-code="back"><span>‹ This computer<small class="health"></small></span></button><div class="stats"></div>`;
+        return drawComputer();
+      }
+      computerOpen = false;
       const item = (key, code, label, current, why = '') =>
         `<button class="item" role="menuitemradio" tabindex="-1" aria-checked="${current}"${why ? ` aria-disabled="true" aria-label="${label}, ${why.toLowerCase()}" title="${why}"` : ''} data-key="${key}" data-code="${code}">${label}</button>`;
       const choice = (key, title, list) => `<div class="seg" role="group" aria-label="${title}"><span aria-hidden="true">${title}</span><div>${list.map(([code, name]) =>
@@ -359,23 +399,27 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
         ? (premium ? 'Experimental. Audio goes to Google.' : 'Experimental. Premium sends audio to Google.')
         : 'This call only. Costs over twice as much.';
       const backup = !two ? '' : `<hr><button class="item backup" role="menuitemcheckbox" tabindex="-1" aria-checked="${state.backup && !odia}"${odia ? ' aria-disabled="true"' : ''} data-key="backup" data-code="backup"><span>${label}<small>${odia ? 'Not for Odia.' : detail}</small></span><i aria-hidden="true"></i></button>`;
-      menu = doc.createElement('div');
-      menu.className = 'menu';
-      menu.setAttribute('role', 'menu');
       menu.setAttribute('aria-label', 'Languages and voice');
+      const computer = !state.computer ? '' : `<hr><button class="item pc" role="menuitem" tabindex="-1" data-key="computer" data-code="open"><span>This computer<small class="health">${health(state.computer)}</small></span><span aria-hidden="true">›</span></button>`;
+      menu.classList.remove('slow');
       menu.innerHTML = `<div role="group" aria-label="Customer speaks"><div class="head" aria-hidden="true">Customer speaks</div><div class="chips">${CUSTOMER_LANGS.map(([code, name]) =>
         item('customerLang', code, name, code === state.customerLang, premium && code === 'od' ? 'Switch to Economy first' : state.unavailable?.includes(code) ? 'Not available' : '')).join('')}</div></div>
-<hr>${choice('ownerLang', 'You speak', OWNER_LANGS)}${choice('voice', 'Your voice', VOICES)}${backup}`;
-      focusBefore = shadow.activeElement ?? doc.activeElement;
-      root.prepend(menu);
-      lang.setAttribute('aria-expanded', 'true');
-      layout();
-      (menu.querySelector('[aria-checked=true]') ?? menu.querySelector('.item')).focus();
+<hr>${choice('ownerLang', 'You speak', OWNER_LANGS)}${choice('voice', 'Your voice', VOICES)}${backup}${computer}`;
+    }
+    /** The figures change while they are looked at, and the focus stays where it is. */
+    function drawComputer() {
+      if (!menu || !state.computer) return;
+      menu.querySelector('.health').textContent = health(state.computer);
+      const stats = menu.querySelector('.stats');
+      if (!stats) return;
+      menu.classList.toggle('slow', !!state.computer.slow);
+      stats.innerHTML = computerStats(state.computer);
     }
     function closeMenu(giveFocusBack = false) {
       if (!menu) return;
       menu.remove();
       menu = null;
+      computerOpen = false;
       lang.setAttribute('aria-expanded', 'false');
       layout();
       if (giveFocusBack) focusBefore?.focus?.({ preventScroll: true });
@@ -387,6 +431,12 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
       if (item) {
         if (item.getAttribute('aria-disabled') === 'true') return;
         const { key, code } = item.dataset;
+        if (key === 'computer') {
+          computerOpen = code === 'open';
+          fillMenu();
+          layout();
+          return menu.querySelector(computerOpen ? '.pc' : '[data-code=open]')?.focus({ preventScroll: true });
+        }
         closeMenu(true);
         if (key === 'backup') onSet({ backup: !state.backup });
         else if (state[key] !== code) onSet({ [key]: code });
@@ -497,6 +547,11 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
       lang.setAttribute('aria-label', `${state.problem ? `${state.problem}. ` : ''}Languages: ${customer} and ${own}`);
       if ($('.sr').textContent !== (state.problem ?? '')) $('.sr').textContent = state.problem ?? '';
       drawStatus();
+      if (menu && next.computer !== undefined) {
+        // It went away with the connection: back to the settings.
+        if (computerOpen && !state.computer) fillMenu();
+        else drawComputer();
+      }
       layout();
       animate();
     }
