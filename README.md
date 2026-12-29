@@ -13,6 +13,7 @@ run `npm ci` and `npm start`, load the `extension` folder in Chrome, and try it 
 
 See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer calls.
 Compare [speech costs and provider tradeoffs](docs/LOW-COST-SPEECH.md) offline with `npm run speech:compare`.
+The experimental [hybrid gateway](docs/HYBRID.md) runs recognition and translation locally and uses Bulbul for new speech.
 
 ## Before real calls
 

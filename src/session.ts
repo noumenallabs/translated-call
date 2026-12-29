@@ -632,7 +632,7 @@ export class CallSession {
     const stream = this.stt.openStream({
       direction,
       languageCode,
-      onCost: this.streamCounter("speech", "sarvam-stt", direction),
+      onCost: this.streamCounter("speech", this.stt.name ?? "sarvam-stt", direction),
       onEvent: (ev: SttEvent) => {
         if (this.callGen === gen) void this.handleSttEvent(ev);
       },
@@ -1324,6 +1324,8 @@ export class CallSession {
 
   /** Drops every line that waits, is being translated or is being spoken. */
   private dropLines(): void {
+    this.stylistStream?.reset?.();
+    this.shopperStream?.reset?.();
     this.voiceGen += 1;
     this.sound = {};
     for (const ctrl of this.activeTtsAborts) {

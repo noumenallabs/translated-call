@@ -461,14 +461,37 @@ export function createGatewayServer(
 
 async function main(): Promise<void> {
   const sarvamOnly = process.argv.includes("--sarvam-only");
-  const gateway = createGatewayServer({ config: sarvamOnly ? loadSarvamConfig() : loadConfig() });
+  const hybrid = process.argv.includes("--hybrid");
+  if (sarvamOnly && hybrid) throw Error("Choose one of --sarvam-only and --hybrid.");
+  const config = sarvamOnly || hybrid ? loadSarvamConfig() : loadConfig();
+  const local = hybrid ? await (await import("./hybrid.ts")).hybridVendors(
+    process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || "cache/hybrid/venv/bin/python",
+    createSarvamTtsProvider({ apiKey: config.sarvamApiKey!, health: createAccountHealth() }),
+    config.translatorTimeoutMs, process.env.LOCAL_PHRASE_IDS,
+  ) : undefined;
+  const gateway = createGatewayServer({ config, vendors: local?.vendors });
+  if (local) process.once("exit", local.close);
   const { port } = await gateway.start();
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(JSON.stringify({ event: "server_stopping", signal }));
+    local?.close();
+    await gateway.close();
+    if (!local) process.exit(0);
+  };
+
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
 
   // Privacy: never log keys, transcripts or names.
   console.log(
     JSON.stringify({
       event: "server_started",
       sarvamOnly,
+      hybrid,
       port,
       storeId: gateway.config.store.storeId,
       mockMode: gateway.config.mockMode,
@@ -476,18 +499,6 @@ async function main(): Promise<void> {
     }),
   );
   console.log("Call translation is running. Leave this window open while you make calls.");
-
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(JSON.stringify({ event: "server_stopping", signal }));
-    await gateway.close();
-    process.exit(0);
-  };
-
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
 }
 
 /** Whether this file was started, also through a linked folder: without that it would end at once and say nothing. */

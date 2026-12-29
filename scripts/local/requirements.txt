@@ -1,0 +1,6 @@
+indic-nlp-library-itt==0.1.1
+indictranstoolkit==1.1.1
+numpy==2.5.5
+onnxruntime==1.32.0
+tokenizers==0.22.2
+transformers==4.57.6
