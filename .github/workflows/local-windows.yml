@@ -32,3 +32,19 @@ jobs:
       - run: npm ci
       - run: npm run setup:local -- --yes
       - run: npm run check:hybrid
+      # A shop computer has no compilers. These two are the only parts that need one, so they are built here.
+      - run: |
+          mkdir cache/prebuilt
+          cp cache/hybrid/libtinyasr.so cache/prebuilt/
+          python -m pip wheel --no-deps indictranstoolkit==1.1.1 -w cache/prebuilt
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: local-windows-prebuilt
+          path: cache/prebuilt
+          retention-days: 30
+      # And the same again with them, as a computer without compilers would. pip may not build anything.
+      - run: rm -rf cache/hybrid && npm run setup:local -- --yes && npm run check:hybrid
+        shell: bash
+        env:
+          PIP_ONLY_BINARY: indictranstoolkit

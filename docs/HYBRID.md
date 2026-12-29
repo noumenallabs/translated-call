@@ -8,7 +8,7 @@ The normal server and hosted service keep their existing behavior. The extension
 
 ## Setup and verification
 
-Tested on x86-64 Linux, Node 24, Python 3.12 and Rust 1.101. Use an environment with rustc (2024 edition), a C linker and Python venv. Run at the repository root. Setup downloads pinned public runtime sources and model assets, verifies their SHA-256 digests and compiles the native library under the ignored cache/hybrid directory. Supply chain review and license compliance remain the operator's responsibility.
+Tested on x86-64 Linux (Node 24, Python 3.12, Rust 1.101) and, by the "Local mode on Windows" workflow, on a Windows Server runner. Use an environment with rustc (2024 edition), a C linker and Python venv. Run at the repository root. Setup downloads pinned public runtime sources and model assets, verifies their SHA-256 digests and compiles the native library under the ignored cache/hybrid directory. Supply chain review and license compliance remain the operator's responsibility.
 
 ```sh
 npm ci
@@ -17,6 +17,8 @@ npm run check:hybrid
 ```
 
 `setup:local` shows the requirements beside what the computer has (8 GB of memory, 4 cores, 3 GB of free disk, Python 3.12 and rustc) and downloads about 1.1 GB only after a yes. A computer short of any of them is told so and nothing is downloaded. `--yes` skips the question. The three hardware figures are estimates in `src/computer.ts`, not yet tried on a modest computer. `PYTHON` chooses the Python to build with.
+
+On a computer without compilers, put the workflow's `local-windows-prebuilt` files in `cache/prebuilt` first. Setup then needs neither rustc nor the C++ build tools, only Python 3.12. Without them, Windows needs both.
 
 ## This computer
 
