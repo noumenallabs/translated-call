@@ -2,16 +2,26 @@
 import json
 import sys
 
+import psutil
+
 if sys.argv[2] == "recognition":
     from recognition import handle
 else:
     from translation import handle
 
-print('{"ready":true}', flush=True)
+process = psutil.Process()
+
+
+def usage():
+    cpu = process.cpu_times()
+    return {"memory": process.memory_info().rss, "cpuSeconds": cpu.user + cpu.system}
+
+
+print(json.dumps({"ready": True, "usage": usage()}), flush=True)
 for line in sys.stdin:
     request = json.loads(line)
     try:
         response = {"result": handle(request)}
     except Exception:
         response = {"failed": True}
-    print(json.dumps({"id": request["id"], **response}, ensure_ascii=False), flush=True)
+    print(json.dumps({"id": request["id"], "usage": usage(), **response}, ensure_ascii=False), flush=True)

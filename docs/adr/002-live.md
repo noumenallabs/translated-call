@@ -10,4 +10,4 @@ Premium uses the same direct WebSocket adapter as the backup translator (`src/ve
 
 A second connection per direction may open once the first has taken its utterance and another is queued, so a direction can use two sessions. Check account concurrency and cost before use. Premium disables separate back-translation and synthetic greetings.
 
-The interpreter can still respond to a request, miss a price or change a negation. The Economy number checks do not apply to direct speech.
+The interpreter can still respond to a request, miss a price or change a negation. Neither mode checks numbers.

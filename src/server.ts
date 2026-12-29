@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
+import type { ComputerReport } from "./computer.ts";
 import { sarvamTranslators } from "./candidates/sarvam.ts";
 import { loadEnginesConfig, loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
 import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
@@ -140,6 +141,8 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("call.greeting_done") }),
   z.object({ type: z.literal("call.captions"), on: z.boolean() }),
   z.object({ type: z.literal("call.repeat") }),
+  // Asked for by the popup where translation runs on this computer.
+  z.object({ type: z.literal("computer.status") }),
   z.object({ type: z.literal("call.pause"), paused: z.boolean().optional() }),
   z.object({ type: z.literal("call.stop_voice") }),
   z.object({ type: z.literal("call.end") }),
@@ -172,6 +175,8 @@ export type VendorBundle = {
   tiers?: boolean;
   /** Models in the popup's list that can't be chosen with the keys given. */
   noKey?: string[];
+  /** Only where translation runs on this computer: what it is using of it. */
+  computer?: () => ComputerReport;
 };
 
 /** What one connection works with. On the owner's computer there is one for all; a hosted server has one per client. */
@@ -368,6 +373,7 @@ export function createGatewayServer(
       version: config.version,
       pair: seat.store.pair,
       ...(vendors.tiers && { tiers: true }),
+      ...(vendors.computer && { local: true }),
       ...(vendors.noKey?.length && { noKey: vendors.noKey }),
       ...(vendors.pipeline === false && {
         unavailable: CUSTOMER_LANGS.filter((lang) => !vendors.live!.supports("en", lang)),
@@ -401,6 +407,11 @@ export function createGatewayServer(
           code: "invalid_message",
           message: "Unsupported or malformed message.",
         });
+        return;
+      }
+
+      if (parsed.data.type === "computer.status") {
+        if (vendors.computer) safeSendWs(ws, { type: "computer.status", ...vendors.computer() });
         return;
       }
 
@@ -478,7 +489,7 @@ async function main(): Promise<void> {
   const local = hybrid ? await (async () => {
     if (!config.sarvamApiKey) throw Error("SARVAM_API_KEY is required for local calls.");
     return (await import("./hybrid.ts")).hybridVendors(
-      process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || "cache/hybrid/venv/bin/python",
+      process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || (process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python"),
       createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
       config.translatorTimeoutMs, process.env.LOCAL_PHRASE_IDS,
     );

@@ -20,8 +20,8 @@ Compare [speech costs and provider tradeoffs](docs/LOW-COST-SPEECH.md) offline w
 them, and nobody should use them on a customer call yet. `npm start` does not load them.
 
 The [hybrid gateway](docs/HYBRID.md) runs recognition and translation locally and uses Bulbul for new speech. The
-[two-engine mode](docs/adr/README.md) adds Gemini Live 1 as a Premium choice. Both hold back lines that fail a number
-check and can reword price statements. The speech recognizer they use, TinyASR, is GPL-3.0-or-later. It is not in this
+[two-engine mode](docs/adr/README.md) adds Gemini Live 1 as a Premium choice. What the local models return is spoken as it is, like
+the online translation: a wrong or missing price is not caught. The speech recognizer they use, TinyASR, is GPL-3.0-or-later. It is not in this
 repository or in the npm packages: `scripts/local/setup.py` downloads it. Review its terms before giving anyone a copy
 that includes it. See the [release checks](docs/adr/005-release.md) first.
 
