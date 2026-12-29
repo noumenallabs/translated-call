@@ -53,3 +53,19 @@ For the first offline prototype, load one pinned voice model on the owner's comp
 | [Kenpath Svara INT4](https://huggingface.co/kenpath/svara-tts-v1-openvino-int4) · [Space](https://huggingface.co/spaces/kenpath/svara-tts) | Local synthesis including Indian English and Telugu, excluding Odia | Verify base-model rights, memory and time to first sound on target machines |
 | [IndicConformer 120M ONNX](https://huggingface.co/sulabhkatiyar/indicconformer-120m-onnx) · [AI4Bharat Space](https://huggingface.co/spaces/ai4bharat/indic-conformer) | Per-language recognition, about 470 MB each, covers all customer languages and Telugu | Batch inference needs endpointing. English needs a separate route. Check model and source licenses |
 | [IndicTrans2 English to Indic](https://huggingface.co/ai4bharat/indictrans2-en-indic-dist-200M), [reverse](https://huggingface.co/ai4bharat/indictrans2-indic-en-dist-200M), [Indic to Indic](https://huggingface.co/ai4bharat/indictrans2-indic-indic-dist-320M) | Offline translation including direct Telugu pairs | Check access terms, number preservation and loss of conversational context |
+
+## Opt-in hybrid playback on the owner's computer
+
+The local Sarvam gateway can play reviewed recordings of hello, thank you and the two nameless Sarvam greeting variants. Each variant uses the default gender selection and pace. This avoids a synthesis request on a hit. Sarvam still handles recognition, translation and other speech. Hosted servers and mock calls are unchanged. A local voice may sound different from the Sarvam voice.
+
+1. In a Python environment with NumPy and ONNX Runtime, put the reviewed Indic Tiny TTS Python package on PYTHONPATH. The evaluation used Python 3.12 and the package from the Odia repository linked above. Keep the matching model folder (for example, indic-tiny-tts-odia with config.json and onnx/) under a local model parent directory. Use reviewed revisions and retain the required model and data attribution.
+2. From the project root, run the offline generator. Substitute ta, ml or bn for od as needed.
+
+   ```sh
+   node scripts/render-phrases.ts od /path/to/model-parent
+   ```
+
+3. The command writes WAVs to the ignored cache/local-phrases directory. It prints each file ID alongside the intended voice, pace and script. Have a native speaker check each recording for clarity, completeness and correct privacy wording. Approve individual clips by adding their comma-separated IDs to LOCAL_PHRASE_IDS in the local .env file and restarting the server. Leave it empty to disable local playback.
+4. Check the voice service in request metrics. Local playback appears as indic-tiny-local with zero provider cost. At startup a missing, altered or invalid recording leaves that phrase on the usual billable path. Changes to the text, voice ID, language or pace also require a new review. An interrupted clip never triggers a second voice request.
+
+No customer audio or names are used to build this pack. The generator runs separately from calls. Live playback requires neither Python nor model weights. Savings depend on exact matches and exclude the initial preparation cost.

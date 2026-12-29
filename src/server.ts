@@ -18,7 +18,8 @@ import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import type { SttEvent } from "./vendors/types.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
-import { createSarvamTtsProvider } from "./vendors/sarvam-tts.ts";
+import { withLocalPhrases } from "./vendors/local-phrases.ts";
+import { createSarvamTtsProvider, DEFAULT_TTS_MODEL } from "./vendors/sarvam-tts.ts";
 import { createAccountHealth } from "./vendors/health.ts";
 import { createTranslator } from "./vendors/translator.ts";
 import type {
@@ -284,6 +285,10 @@ export function createGatewayServer(
   const { hosted } = opts;
   // A hosted server makes these per client, when their key has been checked.
   const own = hosted ? null : (opts.vendors ?? buildDefaultVendors(config));
+  const approved = process.env.LOCAL_PHRASE_IDS;
+  if (own && !opts.vendors && !config.mockMode && own.tts.name === DEFAULT_TTS_MODEL && approved) {
+    own.tts = withLocalPhrases(own.tts, "cache/local-phrases", approved);
+  }
 
   const activeCallSessions = new Set<CallSession>();
   const activeSockets = new Set<WebSocket>();

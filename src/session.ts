@@ -2264,6 +2264,7 @@ export class CallSession {
     const abort = new AbortController();
     this.activeTtsAborts.add(abort);
     const languageCode = SARVAM_CODE[opts.lang];
+    let voiceService = this.tts.name ?? "voice";
     const cachedChunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }> = [];
     let totalSamples = 0;
     let sampleRate = 24000;
@@ -2291,6 +2292,7 @@ export class CallSession {
       const stream: AsyncIterable<TtsChunk> = withTimeouts(
         () =>
           this.tts.synthesize({
+            onLocalPlayback: () => { voiceService = "indic-tiny-local"; },
             text: opts.text,
             languageCode,
             voice: opts.voice,
@@ -2385,7 +2387,7 @@ export class CallSession {
       return false;
     } finally {
       if (outcome !== "skipped") appendRequest(this.metricsDir ?? "", {
-        callId, stage: "voice", service: this.tts.name ?? "voice", direction: opts.direction, outcome,
+        callId, stage: "voice", service: voiceService, direction: opts.direction, outcome,
         ms: this.now() - askedAt, letters: [...opts.text].length, ...spent,
       });
       this.activeTtsAborts.delete(abort);

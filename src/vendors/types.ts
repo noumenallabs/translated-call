@@ -45,6 +45,7 @@ export type TtsProvider = {
   /** The model or service, for the request records. */
   name?: string;
   synthesize(opts: {
+    onLocalPlayback?: () => void;
     text: string;
     languageCode: string;
     voice: string;
