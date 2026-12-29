@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { PREMIUM_MODEL } from "./engine-policy.ts";
 import {
   getPaceForListener,
   getVoiceForLang,
@@ -73,6 +74,7 @@ export type ServerEvent =
       unavailable?: CustomerLang[];
       /** Models that can't be chosen with the keys given. */
       noKey?: string[];
+      tiers?: boolean;
     }
   | {
       type: "state";
@@ -159,6 +161,7 @@ export type ClientMessage =
   | {
       type: "call.start";
       captions?: boolean;
+      audioStreamId?: string;
       parentCallId?: string;
       shopperName?: string;
       shopperGender?: Gender;
@@ -175,7 +178,7 @@ export type ClientMessage =
   | { type: "call.stop_voice" }
   | { type: "call.end" }
   | { type: "call.duck_original"; enabled: boolean }
-  /** The popup's subtitles are shown: also send `turn.back` for the owner's lines. */
+  /** Reverse translation is enabled: also send `turn.back` for the owner's lines. */
   | { type: "call.captions"; on: boolean }
   | {
       type: "audio.chunk";
@@ -204,6 +207,9 @@ export type SessionOptions = {
   live?: LiveTranslator;
   /** False when there is no STT, translator and TTS pipeline to fall back to (no Sarvam key). */
   pipeline?: boolean;
+  callLimits?: Cost;
+  /** Isolate Premium and Economy for the lifetime of each call. */
+  tiers?: boolean;
   /** True when words reach a service that may keep them, so the notice must not promise otherwise. */
   sharesWithGoogle?: boolean;
   emit: (event: ServerEvent) => void;
@@ -315,6 +321,8 @@ function noticesFor(callId: string, parentCallId = ""): Set<Lang> {
 
 /** What each call has cost so far, across its reconnects and changes of language or model. Kept like the notices above. */
 const costByCall = new Map<string, Required<Cost>>();
+// Listeners exist only while their sessions are active; late provider usage can arrive after a reconnect.
+const costListeners = new WeakMap<Required<Cost>, Set<() => void>>();
 
 function costFor(callId: string, parentCallId = ""): Required<Cost> {
   const cost = costByCall.get(parentCallId) ?? { inr: 0, usd: 0 };
@@ -373,6 +381,9 @@ const SPOKE_MS = 1_200;
 const WORDS_AFTER_QUIET_MS = 5_000;
 const WORDS_AFTER_START_MS = 16_000;
 
+type StreamTotal = Pick<RequestRecord, "stage" | "service" | "direction" | "callId"> &
+  Required<Cost> & { id: string; flushed?: boolean; sequence: number };
+
 export class CallSession {
   private readonly store: StoreConfig;
   private readonly mockMode: boolean;
@@ -380,7 +391,15 @@ export class CallSession {
   private readonly tts: TtsProvider;
   private readonly translator: TranslatorService;
   private readonly live?: LiveTranslator;
-  private readonly pipeline: boolean;
+  private readonly callLimits?: Cost;
+  private readonly hasPipeline: boolean;
+  private readonly tiers: boolean;
+  private get premium(): boolean {
+    return this.tiers && this.liveModel === PREMIUM_MODEL;
+  }
+  private get pipeline(): boolean {
+    return this.hasPipeline && !this.premium;
+  }
   private readonly sharesWithGoogle: boolean;
   private liveStreams: Partial<Record<Direction, LiveStream>> = {};
   private liveLines: Partial<Record<Direction, LiveLine>> = {};
@@ -468,8 +487,9 @@ export class CallSession {
   private customerHeardAt = 0;
   private cost: Required<Cost> = { inr: 0, usd: 0 };
   private costBefore: Required<Cost> = { inr: 0, usd: 0 };
+  private unsubscribeCost?: () => void;
   /** What each side's speech and live streams have cost, written down when the call ends. */
-  private streamed = new Map<string, Pick<RequestRecord, "stage" | "service" | "direction" | "inr" | "usd">>();
+  private streamed = new Map<string, StreamTotal>();
   private readonly holdMs: number;
   private flushingDirection: Record<Direction, boolean> = {
     shopper: false,
@@ -494,7 +514,9 @@ export class CallSession {
     this.tts = opts.tts;
     this.translator = opts.translator;
     this.live = opts.live;
-    this.pipeline = opts.pipeline ?? true;
+    this.callLimits = opts.callLimits;
+    this.hasPipeline = opts.pipeline ?? true;
+    this.tiers = opts.tiers ?? false;
     this.sharesWithGoogle = opts.sharesWithGoogle ?? false;
     this.emit = (event) => {
       opts.emit(event);
@@ -531,7 +553,7 @@ export class CallSession {
    * which costs one more text translation. It never delays the voice, and without it the line just has less.
    */
   private async sayBack(turn: Extract<ServerEvent, { type: "turn.final" }>): Promise<void> {
-    if (!this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
+    if (this.premium || !this.captions || turn.direction !== "stylist" || !turn.translatedText || turn.srcLang === turn.dstLang) return;
     if (turn.flags.some((f) => f === "failed" || f === "loop_dropped")) return;
     const gen = this.callGen;
     const abort = new AbortController(); // ending the call or Stop Voice cancels it with the others
@@ -548,7 +570,7 @@ export class CallSession {
         context: [],
         signal: abort.signal,
         onCost: this.counter(),
-        onRequest: this.requestLog("stylist", " subtitle"),
+        onRequest: this.requestLog("stylist", true),
       });
       text = result.displayText;
     } catch {
@@ -560,37 +582,69 @@ export class CallSession {
     this.emit({ type: "turn.back", turnId: turn.turnId, text });
   }
 
+  private limitReached(): boolean {
+    return this.cost.inr >= (this.callLimits?.inr ?? Infinity) || this.cost.usd >= (this.callLimits?.usd ?? Infinity);
+  }
+
+  private stopForLimit(): void {
+    if (this.disposed || !this.callActive || !this.limitReached()) return;
+    this.emit({ type: "notice", code: "call_limit", level: "error", message: "Call spending limit reached." });
+    void this.endCall();
+  }
+
+  private watchCost(): void {
+    const cost = this.cost;
+    const gen = this.callGen;
+    const listeners = costListeners.get(cost) ?? new Set<() => void>();
+    costListeners.set(cost, listeners);
+    const onChange = () => {
+      if (this.disposed || !this.callActive || this.cost !== cost || this.callGen !== gen) return;
+      this.emit({ type: "cost", ...cost });
+      // Closing a stream may itself report usage. Finish this callback before tearing down.
+      if (this.limitReached()) queueMicrotask(() => {
+        if (this.cost === cost && this.callGen === gen) this.stopForLimit();
+      });
+    };
+    listeners.add(onChange);
+    this.unsubscribeCost = () => { listeners.delete(onChange); };
+  }
+
   /** For the services to say what they charge, as it happens. What comes late still belongs to the call it was for. */
   private counter(): (cost: Cost) => void {
     const { cost } = this;
     return ({ inr = 0, usd = 0 }) => {
       cost.inr += inr;
       cost.usd += usd;
-      if (cost === this.cost && this.callActive && !this.disposed) this.emit({ type: "cost", ...cost });
+      for (const listener of costListeners.get(cost) ?? []) listener();
     };
   }
 
   private streamCounter(stage: "speech" | "live", service: string, direction: Direction): (cost: Cost) => void {
     const count = this.counter();
     const key = `${stage} ${service} ${direction}`;
-    const sum = this.streamed.get(key) ?? { stage, service, direction, inr: 0, usd: 0 };
+    const sum = this.streamed.get(key) ?? { stage, service, direction, inr: 0, usd: 0, id: randomUUID(), sequence: 0, callId: this.callId };
     this.streamed.set(key, sum);
     return (cost) => {
-      sum.inr! += cost.inr ?? 0;
-      sum.usd! += cost.usd ?? 0;
+      if (sum.flushed) {
+        appendRequest(this.metricsDir ?? "", { callId: sum.callId, stage, service, direction, outcome: "ok", id: `${sum.id}:${++sum.sequence}`, adjustment: true, ...cost });
+      } else {
+        sum.inr += cost.inr ?? 0;
+        sum.usd += cost.usd ?? 0;
+      }
       count(cost);
     };
   }
 
   /** For the translator to say what it asked for, noted against the call it was asked in. */
-  private requestLog(direction: Direction, use = ""): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
+  private requestLog(direction: Direction, reverse = false): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
     const callId = this.callId;
-    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request, service: request.service + use });
+    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request, reverse, service: request.service + (reverse ? " subtitle" : "") });
   }
 
   private recordStreams(): void {
     for (const sum of this.streamed.values()) {
-      if (sum.inr || sum.usd) appendRequest(this.metricsDir ?? "", { callId: this.callId, outcome: "ok", ...sum });
+      appendRequest(this.metricsDir ?? "", { ...sum, outcome: "ok" });
+      sum.flushed = true;
     }
     this.streamed.clear();
   }
@@ -623,7 +677,7 @@ export class CallSession {
     const stream = this.stt.openStream({
       direction,
       languageCode,
-      onCost: this.streamCounter("speech", "sarvam-stt", direction),
+      onCost: this.streamCounter("speech", this.stt.name ?? "sarvam-stt", direction),
       onEvent: (ev: SttEvent) => {
         if (this.callGen === gen) void this.handleSttEvent(ev);
       },
@@ -803,6 +857,7 @@ export class CallSession {
           message: "Gemini is unavailable.",
           direction,
         });
+        if (this.premium) void this.endCall();
         return;
       }
       this.emit({
@@ -1024,6 +1079,8 @@ export class CallSession {
       }
 
       case "call.start": {
+        this.unsubscribeCost?.();
+        this.unsubscribeCost = undefined;
         this.callGen += 1;
         this.recordStreams();
         this.closeSttStreams();
@@ -1032,7 +1089,7 @@ export class CallSession {
         this.loopGuard.reset();
         this.liveHeard = [];
 
-        this.callId = `call-${randomUUID().slice(0, 8)}`;
+        this.callId = `call-${randomUUID()}`;
         this.parentCallId =
           typeof msg.parentCallId === "string" && msg.parentCallId.trim()
             ? msg.parentCallId.trim()
@@ -1063,7 +1120,16 @@ export class CallSession {
         this.shopperGender = msg.shopperGender ?? this.store.pair.shopper.gender;
         this.stylistGender = msg.stylistGender ?? this.store.pair.stylist.gender;
         this.shopperName = (msg.shopperName ?? "").trim();
-        this.liveModel = msg.model;
+        this.liveModel = msg.model ?? (this.tiers ? SARVAM_MODEL : undefined);
+        if (this.tiers && this.liveModel !== SARVAM_MODEL &&
+            (!this.premium || !this.live?.supports(this.stylistLang, this.shopperLang))) {
+          this.callActive = false;
+          this.clearSensitiveMemory();
+          this.emitState();
+          this.emit({ type: "notice", level: "error", code: this.premium ? "language_unavailable" : "engine_failed",
+            message: "This engine or language is unavailable." });
+          return;
+        }
         this.captions = msg.captions === true;
 
         // Allow 55-minute reconnect to restore up to last 3 turns context in memory.
@@ -1075,6 +1141,8 @@ export class CallSession {
             }))
           : [];
 
+        if (this.limitReached()) return this.stopForLimit();
+        this.watchCost();
         // Open ONLY stylist STT stream initially. Shopper stream opens on call.greeting_done.
         this.openSttStream("stylist");
         this.emitState();
@@ -1083,6 +1151,11 @@ export class CallSession {
       }
 
       case "call.greet": {
+        // The extension uses greeting_done. A legacy greeting must never invoke Bulbul on Premium.
+        if (this.premium) {
+          this.emit({ type: "notice", level: "warn", code: "greeting_unavailable", message: "Premium has no spoken greeting." });
+          return;
+        }
         if (!this.callActive) {
           this.emit({
             type: "notice",
@@ -1099,7 +1172,7 @@ export class CallSession {
         const gen = this.callGen;
         const voiceGen = this.voiceGen;
         const greetingText = renderTemplate(
-          greetingFor(this.shopperLang, { sharesWithGoogle: this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
+          greetingFor(this.shopperLang, { sharesWithGoogle: !this.tiers && this.sharesWithGoogle, promiseNothingKept: this.promiseNothingKept }),
           { name: this.shopperName },
         );
         const greetingTurnId = `greet-${randomUUID().slice(0, 8)}`;
@@ -1278,7 +1351,7 @@ export class CallSession {
     if (this.callActive && this.turnMetrics.length > 0 && !this.metricsPersistedForCall) {
       const endMs = this.now();
       const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
-      const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+      const callId = this.callId || `call-${randomUUID()}`;
       const startMs = this.startMs || endMs;
       const turnsSnapshot = [...this.turnMetrics];
       const metrics = summarizeCall(
@@ -1294,6 +1367,8 @@ export class CallSession {
     }
     this.recordStreams();
     this.disposed = true;
+    this.unsubscribeCost?.();
+    this.unsubscribeCost = undefined;
     this.callGen += 1;
     this.callActive = false;
     this.dropLines();
@@ -1315,6 +1390,8 @@ export class CallSession {
 
   /** Drops every line that waits, is being translated or is being spoken. */
   private dropLines(): void {
+    this.stylistStream?.reset?.();
+    this.shopperStream?.reset?.();
     this.voiceGen += 1;
     this.sound = {};
     for (const ctrl of this.activeTtsAborts) {
@@ -1369,7 +1446,7 @@ export class CallSession {
       name: this.shopperName,
     });
     const pairLabel = `${this.shopperLang}-${this.stylistLang}`;
-    const callId = this.callId || `call-${randomUUID().slice(0, 8)}`;
+    const callId = this.callId || `call-${randomUUID()}`;
     const startMs = this.startMs || endMs;
     const turnsSnapshot = [...this.turnMetrics];
 
@@ -1399,6 +1476,8 @@ export class CallSession {
     }
 
     this.recordStreams();
+    this.unsubscribeCost?.();
+    this.unsubscribeCost = undefined;
     this.callGen += 1;
     this.callActive = false;
     this.parentCallId = undefined;
@@ -1683,7 +1762,7 @@ export class CallSession {
   private reportAccountProblem(error: unknown, direction: Direction): boolean {
     // A translation's error lists each attempt. One that failed for another reason shows the key and credit work.
     const attempts = (error instanceof Error ? error.message : String(error ?? "")).split(";");
-    const statuses = attempts.map((attempt) => /http[ _](402|403)\b/i.exec(attempt)?.[1]);
+    const statuses = attempts.map((attempt) => /http[ _](401|402|403)\b/i.exec(attempt)?.[1]);
     if (!statuses.every(Boolean)) return false;
     const status = statuses.includes("402") ? "402" : "403";
     this.emit({
@@ -2233,6 +2312,7 @@ export class CallSession {
   }
 
   private async speak(opts: SpeakOptions): Promise<boolean> {
+    if (this.premium) return false;
     const { callGen: gen, voiceGen: vGen } = opts;
     if (this.disposed || !this.callActive || this.callGen !== gen || this.voiceGen !== vGen) {
       return false;
@@ -2247,6 +2327,7 @@ export class CallSession {
     const abort = new AbortController();
     this.activeTtsAborts.add(abort);
     const languageCode = SARVAM_CODE[opts.lang];
+    let voiceService = this.tts.name ?? "voice";
     const cachedChunks: Array<{ pcm16: Buffer; sampleRate: number; isFinal: boolean }> = [];
     let totalSamples = 0;
     let sampleRate = 24000;
@@ -2274,6 +2355,7 @@ export class CallSession {
       const stream: AsyncIterable<TtsChunk> = withTimeouts(
         () =>
           this.tts.synthesize({
+            onLocalPlayback: () => { voiceService = "indic-tiny-local"; },
             text: opts.text,
             languageCode,
             voice: opts.voice,
@@ -2367,7 +2449,7 @@ export class CallSession {
       return false;
     } finally {
       appendRequest(this.metricsDir ?? "", {
-        callId, stage: "voice", service: this.tts.name ?? "voice", direction: opts.direction, outcome,
+        callId, stage: "voice", service: voiceService, direction: opts.direction, outcome,
         ms: this.now() - askedAt, letters: [...opts.text].length, ...spent,
       });
       this.activeTtsAborts.delete(abort);

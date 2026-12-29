@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig, loadStoreConfig, renderTemplate } from "../src/config.ts";
 import { CallSession, type ServerEvent } from "../src/session.ts";
@@ -19,13 +19,26 @@ const loud = Buffer.alloc(3200, 0x10); // 100 ms
 const pause = Buffer.alloc(3200);
 
 async function until(cond: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !cond(); i++) await sleep(10);
+  const deadline = Date.now() + 10_000;
+  while (!cond() && Date.now() < deadline) await sleep(10);
   assert.ok(cond(), "timed out");
 }
 
+const fakeServers = new Set<WebSocketServer>();
+
+afterEach(async () => {
+  const servers = [...fakeServers];
+  fakeServers.clear();
+  await Promise.all(servers.map((server) => new Promise<void>((resolve) => {
+    for (const ws of server.clients) ws.terminate();
+    server.close(() => resolve());
+  })));
+});
+
 /** Stand-in for Google's Live API endpoint. */
-async function fakeGemini() {
+async function fakeGemini({ autoSetup = true, setupAfterFirst = false } = {}) {
   const server = new WebSocketServer({ port: 0 });
+  fakeServers.add(server);
   await once(server, "listening");
   const sockets: Array<{ ws: WebSocket; received: any[]; key?: string }> = [];
   server.on("connection", (ws, req) => {
@@ -34,7 +47,7 @@ async function fakeGemini() {
     ws.on("message", (d) => {
       const msg = JSON.parse(d.toString());
       entry.received.push(msg);
-      if (msg.setup) ws.send(JSON.stringify({ setupComplete: {} }));
+      if (msg.setup && (autoSetup || (setupAfterFirst && sockets.indexOf(entry) > 0))) ws.send(JSON.stringify({ setupComplete: {} }));
     });
   });
   const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -91,6 +104,55 @@ describe("Gemini Live Translate stream", () => {
     await until(() => g.sockets[1]?.received.length === 2);
     stream.close();
     g.close();
+  });
+
+  it("ignores delayed setup and close from a timed-out connection", async () => {
+    const g = await fakeGemini({ autoSetup: false, setupAfterFirst: true });
+    const events: LiveEvent[] = [];
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live-translate", setupTimeoutMs: 2000, retryMs: [1] });
+    const stream = live.open({ source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e) });
+    try {
+      stream.sendAudio(loud);
+      await until(() => g.sockets[0]?.received.length === 1);
+      await sleep(2100);
+      stream.sendAudio(loud);
+      await until(() => (g.sockets[1]?.received.length ?? 0) >= 1);
+      const old = g.sockets[0]!;
+      const current = g.sockets[1]!;
+      await until(() => current.received.length === 3);
+      old.ws.send(JSON.stringify({ setupComplete: {} }));
+      await until(() => old.ws.readyState === old.ws.CLOSED);
+      assert.equal(old.received.length, 1, "timed-out session must not receive speech");
+      stream.sendAudio(loud);
+      await until(() => current.received.length === 4);
+      assert.equal(g.sockets.length, 2, "stale close must not replace the current session");
+      assert.equal(events.some((e) => e.type === "failed"), false);
+    } finally {
+      stream.close();
+      for (const s of g.sockets) s.ws.terminate();
+      g.close();
+    }
+  });
+
+  it("does not send buffered speech when setup finishes after shutdown", async () => {
+    const g = await fakeGemini({ autoSetup: false });
+    const events: LiveEvent[] = [];
+    const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live-translate" });
+    const stream = live.open({ source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e) });
+    try {
+      stream.sendAudio(loud);
+      await until(() => g.sockets[0]?.received.length === 1);
+      stream.close();
+      const old = g.sockets[0]!;
+      old.ws.send(JSON.stringify({ setupComplete: {} }));
+      await until(() => old.ws.readyState === old.ws.CLOSED);
+      assert.equal(old.received.length, 1);
+      assert.deepEqual(events, []);
+    } finally {
+      stream.close();
+      for (const s of g.sockets) s.ws.terminate();
+      g.close();
+    }
   });
 
   it("reports failure when it cannot connect", async () => {
@@ -576,6 +638,61 @@ describe("answers from the interpreter model", () => {
 });
 
 describe("a model that answers at the pace it speaks", () => {
+  it("reserves the first line for the primary while setup is delayed", async () => {
+    const g = await fakeGemini({ autoSetup: false, setupAfterFirst: true });
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live" }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: () => {},
+    });
+    try {
+      await until(() => g.sockets[0]?.received.length === 1);
+      for (let line = 0; line < 2; line++) {
+        for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+        for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+      }
+      await sleep(50);
+      assert.equal(g.sockets.length, 1, "the spare must not claim the first line during setup");
+      g.sockets[0]!.ws.send(JSON.stringify({ setupComplete: {} }));
+      const ends = (i: number) => g.sockets[i]?.received.filter((m) => m.realtimeInput?.activityEnd).length ?? 0;
+      await until(() => ends(0) === 1 && ends(1) === 1);
+    } finally {
+      stream.close();
+    }
+  });
+
+  it("delivers a buffered later answer after retrying a failed first line", async () => {
+    const g = await fakeGemini();
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url, model: "gemini-4-live" }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    try {
+      await until(() => g.sockets[0]?.received.length === 1);
+      for (let line = 0; line < 3; line++) {
+        for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+        for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+      }
+      const ends = (i: number) => g.sockets[i]?.received.filter((m) => m.realtimeInput?.activityEnd).length ?? 0;
+      await until(() => ends(0) === 1 && ends(1) === 1);
+      const answer = (ws: WebSocket, text: string) => {
+        g.say(ws, { inputTranscription: { text: "line" } });
+        g.say(ws, { outputTranscription: { text } });
+        g.say(ws, g.audio(loud));
+        g.say(ws, { turnComplete: true });
+      };
+      answer(g.sockets[1]!.ws, "दो");
+      await until(() => ends(1) === 2);
+      assert.equal(events.length, 0);
+      g.sockets[0]!.ws.close(1011, "You exceeded your current quota");
+      answer(g.sockets[1]!.ws, "तीन");
+      await until(() => ends(1) === 3);
+      answer(g.sockets[1]!.ws, "एक");
+      await until(() => events.filter((e) => e.type === "turn_end").length === 3);
+      assert.deepEqual(events.filter((e) => e.type === "turn_end").map((e) => e.translatedText), ["एक", "दो", "तीन"]);
+    } finally {
+      stream.close();
+    }
+  });
+
   it("gives the next line to a spare connection, and keeps the order spoken", async () => {
     const g = await fakeGemini();
     const events: LiveEvent[] = [];
@@ -585,7 +702,7 @@ describe("a model that answers at the pace it speaks", () => {
     await until(() => g.sockets[0]?.received.length === 1);
     await sleep(30);
     assert.equal(g.sockets.length, 1, "the spare waits until a line has to wait");
-    const ends = (i: number) => g.sockets[i]!.received.filter((m) => m.realtimeInput?.activityEnd).length;
+    const ends = (i: number) => g.sockets[i]?.received.filter((m) => m.realtimeInput?.activityEnd).length ?? 0;
     for (let line = 0; line < 3; line++) {
       for (let i = 0; i < 5; i++) stream.sendAudio(loud);
       for (let i = 0; i < 8; i++) stream.sendAudio(pause);
@@ -679,6 +796,38 @@ describe("connections spent on a call", () => {
 });
 
 describe("when the spare connection is refused in the middle of a line", () => {
+  it("does not retract a waiting line that has not produced audio", async () => {
+    const g = await fakeGemini({ autoSetup: false });
+    const events: LiveEvent[] = [];
+    const stream = createGeminiLiveTranslator({ apiKey: "k", url: g.url }).open({
+      source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: (e) => events.push(e),
+    });
+    try {
+      await until(() => g.sockets[0]?.received.length === 1);
+      const primary = g.sockets[0]!;
+      primary.ws.send(JSON.stringify({ setupComplete: {} }));
+      const speak = () => {
+        for (let i = 0; i < 5; i++) stream.sendAudio(loud);
+        for (let i = 0; i < 8; i++) stream.sendAudio(pause);
+      };
+      const ends = () => primary.received.filter((m) => m.realtimeInput?.activityEnd).length;
+      speak();
+      await until(() => ends() === 1);
+      speak();
+      await until(() => g.sockets[1]?.received.length === 1);
+      g.say(primary.ws, { inputTranscription: { text: "one" } });
+      g.say(primary.ws, { outputTranscription: { text: "एक" } });
+      g.say(primary.ws, g.audio(loud));
+      g.say(primary.ws, { turnComplete: true });
+      await until(() => events.some((e) => e.type === "turn_end"));
+      g.sockets[1]!.ws.close(1011, "You exceeded your current quota");
+      await until(() => ends() === 2);
+      assert.deepEqual(events.map((e) => e.type), ["audio", "turn_end"]);
+    } finally {
+      stream.close();
+    }
+  });
+
   it("finishes that line, and gives the first connection the next one too", async () => {
     const g = await fakeGemini();
     g.server.on("connection", (ws) => {
@@ -702,8 +851,7 @@ describe("when the spare connection is refused in the middle of a line", () => {
     g.say(ws, g.audio(loud));
     await until(() => events.length === 1);
     say(); // has to wait, so the spare connects and is refused
-    await until(() => g.sockets.length === 2);
-    await sleep(60);
+    await until(() => g.sockets[1]?.ws.readyState === g.sockets[1]?.ws.CLOSED);
     g.say(ws, { turnComplete: true });
     await until(() => ends() === 2);
     g.say(ws, { inputTranscription: { text: "two" } });
@@ -807,4 +955,44 @@ it("uses Gemini Live 1 by default", async () => {
   const { DEFAULT_GEMINI_LIVE_MODEL } = await import("../src/vendors/gemini-live.ts");
   assert.equal(DEFAULT_GEMINI_LIVE_MODEL, "gemini-live-1");
   assert.equal(loadConfig({ GEMINI_API_KEY: "g", METRICS_DIR: "" }).geminiLive?.model, undefined, "no override: the default applies");
+});
+
+it("pinned Live 1 never tries another model after a quota refusal", async () => {
+  const g = await fakeGemini();
+  const events: LiveEvent[] = [];
+  const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, allowModelFallback: false });
+  const stream = live.open({ source: "en", target: "hi", speaker: "stylist", speakerGender: "female", onEvent: e => events.push(e) });
+  try {
+    await until(() => !!g.sockets[0]?.received.length);
+    g.sockets[0]!.ws.close(1011, "You exceeded your current quota");
+    await until(() => events.some(e => e.type === "failed"));
+    assert.equal(g.sockets.length, 1);
+  } finally {
+    stream.close();
+    g.close();
+  }
+});
+
+it("receives transcript languages and billable token details through the Live SDK", async () => {
+  const g = await fakeGemini();
+  const costs: number[] = [];
+  const live = createGeminiLiveTranslator({ apiKey: "k", url: g.url, allowModelFallback: false });
+  const stream = live.open({
+    source: "en", target: "hi", speaker: "stylist", speakerGender: "female",
+    onEvent() {}, onCost: cost => costs.push(cost.usd!),
+  });
+  try {
+    await until(() => !!g.sockets[0]?.received.length);
+    const { ws, received } = g.sockets[0]!;
+    assert.deepEqual(received[0].setup.inputAudioTranscription.languageCodes, ["en-IN"]);
+    assert.deepEqual(received[0].setup.outputAudioTranscription.languageCodes, ["hi-IN"]);
+    ws.send(JSON.stringify({ usageMetadata: { responseTokensDetails: [{ modality: "AUDIO", tokenCount: 100 }] },
+      serverContent: { turnComplete: true } }));
+    await until(() => costs.length > 0);
+    assert.ok(costs[0]! > 0);
+  } finally {
+    stream.close();
+    g.close();
+  }
+  assert.equal(costs.length, 1);
 });

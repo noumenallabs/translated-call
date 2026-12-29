@@ -165,6 +165,22 @@ describe("hosted server", () => {
     assert.equal(seat!.allow!({ type: "call.greet" }), null);
   });
 
+  it("drops duplicate audio across socket replacement without comparing speech", async () => {
+    const start = { type: "call.start", audioStreamId: "6f573215-f86d-456f-b331-a65c27f31965" } as const;
+    const frame = { type: "audio.chunk", direction: "stylist", seq: 1, sampleRate: 16000, pcmBase64: "AAA=" } as const;
+    const first = (await gate.admit(fakeSocket(keys.asha)))!;
+    first.allow!(start);
+    assert.ok(first.allow!(frame));
+    const second = (await gate.admit(fakeSocket(keys.asha)))!;
+    second.allow!(start);
+    assert.equal(second.allow!(frame), null);
+    assert.equal(first.allow!({ ...frame, seq: 2 }), null);
+    assert.ok(second.allow!({ ...frame, seq: 2 }));
+    const other = (await gate.admit(fakeSocket(keys.bina)))!;
+    other.allow!(start);
+    assert.ok(other.allow!(frame));
+  });
+
   it("closes a connection that sends audio far faster than speech", async () => {
     const c = connect(keys.asha);
     await c.find("session.ready");

@@ -15,12 +15,16 @@
     "start:hosted": "node --env-file-if-exists=.env src/hosted/main.ts",
     "models": "node --env-file-if-exists=.env scripts/models.ts",
     "test": "node --test test/*.test.ts",
-    "test:extension": "node --test test/extension/*/*.test.mjs",
+    "test:extension": "node --test --test-concurrency=1 test/extension/*/*.test.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.extension.json && tsc -p tsconfig.worker.json",
     "start:sarvam": "node --env-file-if-exists=.env src/server.ts --sarvam-only",
+    "start:hybrid": "node --env-file-if-exists=.env src/server.ts --hybrid",
+    "start:engines": "node --env-file-if-exists=.env src/server.ts --engines",
+    "check:hybrid": "node scripts/check-hybrid.ts",
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev:mock": "MOCK_MODE=1 node src/server.ts",
     "costs": "node scripts/costs.ts",
+    "speech:compare": "node scripts/speech-options.ts",
     "timings": "node scripts/timings.ts",
     "measure": "node --env-file-if-exists=.env scripts/measure.ts",
     "check:sarvam": "node --env-file-if-exists=.env scripts/sarvam-check.ts",
@@ -33,9 +37,8 @@
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@types/chrome": "^0.3.10",
-    "@types/ws": "^8.18.2",
-    "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
     "typescript": "^7.1.2"
   }
 }

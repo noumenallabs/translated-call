@@ -1,5 +1,7 @@
 # Implementation plan for reliable, cost-controlled WhatsApp translation
 
+Experimental: for `npm run start:engines`, see the [two-engine desktop decisions](adr/README.md). This mode offers Economy with local recognition and translation plus Sarvam voice, and Premium with Gemini Live 1. Its provider and spending policies differ from the original deployment.
+
 **Status** · Approved to build by Hemanth, 28 Dec 2026, starting from main at `a8e428e`. The changes below have not shipped. PR numbers below are steps in this plan, not GitHub numbers.
 
 **Decisions that override anything older**

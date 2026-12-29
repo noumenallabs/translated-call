@@ -353,13 +353,18 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
       // The other translator is offered only where the program has both keys.
       const two = !state.noKey?.includes('sarvam') && !state.noKey?.includes(BACKUP_MODEL);
       const odia = state.customerLang === 'od';
-      const backup = !two ? '' : `<hr><button class="item backup" role="menuitemcheckbox" tabindex="-1" aria-checked="${state.backup && !odia}"${odia ? ' aria-disabled="true"' : ''} data-key="backup" data-code="backup"><span>Use backup translator<small>${odia ? 'Not for Odia.' : 'This call only. Costs over twice as much.'}</small></span><i aria-hidden="true"></i></button>`;
+      const premium = state.tiers && state.backup && !odia;
+      const label = state.tiers ? 'Premium · Gemini Live 1' : 'Use backup translator';
+      const detail = state.tiers
+        ? (premium ? 'Experimental. Audio goes to Google.' : 'Experimental. Premium sends audio to Google.')
+        : 'This call only. Costs over twice as much.';
+      const backup = !two ? '' : `<hr><button class="item backup" role="menuitemcheckbox" tabindex="-1" aria-checked="${state.backup && !odia}"${odia ? ' aria-disabled="true"' : ''} data-key="backup" data-code="backup"><span>${label}<small>${odia ? 'Not for Odia.' : detail}</small></span><i aria-hidden="true"></i></button>`;
       menu = doc.createElement('div');
       menu.className = 'menu';
       menu.setAttribute('role', 'menu');
       menu.setAttribute('aria-label', 'Languages and voice');
       menu.innerHTML = `<div role="group" aria-label="Customer speaks"><div class="head" aria-hidden="true">Customer speaks</div><div class="chips">${CUSTOMER_LANGS.map(([code, name]) =>
-        item('customerLang', code, name, code === state.customerLang, state.unavailable?.includes(code) ? 'Not available' : '')).join('')}</div></div>
+        item('customerLang', code, name, code === state.customerLang, premium && code === 'od' ? 'Switch to Economy first' : state.unavailable?.includes(code) ? 'Not available' : '')).join('')}</div></div>
 <hr>${choice('ownerLang', 'You speak', OWNER_LANGS)}${choice('voice', 'Your voice', VOICES)}${backup}`;
       focusBefore = shadow.activeElement ?? doc.activeElement;
       root.prepend(menu);

@@ -1,4 +1,7 @@
 // What a call costs, counted against stand-ins: no paid service is asked anything here.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { describe, it } from "node:test";
@@ -172,12 +175,14 @@ describe("Gemini's part", () => {
   });
 });
 
-it("a call's cost goes on through a change of language, and another call starts at nothing", async () => {
+it("a call's cost goes on through a change of language, and another call starts at nothing", async (t) => {
+  const metricsDir = mkdtempSync(join(tmpdir(), "late-cost-"));
+  t.after(() => rmSync(metricsDir, { recursive: true, force: true }));
   const events: ServerEvent[] = [];
   const charge: OnCost[] = [];
   const session = new CallSession({
     store: loadStoreConfig("config/store.example.json"),
-    mockMode: true,
+    mockMode: true, metricsDir,
     stt: { openStream({ onCost }) { charge.push(onCost!); return { sendAudio() {}, flush() {}, close() {} }; } },
     tts: { async *synthesize({ onCost }) { onCost!({ inr: 2 }); yield { pcm16: Buffer.alloc(2), sampleRate: 24000, isFinal: true }; } },
     translator: {
@@ -208,5 +213,10 @@ it("a call's cost goes on through a change of language, and another call starts 
   await session.handleMessage({ type: "call.start" });
   charge.at(-1)!({ inr: 5 });
   assert.deepEqual(cost(), { type: "cost", inr: 5, usd: 0 });
+  charge[0]!({ usd: -0.25 });
   await session.dispose();
+  const rows = readFileSync(join(metricsDir, "requests.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const corrections = rows.filter(r => r.adjustment);
+  assert.deepEqual(corrections.map(r => [r.callId, r.inr, r.usd]), [[first, 1, undefined], [first, undefined, -0.25]]);
+  assert.equal(new Set(corrections.map(r => r.id)).size, 2);
 });
