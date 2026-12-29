@@ -41,7 +41,7 @@ async function until<T>(get: () => T | undefined | false, label: string): Promis
 
 async function call() {
   dir = mkdtempSync(join(tmpdir(), "scenario-"));
-  fake = fakeSarvam({ [LINE]: LINE_HI });
+  fake = fakeSarvam({ [LINE]: LINE_HI, [LINE_HI]: LINE });
   server = createGatewayServer({ config: loadConfig({ PORT: "0", METRICS_DIR: dir, SARVAM_API_KEY: "k" }) });
   const { port } = await server.start();
   const events: ServerEvent[] = [];
@@ -191,6 +191,17 @@ describe("a call with faults", () => {
     const text = readFileSync(join(dir, "requests.jsonl"), "utf8");
     assert.ok(!text.includes("blue") && !text.includes("नीली") && !text.includes('"k"'), "words or a key in the records");
     assert.match(costsReport(text), /before tax[\s\S]*voice bulbul:v4-flash\s+2 requests, 1 failed, 0 cancelled/);
+  });
+
+  it("tells the translation for the subtitle apart from the one that is spoken", async () => {
+    const c = await call();
+    c.send({ type: "call.captions", on: true });
+    await sleep(50); // the stand-in hears without going through the socket, so let the switch arrive first
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    const records = await c.records(3);
+    const services = records.filter((r) => r.stage === "translate").map((r) => r.service).sort();
+    assert.deepEqual(services, ["sarvam-chat", "sarvam-chat subtitle"]);
   });
 
   it("goes on when the records can't be written", async () => {

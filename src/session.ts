@@ -548,7 +548,7 @@ export class CallSession {
         context: [],
         signal: abort.signal,
         onCost: this.counter(),
-        onRequest: this.requestLog("stylist"),
+        onRequest: this.requestLog("stylist", " subtitle"),
       });
       text = result.displayText;
     } catch {
@@ -583,9 +583,9 @@ export class CallSession {
   }
 
   /** For the translator to say what it asked for, noted against the call it was asked in. */
-  private requestLog(direction: Direction): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
+  private requestLog(direction: Direction, use = ""): (request: Omit<RequestRecord, "callId" | "stage" | "direction">) => void {
     const callId = this.callId;
-    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request });
+    return (request) => appendRequest(this.metricsDir ?? "", { callId, stage: "translate", direction, ...request, service: request.service + use });
   }
 
   private recordStreams(): void {
