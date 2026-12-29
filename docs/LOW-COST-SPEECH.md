@@ -40,6 +40,8 @@ These are scenario estimates excluding text translation, retries, hosting, taxes
 
 ## Indian models on Hugging Face
 
+See the [local CPU evaluation](LOCAL-SPEECH-EVALUATION.md) for observed price omissions, speech timings and deployment limits.
+
 Start with [Indic Tiny TTS](https://huggingface.co/spaces/sulabhkatiyar/indic-tiny-tts) for the customer voice. The [Odia](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-odia), [Tamil](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-tamil), [Bengali](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-bengali) and [Malayalam](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-malayalam) cards describe CPU inference and CC BY 4.0 weights. Include credits for the model and training data and review the runtime and third-party notices before distribution. Keep customer data out of public Spaces.
 
 Run `npm run speech:compare -- --customer od`. With the default traffic, replacing only the customer voice leaves ₹9.80 for recognition and ₹4 for the owner's voice. Local processing, failures and fallback must together cost less than ₹4 per call to beat all-Sarvam. Against Google Standard on languages where available, the same 2,000 characters cost only ₹0.72. Measure idle costs per completed call. The calculator models provider spend only.
