@@ -32,6 +32,7 @@
     "test:real": "node test/e2e/real-call.mjs"
   },
   "dependencies": {
+    "@google/genai": "3.12.0",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },

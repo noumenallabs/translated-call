@@ -5,7 +5,7 @@
 | Record | Decision | Status |
 | --- | --- | --- |
 | [001](001-routing.md) | One desktop call with an explicit engine per session | Accepted |
-| [002](002-live.md) | Gemini Live 1 for direct speech translation | Experimental |
+| [002](002-live.md) | Direct speech translation through the Google SDK | Experimental |
 | [003](003-economy.md) | Local recognition and translation with numeric safeguards | Accepted for controlled evaluation |
 | [004](004-voice.md) | Bulbul for new speech and review of local voices | Accepted for Bulbul, VoxCPM2 deferred |
 | [005](005-release.md) | Spending, consent, verification and rollback | Accepted, release pending |
