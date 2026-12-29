@@ -369,7 +369,8 @@
         place = next;
         if (place) queue.forEach(plan);
       },
-      debug: () => ({ place: Boolean(place), queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
+      // `rate` is what `planned` and `samplesIn` are counted at. It is often 16000 for the owner and 48000 for the customer.
+      debug: () => ({ place: Boolean(place), rate: place?.ctx.sampleRate ?? null, queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
         ahead: place ? Math.round((end - place.ctx.currentTime) * 100) / 100 : null }),
     };
   }
