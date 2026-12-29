@@ -5,6 +5,7 @@
 // Speech to text and the live models charge by the stream, so each gets one line per side when the call ends.
 // A request still running when the program is killed leaves no line.
 
+import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,6 +14,9 @@ export const REQUESTS_FILE_BYTES = 20_000_000;
 
 export type RequestRecord = {
   callId: string;
+  id?: string;
+  adjustment?: boolean;
+  reverse?: boolean;
   stage: "speech" | "translate" | "voice" | "live";
   /** Which service or model, e.g. "sarvam-chat". */
   service: string;
@@ -45,7 +49,10 @@ export function appendRequest(dir: string, r: RequestRecord, at = new Date()): v
     const line = {
       at: at.toISOString(),
       callId: String(r.callId),
+      id: r.id ?? randomUUID(),
+      ...(r.adjustment && { adjustment: true }),
       stage: r.stage,
+      ...(r.reverse && { reverse: true }),
       service: String(r.service).slice(0, 60),
       direction: r.direction,
       outcome: String(r.outcome).slice(0, 20),

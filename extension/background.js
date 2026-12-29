@@ -54,6 +54,7 @@ const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female' }; // chose
 let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the call's lines, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
+let tiers = false;
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
 // Ids of calls that were being translated, in memory only. One waiting behind a second call comes back off.
@@ -83,12 +84,26 @@ function setHosted(stored) {
   badHosted = Boolean(value) && !ok; // never fall back to a translator on this computer
 }
 
+let hostedChanged = false;
 chrome.storage.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.hosted) return;
+  hostedChanged = true;
+  saved = null;
+  chrome.storage.session.remove('call');
   setHosted(changes.hosted.newValue);
   if (call) {
     call.failed = '';
-    hangUp();
+    call.on = false;
+    call.serverId = undefined;
+    call.context = [];
+    call.input = undefined;
+    call.cost = null;
+    call.backup = false;
+    tiers = false;
+    noKey = [];
+    unavailable = [];
+    remember(call.id, false);
+    save();
     update();
   }
 });
@@ -98,9 +113,9 @@ const loaded = Promise.all([
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
-  setHosted(local.hosted);
+  if (!hostedChanged) setHosted(local.hosted);
   captions = local.captions !== false;
-  saved = session.call ?? null;
+  saved = hostedChanged ? null : session.call ?? null;
 }, () => {});
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -143,6 +158,13 @@ function fromRelay(port, m) {
       if (isCall) {
         const who = m.who === 'owner' || m.who === 'customer' ? m.who : undefined;
         for (const p of relays.keys()) post(p, { type: 'level', value: m.value, ...(who && { who }) });
+      }
+      break;
+    case 'voice-end':
+      // Only the active tab can acknowledge audio that this connection actually sent.
+      if (isCall && link && link.playing.get(m.id) === m.to) {
+        link.playing.delete(m.id);
+        reconnectIfQuiet();
       }
       break;
     case 'mic-quiet':
@@ -209,6 +231,7 @@ function setLangs({ customerLang, ownerLang, voice }) {
  * no Sarvam key, Gemini. Gemini doesn't do Odia.
  */
 function model() {
+  if (tiers) return call?.backup ? BACKUP_MODEL : "sarvam";
   if (noKey.includes('sarvam')) return BACKUP_MODEL;
   return call?.backup && !noKey.includes(BACKUP_MODEL) && langs.customerLang !== 'od' ? BACKUP_MODEL : 'sarvam';
 }
@@ -312,8 +335,9 @@ function show() {
       ...langs,
       model: model(),
       backup: mine ? call.backup : false,
-      ...(unavailable.length && { unavailable }),
-      ...(noKey.length && { noKey }),
+      unavailable,
+      noKey,
+      tiers,
       popout,
       captions,
       lines: mine && call.on && captions ? lines : [],
@@ -386,7 +410,7 @@ function connect() {
   }
 
   const ws = new WebSocket(hosted?.server ?? SERVER);
-  const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(),
+  const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(), playing: new Map(),
     due: false, drops: { shopper: [], stylist: [] } };
   link = l;
   ws.onmessage = (e) => {
@@ -506,7 +530,7 @@ function hangUp() {
 }
 
 function reconnectIfQuiet() {
-  if (link?.due && link.voices.size === 0 && (!link.pair || link.quiet) && !(Date.now() - call.loudAt < 2 * SECOND)) reconnect();
+  if (link?.due && link.voices.size === 0 && link.playing.size === 0 && (!link.pair || link.quiet) && !(Date.now() - call.loudAt < 2 * SECOND)) reconnect();
 }
 
 function reconnect() {
@@ -538,14 +562,19 @@ function startSession() {
     if (pair.customerLang === customerLang) closeVoices(link);
     else toPage({ type: 'stop' });
     link.voices.clear();
+    link.playing.clear();
   }
   link.pair = { customerLang, ownerLang, voice, model: chosen, captions };
   link.open = false;
   link.started = false;
   link.quiet = false;
   call.customerAt = call.ownerAt = Date.now();
+  // Sequence numbers survive a socket reconnect. A worker restart creates a fresh
+  // input stream because the worker never persists or replays microphone data.
+  if (hosted) call.input ??= { id: crypto.randomUUID(), seq: 0 };
   send({
     type: 'call.start',
+    ...(call.input && { audioStreamId: call.input.id }),
     pair: { shopper: customerLang, stylist: ownerLang },
     stylistGender: voice,
     model: chosen,
@@ -583,7 +612,7 @@ function sendAudio({ from, pcm }) {
   send({
     type: 'audio.chunk',
     direction: from === 'customer' ? 'shopper' : 'stylist',
-    seq: ++link.seq,
+    seq: call.input ? ++call.input.seq : ++link.seq,
     sampleRate: 16000,
     pcmBase64: pcm,
   });
@@ -627,6 +656,7 @@ function fromServer(m) {
     case 'session.ready':
       link.ready = true;
       unavailable = m.unavailable ?? [];
+      tiers = m.tiers === true;
       noKey = m.noKey ?? [];
       link.timers.push(setTimeout(works, PATIENCE));
       update();
@@ -692,7 +722,12 @@ function playVoice(m) {
     }
   }
   call.downSince = 0;
-  if (m.isFinal) link.voices.delete(m.turnId);
+  if (m.isFinal) {
+    link.voices.delete(m.turnId);
+    // The final chunk may still be queued behind an earlier line or a muted mic.
+    link.playing.set(m.turnId, to);
+    if (link.playing.size > 64) link.playing.delete(link.playing.keys().next().value);
+  }
   else link.voices.set(m.turnId, to);
   toPage(voice);
 }
@@ -701,6 +736,12 @@ function noticed({ code, direction, message, turnIds = [] }) {
   switch (code) {
     case 'language_unavailable':
       fail('Language not available');
+      break;
+    case 'call_limit':
+      fail('Call spending limit reached');
+      break;
+    case 'call_busy':
+      fail('Another call is active');
       break;
     case 'engine_failed':
       fail("Translation isn't working");

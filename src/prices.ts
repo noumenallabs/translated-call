@@ -11,7 +11,7 @@ export type OnCost = (cost: Cost) => void;
 export const SARVAM_PLANS = ["payg", "pro", "growth", "business"] as const;
 type Plan = (typeof SARVAM_PLANS)[number];
 type PlanPrices = { heard: number; translated: number; spoken: Readonly<Record<string, number>> };
-const SARVAM: Readonly<Record<Plan, PlanPrices>> = {
+export const SARVAM: Readonly<Record<Plan, PlanPrices>> = {
   payg: { heard: 0.49, translated: 2, spoken: { "bulbul:v4-flash": 2, "bulbul:v3": 3 } },
   pro: { heard: 0.45, translated: 1.7, spoken: { "bulbul:v4-flash": 1.85, "bulbul:v3": 2.85 } },
   growth: { heard: 0.41, translated: 1.5, spoken: { "bulbul:v4-flash": 1.7, "bulbul:v3": 2.7 } },

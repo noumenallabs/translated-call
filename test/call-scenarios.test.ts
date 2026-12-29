@@ -41,7 +41,7 @@ async function until<T>(get: () => T | undefined | false, label: string): Promis
 
 async function call() {
   dir = mkdtempSync(join(tmpdir(), "scenario-"));
-  fake = fakeSarvam({ [LINE]: LINE_HI });
+  fake = fakeSarvam({ [LINE]: LINE_HI, [LINE_HI]: LINE });
   server = createGatewayServer({ config: loadConfig({ PORT: "0", METRICS_DIR: dir, SARVAM_API_KEY: "k" }) });
   const { port } = await server.start();
   const events: ServerEvent[] = [];
@@ -56,6 +56,11 @@ async function call() {
   return {
     events,
     send,
+    syncSettings: async () => {
+      const ts = events.length;
+      send({ type: "ping", ts });
+      await until(() => events.some(e => e.type === "pong" && e.ts === ts), "settings applied");
+    },
     owner,
     requests: (path: string) => fake!.requests.filter((r) => r.path === path).length,
     /** Pieces of voice the customer got. */
@@ -111,12 +116,11 @@ describe("a call with faults", () => {
     assert.equal(c.requests(VOICE), 1);
   });
 
-  it("the same words sent twice are spoken once", async () => {
+  it("1,000 copies of one final trigger one synthesis", async () => {
     const c = await call();
     const stream = await c.owner();
     const final = { event: "transcript.final", utterance_idx: 0, text: LINE };
-    stream.message(final);
-    stream.message(final);
+    for (let i = 0; i < 1000; i++) stream.message(final);
     await c.voiced();
     await sleep(100);
     assert.equal(c.requests(VOICE), 1);
@@ -175,6 +179,38 @@ describe("a call with faults", () => {
     assert.ok(Date.now() - started >= 950, "asked again too soon");
   });
 
+  it("reports reverse translations separately and stops requesting them when disabled", async () => {
+    const c = await call();
+    const stream = await c.owner();
+    c.send({ type: "call.captions", on: true });
+    await c.syncSettings();
+    stream.hear(LINE);
+    await until(() => c.events.some(e => e.type === "turn.back"), "back translation");
+    const first = await c.records(3);
+    assert.equal(first.filter(r => r.reverse).length, 1);
+    assert.match(costsReport(first.map(r => JSON.stringify(r)).join("\n")), /translate-back sarvam-chat/);
+    c.send({ type: "call.captions", on: false });
+    await c.syncSettings();
+    stream.hear(LINE);
+    await until(() => c.requests(VOICE) === 2, "second spoken line");
+    assert.equal(c.requests(CHAT), 3);
+  });
+
+  it("groups legacy and current subtitle records without changing totals", () => {
+    const base = { at: "2026-01-01T00:00:00Z", stage: "translate", outcome: "ok" };
+    const records = [
+      { ...base, service: "sarvam-chat", inr: 1, usd: 0.1 },
+      { ...base, service: "sarvam-chat", reverse: true, inr: 2, usd: 0.2 },
+      { ...base, service: "sarvam-chat subtitle", inr: 3, usd: 0.3 },
+      { ...base, service: "sarvam-chat subtitle", reverse: true, inr: 4, usd: 0.4 },
+    ];
+    const report = costsReport(records.map(r => JSON.stringify(r)).join("\n"));
+    assert.match(report, /2026-01-01 \(UTC\): ₹10\.00 \+ \$1\.0000 before tax/);
+    assert.match(report, /translate-back sarvam-chat\s+3 requests, 0 failed, 0 cancelled, ₹9\.00 \+ \$0\.9000/);
+    assert.match(report, /translate sarvam-chat\s+1 requests, 0 failed, 0 cancelled, ₹1\.00 \+ \$0\.1000/);
+    assert.doesNotMatch(report, /subtitle/);
+  });
+
   it("records every request with its outcome and cost, and no words", async () => {
     const c = await call();
     fake!.state.faults[CHAT] = [{ delayMs: 3000 }];
@@ -191,6 +227,17 @@ describe("a call with faults", () => {
     const text = readFileSync(join(dir, "requests.jsonl"), "utf8");
     assert.ok(!text.includes("blue") && !text.includes("नीली") && !text.includes('"k"'), "words or a key in the records");
     assert.match(costsReport(text), /before tax[\s\S]*voice bulbul:v4-flash\s+2 requests, 1 failed, 0 cancelled/);
+  });
+
+  it("tells the translation for the subtitle apart from the one that is spoken", async () => {
+    const c = await call();
+    c.send({ type: "call.captions", on: true });
+    await c.syncSettings();
+    (await c.owner()).hear(LINE);
+    await c.voiced();
+    const records = await c.records(3);
+    const services = records.filter((r) => r.stage === "translate").map((r) => r.service).sort();
+    assert.deepEqual(services, ["sarvam-chat", "sarvam-chat subtitle"]);
   });
 
   it("goes on when the records can't be written", async () => {
@@ -223,4 +270,16 @@ describe("a call with faults", () => {
     assert.ok(!jsonl.includes("blue") && !jsonl.includes("नीली"), "words in the metrics file");
     assert.match(timingsReport(jsonl), /Owner to customer: 1 lines, 0 failed[\s\S]*speech to voice/);
   });
+});
+
+it("cost report reconciles late adjustments once without adding requests", () => {
+  const base = { at: "2026-01-01T00:00:00Z", stage: "live", service: "gemini", outcome: "ok" };
+  const entries = [
+    { ...base, id: "stream", usd: 0.1 },
+    { ...base, id: "stream:1", adjustment: true, usd: 0.05 },
+    { ...base, id: "stream:1", adjustment: true, usd: 0.05 },
+  ];
+  const report = costsReport(entries.map((entry) => JSON.stringify(entry)).join("\n"));
+  assert.match(report, /1 requests, 0 failed, 0 cancelled/);
+  assert.match(report, /\$0\.1500/);
 });

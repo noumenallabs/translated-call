@@ -73,3 +73,7 @@ that, not of the command.
 
 The store listing, a limit on connections per address, an admin website, and a spoken notice to the
 person called (removed on 24 December 2026; bringing it back is Hemanth's decision).
+
+## Audio sent twice
+
+The extension sends a random audioStreamId and increasing frame sequence across hosted reconnects. The gate remembers the latest stream per access key and discards repeated or stale sequences. Old clients without the ID keep their existing behaviour. Worker restarts start a new stream. This is process-local, so keep the single-instance deployment constraint.

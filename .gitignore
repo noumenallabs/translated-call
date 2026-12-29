@@ -7,3 +7,4 @@ metrics/
 cache/
 debug.jsonl
 config/access.json
+__pycache__/

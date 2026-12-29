@@ -115,6 +115,7 @@
       apply();
     }
     mics.add(mic);
+    loudFrames = 0;
     ownerHeard = false; // another microphone, such as a headset just put on, may give nothing
     ownerLoudAt = 0;
     apply();
@@ -369,7 +370,8 @@
         place = next;
         if (place) queue.forEach(plan);
       },
-      debug: () => ({ place: Boolean(place), queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
+      // `rate` is what `planned` and `samplesIn` are counted at. It is often 16000 for the owner and 48000 for the customer.
+      debug: () => ({ place: Boolean(place), rate: place?.ctx.sampleRate ?? null, queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
         ahead: place ? Math.round((end - place.ctx.currentTime) * 100) / 100 : null }),
     };
   }
@@ -414,7 +416,8 @@
   const QUIET = 0.01; // about -40 dBFS: speech close to any working microphone is louder
   const QUIET_FOR = 10_000; // ms of translation on without one louder moment
   let ownerLoudAt = 0;
-  let ownerHeard = false; // a louder moment this call: the microphone works, and quiet is only listening
+  let ownerHeard = false;
+  let loudFrames = 0; // A single click must not suppress the quiet-mic warning for the entire call.
   let micQuiet = false;
   function checkMicQuiet(loudness) {
     const now = performance.now();
@@ -429,7 +432,10 @@
   function heard(from, { pcm, loudness, translation }) {
     if (call.state !== 'connected') return;
     stats.heard[from]++;
-    if (from === 'owner' && !call.muted && loudness >= QUIET) ownerHeard = true; // also before translation is on
+    if (from === 'owner' && !ownerHeard) {
+      loudFrames = !call.muted && loudness >= QUIET && translation <= SPEECH ? loudFrames + 1 : 0;
+      ownerHeard = loudFrames >= 2;
+    }
     if (from === 'owner' && on && !call.muted) checkMicQuiet(loudness);
     else if (from === 'owner') ownerLoudAt = 0;
     stats.heardPeak[from] = Math.max(stats.heardPeak[from], Math.round(loudness * 1000) / 1000);
@@ -604,6 +610,7 @@
     if (call.state === 'none') {
       waitingTick = null;
       ownerLoudAt = 0;
+      loudFrames = 0;
       ownerHeard = false;
       micQuiet = false;
     }

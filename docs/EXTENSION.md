@@ -1,5 +1,7 @@
 # Translation inside WhatsApp Web: how the parts fit
 
+For the experimental `npm run start:engines` mode, see its [decisions](adr/README.md). The rest of this page describes normal calls.
+
 The owner starts a call in WhatsApp Web. A small popup shows on the call with a voice animation, an on/off
 toggle, a settings sheet, subtitles and a conversation panel. Everything else happens in the background. There is no separate website.
 
@@ -194,3 +196,9 @@ switches translation off with the reason if it gets `auth.refused`. Without it, 
 A client's copy names the server as `hosted_server` in its manifest. It takes only the key from storage, opens `setup.html` when it
 is installed or switched on before set up, and never uses a translator on the computer. Setup sends `auth` with `check: true`, which
 answers `auth.ok` without taking the key's seat.
+
+Changing the hosted server or key switches translation off, clears the old context and account state and requires explicit reactivation. A planned reconnect waits for the active tab's voice-end signal for the correct listener, up to the existing forced reconnect deadline. Acknowledgement means local playback finished. It cannot prove delivery over WhatsApp.
+
+## Cost records
+
+The local requests.jsonl report records late stream corrections separately. Run `npm run costs` to see the subtitle's translation under `translate-back`, sum corrections and ignore repeated record IDs. The call summary remains a snapshot taken at hangup. A late correction appears on its arrival date. Provider invoices remain authoritative.

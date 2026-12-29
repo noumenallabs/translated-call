@@ -21,12 +21,14 @@ export type SttEvent = {
 };
 
 export type SttStream = {
+  reset?(): void;
   sendAudio(pcm16: Buffer | Int16Array): void;
   flush(): void;
   close(): void;
 };
 
 export type SttProvider = {
+  name?: string;
   openStream(opts: {
     direction: Direction;
     languageCode: string;
@@ -45,6 +47,7 @@ export type TtsProvider = {
   /** The model or service, for the request records. */
   name?: string;
   synthesize(opts: {
+    onLocalPlayback?: () => void;
     text: string;
     languageCode: string;
     voice: string;
