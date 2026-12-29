@@ -1,0 +1,50 @@
+# The experimental local translation mode, installed and run from nothing on Windows: the owner's computers run it,
+# and it is developed on Linux. It downloads about 1.1 GB of public files and uses no key or paid service.
+name: Local mode on Windows
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/local-windows.yml
+      - scripts/local/**
+      - scripts/check-hybrid.ts
+      - src/computer.ts
+      - src/hybrid.ts
+      - src/vendors/local-*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: npm run setup:local -- --yes
+      - run: npm run check:hybrid
+      # A shop computer has no compilers. These two are the only parts that need one, so they are built here.
+      - run: |
+          mkdir cache/prebuilt
+          cp cache/hybrid/libtinyasr.so cache/prebuilt/
+          python -m pip wheel --no-deps indictranstoolkit==1.1.1 -w cache/prebuilt
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: local-windows-prebuilt
+          path: cache/prebuilt
+          retention-days: 30
+      # And the same again with them, as a computer without compilers would. pip may not build anything.
+      - run: rm -rf cache/hybrid && npm run setup:local -- --yes && npm run check:hybrid
+        shell: bash
+        env:
+          PIP_ONLY_BINARY: indictranstoolkit

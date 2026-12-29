@@ -22,7 +22,7 @@ const voice = createSarvamTtsProvider({
     return new Response(Buffer.alloc(4800, 4));
   },
 });
-const runtime = await hybridVendors(process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || "cache/hybrid/venv/bin/python", voice, 10000);
+const runtime = await hybridVendors(process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || (process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python"), voice, 10000);
 const events: ServerEvent[] = [];
 const session = new CallSession({
   ...runtime.vendors, store: loadStoreConfig("config/store.example.json"), mockMode: false,

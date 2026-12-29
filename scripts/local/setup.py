@@ -7,6 +7,7 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1] / "cache" / "hybrid"
+PREBUILT = HERE.parents[1] / "cache" / "prebuilt" / "libtinyasr.so"
 ASR = "https://raw.githubusercontent.com/dkaraush/tinyasr/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0/"
 REVISIONS = {
     "en-indic": "1eaa43a3fb76f382f1b22c76e56f6ab4926ad68b",
@@ -45,8 +46,12 @@ def install(manifest):
 
 
 if __name__ == "__main__":
-    install("source.sha256")
-    subprocess.run(["rustc", "--edition=2024", "--crate-type=cdylib", "-C", "opt-level=3",
-                    "-C", "panic=abort", "--cfg", 'feature="std"', "--cfg", 'feature="c-api"',
-                    "src/lib.rs", "-o", "libtinyasr.so"], cwd=ROOT, check=True)
+    if PREBUILT.is_file():
+        ROOT.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PREBUILT, ROOT / "libtinyasr.so")
+    else:
+        install("source.sha256")
+        subprocess.run(["rustc", "--edition=2024", "--crate-type=cdylib", "-C", "opt-level=3",
+                        "-C", "panic=abort", "--cfg", 'feature="std"', "--cfg", 'feature="c-api"',
+                        "src/lib.rs", "-o", "libtinyasr.so"], cwd=ROOT, check=True)
     install("assets.sha256")
