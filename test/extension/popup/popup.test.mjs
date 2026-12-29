@@ -335,3 +335,16 @@ test('the whole conversation opens down the side and goes back', async () => {
   assert.equal(await page.getByRole('button', { name: 'Whole conversation' }).count(), 0);
   await page.close();
 });
+
+test('the two-engine desktop discloses the providers and keeps Odia on Economy', async () => {
+  const page = await open({ state: { tiers: true } });
+  for (const backup of [false, true]) {
+    await page.evaluate(value => popup.update({ backup: value }), backup);
+    await page.locator('.lang').click();
+    const option = page.getByRole('menuitemcheckbox', { name: /Premium · Gemini Live 1/, checked: backup });
+    assert.match(await option.innerText(), backup ? /Audio goes to Google/ : /Experimental.*Premium.*Google/);
+    if (backup) assert.equal(await page.getByRole('menuitemradio', { name: /Odia/ }).getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Escape');
+  }
+  await page.close();
+});

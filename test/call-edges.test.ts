@@ -15,7 +15,7 @@ const store = loadStoreConfig("config/store.example.json");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A call whose speech and translator are in the test's hands. The translator says the line as it got it. */
-async function call(opts: { holdMs?: number; delayMs?: number; now?: () => number } = {}) {
+async function call(opts: { holdMs?: number; delayMs?: number; translationGate?: Promise<void>; now?: () => number } = {}) {
   const events: ServerEvent[] = [];
   const listeners: Partial<Record<"stylist" | "shopper", (e: SttEvent) => void>> = {};
   const session = new CallSession({
@@ -32,6 +32,7 @@ async function call(opts: { holdMs?: number; delayMs?: number; now?: () => numbe
       primary: {
         name: "same", kind: "llm", unavailable: () => null,
         translate: async (x) => {
+          if (opts.translationGate) await opts.translationGate;
           await sleep(opts.delayMs ?? 0);
           return `अनुवाद ${x.src === "te" ? "(te) " : ""}${x.text}`;
         },
@@ -76,11 +77,14 @@ describe("a price cut in two by a pause", () => {
 
 describe("lines that wait behind a slow one", () => {
   it("are all said", async () => {
-    const t = await call({ delayMs: 80 });
-    for (const line of ["We have it in red.", "The price is four five.", "Delivery is free."]) {
-      t.hears(line);
-      await sleep(5);
-    }
+    // Keep the first translation pending until both following lines have queued.
+    let release!: () => void;
+    const translationGate = new Promise<void>(resolve => { release = resolve; });
+    const t = await call({ translationGate });
+    t.hears("We have it in red.");
+    t.hears("The price is four five.");
+    t.hears("Delivery is free.");
+    release();
     // A busy machine takes longer than the two translations and voices need by themselves.
     for (let waited = 0; t.lines().length < 2 && waited < 5000; waited += 20) await sleep(20);
     await sleep(100); // nothing more follows

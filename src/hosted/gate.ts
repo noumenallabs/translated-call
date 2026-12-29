@@ -52,6 +52,8 @@ export function createGate(opts: GateOptions) {
     return access;
   }
 
+  // One high-water mark per seat. Never compare words or retain the audio.
+  const inputs = new Map<string, { id: string; seq: number }>();
   /** The open call of each access key. */
   const calls = new Map<string, { close: (reason: Refusal | "replaced") => void; flush: () => void }>();
   /** Call ids each client was given, so no client can continue another's. */
@@ -68,6 +70,7 @@ export function createGate(opts: GateOptions) {
     let second = 0;
     let messages = 0;
     let open = true;
+    let input: { id: string; seq: number } | undefined;
 
     const flush = () => {
       const now = Date.now();
@@ -126,11 +129,19 @@ export function createGate(opts: GateOptions) {
         if (++messages > MESSAGES_PER_SECOND) return tooFast();
         // Diagnostics are written to disk, injected text and greetings cost money: none is for the internet.
         if ((message.type as string) === "client.debug" || message.type === "demo.inject" || message.type === "call.greet") return null;
+        if (message.type === "call.start") {
+          const previous = inputs.get(slot);
+          const id = message.audioStreamId;
+          input = !id ? undefined : previous?.id === id ? previous : { id, seq: -1 };
+          if (input) inputs.set(slot, input);
+        }
         if (message.type === "call.start" && message.parentCallId && !mine.has(message.parentCallId)) {
           return { ...message, parentCallId: undefined };
         }
         if (message.type === "audio.chunk") {
           if (message.sampleRate !== 16000) return null;
+          if (input && message.seq <= input.seq) return null;
+          if (input) input.seq = message.seq;
           const at = Date.now();
           // Two sides, both talking all the time.
           allowance = Math.min(AUDIO_SPARE_MS, allowance + (at - refilledAt) * AUDIO_SPEED * 2);

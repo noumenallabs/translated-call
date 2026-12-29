@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 export function costsReport(jsonl: string): string {
   const days = new Map<string, Map<string, { requests: number; cancelled: number; failed: number; inr: number; usd: number }>>();
+  const seen = new Set<string>();
   for (const line of jsonl.split("\n")) {
     let r;
     try {
@@ -18,13 +19,21 @@ export function costsReport(jsonl: string): string {
       continue; // empty, or half written
     }
     if (typeof r?.at !== "string") continue;
+    if (typeof r.id === "string") {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+    }
     const day = r.at.slice(0, 10);
     const services = days.get(day) ?? days.set(day, new Map()).get(day)!;
-    const key = `${r.stage} ${r.service}`;
+    const subtitle = r.stage === "translate" && typeof r.service === "string" && r.service.endsWith(" subtitle");
+    const service = subtitle ? r.service.slice(0, -" subtitle".length) : r.service;
+    const key = `${r.reverse || subtitle ? "translate-back" : r.stage} ${service}`;
     const sum = services.get(key) ?? services.set(key, { requests: 0, cancelled: 0, failed: 0, inr: 0, usd: 0 }).get(key)!;
-    sum.requests++;
-    if (r.outcome === "cancelled") sum.cancelled++;
-    else if (r.outcome !== "ok") sum.failed++;
+    if (!r.adjustment) {
+      sum.requests++;
+      if (r.outcome === "cancelled") sum.cancelled++;
+      else if (r.outcome !== "ok") sum.failed++;
+    }
     sum.inr += Number(r.inr) || 0;
     sum.usd += Number(r.usd) || 0;
   }

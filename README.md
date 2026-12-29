@@ -12,6 +12,18 @@ with a switch and a language list. The customer hears the owner in their own lan
 run `npm ci` and `npm start`, load the `extension` folder in Chrome, and try it with a spare number first.
 
 See the [Sarvam rollout plan](docs/SARVAM-ROLLOUT.md) before enabling customer calls.
+Compare [speech costs and provider tradeoffs](docs/LOW-COST-SPEECH.md) offline with `npm run speech:compare`.
+
+### Experimental: local translation modes
+
+`npm run start:hybrid` and `npm run start:engines` are experiments for a Linux desktop. They are off unless you start
+them, and nobody should use them on a customer call yet. `npm start` does not load them.
+
+The [hybrid gateway](docs/HYBRID.md) runs recognition and translation locally and uses Bulbul for new speech. The
+[two-engine mode](docs/adr/README.md) adds Gemini Live 1 as a Premium choice. Both hold back lines that fail a number
+check and can reword price statements. The speech recognizer they use, TinyASR, is GPL-3.0-or-later. It is not in this
+repository or in the npm packages: `scripts/local/setup.py` downloads it. Review its terms before giving anyone a copy
+that includes it. See the [release checks](docs/adr/005-release.md) first.
 
 ## Before real calls
 

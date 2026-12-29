@@ -19,3 +19,21 @@ test("winning hedge cancels the outstanding request", async () => {
   assert.equal(result.translatedText, "नमस्ते");
   assert.equal(aborted, true);
 });
+
+test("a line is still sent when both routes have just been failing", async () => {
+  let up = false;
+  let calls = 0;
+  const route = (name: string) => ({ name, kind: "mt" as const, unavailable: () => null, async translate() {
+    calls++;
+    if (!up) throw Error("HTTP 503");
+    return "नमस्ते";
+  }});
+  const translator = createTranslator({ primary: route("sarvam-chat"), fallback: route("sarvam-mayura") });
+  const request = { text: "hello", src: "en", dst: "hi", direction: "stylist", speakerGender: "female", listenerGender: "female", context: [] } as const;
+  for (let i = 0; i < 4; i++) await translator.translate({ ...request, context: [] });
+  up = true;
+  calls = 0;
+  const result = await translator.translate({ ...request, context: [] });
+  assert.equal(result.translatedText, "नमस्ते");
+  assert.ok(calls > 0, "the service was asked");
+});
