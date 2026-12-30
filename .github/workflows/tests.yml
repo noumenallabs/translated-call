@@ -31,6 +31,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:offline
 
   # The real extension in Chrome, with a stand-in WhatsApp call. It measures live sound, so each part gets a machine of its own.
   chrome:

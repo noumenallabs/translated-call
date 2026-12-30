@@ -4,6 +4,8 @@
 
 [ADR 006](006-browser-offline.md) proposes a separate offline extension. It covers two-way admission, audio recovery, model provisioning, performance budgets and adversarial review. No live pair is qualified.
 
+[ADR 007](007-offline-lab.md) defines the offline research harness, reproducible experiments and decision criteria.
+
 ## Desktop translation
 
 **Experimental.** These records govern `npm run start:engines`. Each accepted decision applies to this entry point unless it explicitly names another. Acceptance records an engineering choice. Customer deployment requires the evidence in [ADR 005](005-release.md).

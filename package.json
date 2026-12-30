@@ -29,7 +29,10 @@
     "timings": "node scripts/timings.ts",
     "measure": "node --env-file-if-exists=.env scripts/measure.ts",
     "check:sarvam": "node --env-file-if-exists=.env scripts/sarvam-check.ts",
-    "test:real": "node test/e2e/real-call.mjs"
+    "test:real": "node test/e2e/real-call.mjs",
+    "lab:offline": "node scripts/offline/lab.mjs",
+    "test:offline": "node --test test/offline/*.test.mjs",
+    "bench:offline": "node scripts/offline/benchmark.mjs"
   },
   "dependencies": {
     "@google/genai": "3.12.0",

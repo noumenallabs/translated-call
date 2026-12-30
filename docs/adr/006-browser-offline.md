@@ -4,6 +4,8 @@
 **Baseline** [83827aa](https://github.com/noumenallabs/translated-call/tree/83827aa) · Chrome MV3 · one profile, one connected call, two listeners.
 **Decision owner** Extension and speech runtime maintainers. Revisit after the first complete pair or a failed recovery gate.
 
+See [ADR 007](007-offline-lab.md) for the executable controller model, duplex jitter results and revised 1,450 ms preparation target.
+
 ## 1. Decision
 
 Build an independently installable **offline-only extension variant** from shared audio sources. Keep an extension tab open for setup, model ownership and controls. Use dedicated workers for inference. Keep the existing desktop and hosted implementations unchanged. Install only one variant in a test profile. Disable automatic online fallback, automatic call resumption and unattended model installation.
