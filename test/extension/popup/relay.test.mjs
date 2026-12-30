@@ -198,7 +198,7 @@ test('extension reloaded or removed: the own voice comes back, the popup says so
   tab.on('console', (m) => errors.push(m.text()));
   chrome.worker.evaluate(() => chrome.runtime.reload()).catch(() => {});
   const text = () => tab.evaluate(() => [...document.documentElement.children].at(-1).shadowRoot?.querySelector('.msg').textContent);
-  await until(async () => (await text()) === 'Stopped. Reload the tab later', 'the message');
+  await until(async () => (await text()) === 'Reload WhatsApp after this call', 'the message');
   assert.deepEqual(await tab.evaluate(() => fromExt.slice(-3).map((m) => [m.type, m.on ?? m.kind])), [['translate', false], ['stop', undefined], ['tick', 'alert']]);
   await tab.evaluate(() => postMessage({ __tc: 'page', type: 'call', state: 'none', id: null, muted: false }, origin));
   await until(async () => !(await pill(tab)), 'the popup to go');

@@ -578,7 +578,24 @@
     modelId ??= model.id ? String(model.id) : null; // it can change when an outgoing call meets an incoming one
     // Between two calls isInConnectedCall can still be about the first.
     const isConnected = calls.isInConnectedCall && !RINGING.includes(state);
-    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw() };
+    const peer = readPeer(model);
+    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw(), ...(peer && { peer }) };
+  }
+
+  /**
+   * Who the call is with: their chat's id, the name WhatsApp shows for it, and whether it is a group or has video.
+   * Nothing where WhatsApp doesn't say, and then the language is asked on each call.
+   */
+  function readPeer({ peerJid, isGroup, isVideo }) {
+    if (!peerJid) return null;
+    let chat = null;
+    try {
+      chat = window.require('WAWebCollections').Chat.get(peerJid);
+    } catch {
+      // Not there: the id alone still remembers the language for calls
+    }
+    const id = chat?.id ?? peerJid;
+    return { id: id?._serialized ?? String(id), name: String(chat?.formattedTitle ?? chat?.name ?? ''), group: Boolean(isGroup), video: Boolean(isVideo) };
   }
 
   const isRaw = () => raw?.readyState === 'live';
@@ -596,7 +613,8 @@
   function update() {
     try {
       const next = readCall();
-      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw) return;
+      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw
+        && JSON.stringify(next.peer) === JSON.stringify(call.peer)) return;
       const isSame = next.state !== 'none' && (next.id === call.id || call.id === null);
       if (!isSame && call.state !== 'none') setCall(none);
       if (next.state !== 'none') setCall(next);

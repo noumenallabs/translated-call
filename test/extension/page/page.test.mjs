@@ -359,6 +359,24 @@ describe('page.js', { concurrency: 1 }, () => {
     assert.deepEqual(await wa.run(() => wa.said), []);
   });
 
+  check('says who the call is with, as far as WhatsApp does', {}, async (wa) => {
+    await wa.run(() => {
+      wa.chats['91@c.us'] = { id: { _serialized: '12@lid' }, formattedTitle: 'Asha' };
+      wa.setCall('A', 6, false, { peerJid: '91@c.us', isGroup: false, isVideo: true });
+    });
+    await wait(100);
+    await wa.run(() => wa.setCall('B', 6, false, { peerJid: '92@c.us' }));
+    await wait(100);
+    await wa.run(() => wa.setCall('C', 6));
+    await wait(100);
+    const peers = (await wa.said('call')).filter((m) => m.state === 'connected').map((m) => [m.id, m.peer]);
+    assert.deepEqual(Object.fromEntries(peers), {
+      A: { id: '12@lid', name: 'Asha', group: false, video: true }, // the chat's own id, which voice messages use
+      B: { id: '92@c.us', name: '', group: false, video: false },
+      C: undefined,
+    });
+  });
+
   check("without WhatsApp's call list, an open microphone and playback mean a call", { module: false }, async (wa) => {
     await wa.run(async () => { await wa.capture(); await wa.play(); });
     await wa.tell('translate', { on: true });

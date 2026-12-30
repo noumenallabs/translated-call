@@ -30,6 +30,8 @@ const CUSTOMER_LANGS = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
 const OWNER_LANGS = ['en', 'te'];
 const VOICES = ['female', 'male'];
 const BACKUP_MODEL = 'gemini-live-1'; // the server moves on to 3.8 Live when Google refuses this one
+const NO_CREDIT = 'Translation credit is used up. Tell whoever set this up';
+const NO_KEY = "The translation key doesn't work. Tell whoever set this up";
 const MOST_LINES = 200; // of one call, for the conversation panel
 
 const SECOND = 1000;
@@ -50,7 +52,10 @@ const RECONNECT_ANYWAY = 55 * MINUTE;
 const MAX_UNSENT = 100_000; // bytes, about 2 seconds of audio
 
 const relays = new Map(); // port -> { kind, call, translate, state }; the last two are what it was last told
-const langs = { customerLang: 'hi', ownerLang: 'en', voice: 'female' }; // chosen in the popup and remembered
+// Chosen in the popup and remembered. The customer's language is not here: it belongs to the call, and is remembered
+// for its chat, as voice messages do.
+const langs = { ownerLang: 'en', voice: 'female' };
+let ownAsked = false; // the owner has said, or been shown, which language they speak
 let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the call's lines, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
@@ -110,10 +115,11 @@ chrome.storage.onChanged?.addListener((changes, area) => {
 });
 
 const loaded = Promise.all([
-  chrome.storage.local.get(['customerLang', 'ownerLang', 'voice', 'captions', 'hosted']),
+  chrome.storage.local.get(['ownerLang', 'voice', 'captions', 'hosted']),
   chrome.storage.session.get('call'),
 ]).then(([local, session]) => {
   setLangs(local);
+  ownAsked = OWNER_LANGS.includes(String(local.ownerLang));
   if (!hostedChanged) setHosted(local.hosted);
   captions = local.captions !== false;
   saved = hostedChanged ? null : session.call ?? null;
@@ -185,23 +191,42 @@ function fromRelay(port, m) {
       break;
     case 'set':
       {
+        const mine = call && (isCall || relay.kind === 'popout');
         const changed = setLangs(m);
         if (changed) chrome.storage.local.set({ ...langs });
+        const picked = mine && CUSTOMER_LANGS.includes(m.customerLang) ? m.customerLang : null;
+        const relanguaged = Boolean(picked) && call.lang !== picked;
+        if (picked) {
+          call.lang = picked;
+          rememberLang(call.peer, picked);
+          if (!ownAsked) chrome.storage.local.set({ ...langs }); // shown beside the first choice, and left as it was
+          ownAsked = true;
+          save();
+        }
+        if (OWNER_LANGS.includes(m.ownerLang)) ownAsked = true;
         // The other translator is for this call only, so it is kept with the call.
-        const switched = call && typeof m.backup === 'boolean' && (isCall || relay.kind === 'popout') && call.backup !== m.backup;
+        const switched = mine && typeof m.backup === 'boolean' && call.backup !== m.backup;
         if (switched) {
           call.backup = m.backup;
           save();
         }
-        if ((changed || switched) && call?.failed && !notSetUp()) Object.assign(call, { failed: '', on: true }); // choosing is trying again
+        if ((changed || relanguaged || switched || picked) && call?.failed && !notSetUp()) {
+          Object.assign(call, { failed: '', final: false, on: Boolean(call.lang) }); // choosing is trying again
+        }
       }
       if (typeof m.captions === 'boolean') {
-        captions = m.captions;
-        chrome.storage.local.set({ captions });
+        // On a video call they start hidden, so as not to cover what is being shown, and the choice is that call's.
+        if (call?.peer?.video) call.videoCaptions = m.captions;
+        else {
+          captions = m.captions;
+          chrome.storage.local.set({ captions });
+        }
       }
       if (call && typeof m.on === 'boolean' && (isCall || relay.kind === 'popout')) {
-        call.on = m.on;
+        // Nothing is translated until someone has said what the customer speaks.
+        call.on = m.on && Boolean(call.lang);
         call.failed = '';
+        call.final = false;
         call.back = false;
         if (!m.on) {
           call.context = [];
@@ -218,10 +243,9 @@ function fromRelay(port, m) {
   }
 }
 
-/** @param {{ customerLang?: any, ownerLang?: any, voice?: any }} chosen */
-function setLangs({ customerLang, ownerLang, voice }) {
+/** @param {{ ownerLang?: any, voice?: any }} chosen */
+function setLangs({ ownerLang, voice }) {
   const before = Object.values(langs).join();
-  if (CUSTOMER_LANGS.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS.includes(ownerLang)) langs.ownerLang = ownerLang;
   if (VOICES.includes(voice)) langs.voice = voice;
   return before !== Object.values(langs).join();
@@ -234,7 +258,7 @@ function setLangs({ customerLang, ownerLang, voice }) {
 function model() {
   if (tiers) return call?.backup ? BACKUP_MODEL : "sarvam";
   if (noKey.includes('sarvam')) return BACKUP_MODEL;
-  return call?.backup && !noKey.includes(BACKUP_MODEL) && langs.customerLang !== 'od' ? BACKUP_MODEL : 'sarvam';
+  return call?.backup && !noKey.includes(BACKUP_MODEL) && call?.lang !== 'od' ? BACKUP_MODEL : 'sarvam';
 }
 
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
@@ -250,16 +274,18 @@ function followCall() {
     call = null;
   }
   if (relay) {
-    const { id, state, muted, raw } = relay.call;
+    const { id, state, muted, raw, peer } = relay.call;
     if (!call) {
       // A new call starts with translation off: the owner switches it on for a customer. Personal calls are never
       // sent anywhere unless the owner asks.
       const known = id && saved?.id === id ? saved : { on: false, serverId: undefined, backup: false };
-      call = { port, id, connected: false, on: known.on, backup: Boolean(known.backup), context: [],
+      const lang = CUSTOMER_LANGS.includes(known.lang) ? known.lang : null;
+      call = { port, id, connected: false, on: known.on && Boolean(lang), lang, backup: Boolean(known.backup), context: [],
         serverId: known.serverId, failed: '', offline: '', downSince: 0, unheard: false, ownerGone: false, note: '', misses: 0, customerAt: 0, ownerAt: 0, muted: true };
     }
     call.port = port;
     call.id = id ?? call.id;
+    if (peer) meet(call, peer);
     call.connected = state === 'connected';
     if (call.muted && muted === false) call.ownerAt = Date.now();
     call.muted = muted !== false;
@@ -286,6 +312,39 @@ function sayItIsOff() {
   }, NOTE_SHOWN);
 }
 
+/** Who the call is with, as WhatsApp says. The language last chosen for their chat is theirs again. */
+function meet(current, { id, name, group, video }) {
+  // A name that is only a number says nothing beside the call, which shows it already.
+  const called = typeof name === 'string' && !/^\+?[\d\s()-]+$/.test(name) ? name : '';
+  // A group's members may each speak their own, so nothing is remembered for one.
+  const key = !group && typeof id === 'string' && id ? id : '';
+  const other = key !== (current.peer?.key ?? '');
+  current.peer = { key, name: group ? '' : called, video: Boolean(video) };
+  if (!other || !key) return;
+  // Picked before WhatsApp had said who this is: it is theirs.
+  if (current.lang) return void rememberLang(current.peer, current.lang);
+  savingLang
+    .then(async () => (await chatLangs())[await chatKey(key)])
+    .then((lang) => {
+      // What the owner has picked meanwhile stands.
+      if (call !== current || current.lang || !CUSTOMER_LANGS.includes(lang)) return;
+      current.lang = lang;
+      save();
+      update();
+    }, () => {});
+}
+
+function rememberLang(peer, lang) {
+  if (!peer?.key) return Promise.resolve(false);
+  const written = savingLang.then(async () => chrome.storage.local.set({ noteLangs: { ...(await chatLangs()), [await chatKey(peer.key)]: lang } }));
+  savingLang = written.then(() => {}, () => {}); // one failed write must not stop the later ones
+  return written.then(() => true, () => false);
+}
+
+/** The customer, by name where WhatsApp gives one. */
+const them = () => call?.peer?.name || 'the customer';
+const Them = () => call?.peer?.name || 'The customer';
+
 function remember(id, on) {
   if (!id || translated.includes(id) === on) return;
   translated = on ? [...translated, id].slice(-5) : translated.filter((other) => other !== id);
@@ -294,7 +353,7 @@ function remember(id, on) {
 function save() {
   if (!call.id) return;
   if (call.on) remember(call.id, true);
-  saved = { id: call.id, on: call.on, serverId: call.serverId, ...(call.backup && { backup: true }) };
+  saved = { id: call.id, on: call.on, lang: call.lang, serverId: call.serverId, ...(call.backup && { backup: true }) };
   chrome.storage.session.set({ call: saved });
 }
 
@@ -332,8 +391,15 @@ function show() {
       call: mine,
       on: mine ? call.on : true,
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
-      problem: !mine ? null : call.on || call.failed ? problem() : call.back ? 'Translation is off. Switch it on' : null,
+      problem: !mine ? null : call.on || call.failed ? problem() : call.back ? 'Translation is off. Tap Translate' : null,
       ...langs,
+      customerLang: (mine && call.lang) || null,
+      askOwn: !ownAsked,
+      person: (mine && call.peer?.name) || '',
+      known: Boolean(mine && call.peer?.key),
+      video: Boolean(mine && call.peer?.video),
+      ringing: Boolean(mine && !call.connected),
+      final: Boolean(mine && call.final),
       model: model(),
       backup: mine ? call.backup : false,
       unavailable,
@@ -341,8 +407,8 @@ function show() {
       tiers,
       computer: mine && call.on ? computer : null,
       popout,
-      captions,
-      lines: mine && call.on && captions ? lines : [],
+      captions: subtitled(),
+      lines: mine && call.on && subtitled() ? lines : [],
       cost: (mine && call.cost) || null,
     };
     const key = JSON.stringify(state);
@@ -353,15 +419,17 @@ function show() {
   }
 }
 
+const subtitled = () => (call?.peer?.video ? Boolean(call.videoCaptions) : captions);
+
 function problem() {
   return call.failed
     || (call.raw && "Can't use this microphone")
-    || call.offline
-    || (call.muted && call.waits && 'Unmute. The customer has not heard your last words')
+    || (call.offline && `${call.offline}. ${Them()} hears your own voice. Trying again`)
+    || (call.muted && call.waits && `Unmute. ${Them()} has not heard your last words`)
     || (call.muted && 'Your microphone is muted or unavailable')
     || (call.ownerGone && "Can't hear your microphone")
     || call.note // for a few seconds, so ahead of what may stay for the whole call
-    || (call.unheard && "Can't hear the customer")
+    || (call.unheard && `Can't hear ${them()}`)
     || (call.micQuiet && "Can't hear your microphone")
     || (computer?.slow && 'This computer is busy. Translation is slow')
     || null;
@@ -380,9 +448,10 @@ function note(text) {
   show();
 }
 
-/** Switches off and says why. The owner can switch on again. */
-function fail(text) {
+/** Switches off and says why. The owner can switch on again, unless that can't help (`final`). */
+function fail(text, final = false) {
   call.failed = text;
+  call.final = final;
   call.on = false;
   save();
   toPage({ type: 'tick', kind: 'alert' });
@@ -552,11 +621,14 @@ function send(m) {
 
 function startSession() {
   const { pair } = link;
-  if (pair && pair.captions !== captions) {
-    pair.captions = captions;
-    send({ type: 'call.captions', on: captions });
+  const shown = subtitled();
+  if (pair && pair.captions !== shown) {
+    pair.captions = shown;
+    send({ type: 'call.captions', on: shown });
   }
-  const { customerLang, ownerLang, voice } = langs;
+  const { ownerLang, voice } = langs;
+  const customerLang = call.lang;
+  if (!customerLang) return;
   const chosen = model();
   if (pair?.customerLang === customerLang) {
     if (pair.ownerLang === ownerLang && pair.voice === voice && pair.model === chosen) return;
@@ -569,7 +641,7 @@ function startSession() {
     link.voices.clear();
     link.playing.clear();
   }
-  link.pair = { customerLang, ownerLang, voice, model: chosen, captions };
+  link.pair = { customerLang, ownerLang, voice, model: chosen, captions: shown };
   link.open = false;
   link.started = false;
   link.quiet = false;
@@ -583,7 +655,7 @@ function startSession() {
     pair: { shopper: customerLang, stylist: ownerLang },
     stylistGender: voice,
     model: chosen,
-    captions,
+    captions: shown,
     context: call.context,
     ...(call.serverId && { parentCallId: call.serverId }),
   });
@@ -761,16 +833,16 @@ function noticed({ code, direction, message, turnIds = [] }) {
       fail("Translation isn't working");
       break;
     case 'no_key':
-      fail('Add your Sarvam key');
+      fail(NO_KEY, true);
       break;
     case 'no_credit':
-      fail('Sarvam credit is used up');
+      fail(NO_CREDIT, true);
       break;
     case 'bad_key':
-      fail('Check your Sarvam key');
+      fail(NO_KEY, true);
       break;
     case 'live_unavailable':
-      note('Gemini failed. Using Sarvam');
+      note('Backup failed. Using the usual translator');
       break;
     case 'not_heard':
       note("Didn't catch that. Say it again");
@@ -780,7 +852,7 @@ function noticed({ code, direction, message, turnIds = [] }) {
       if (link.pair && !link.started) fail('Update the translator');
       break;
     case 'translation_failed':
-      if (direction === 'shopper') note('Missed that. Ask them again');
+      if (direction === 'shopper') note(`Missed that. Ask ${them()} again`);
       else missed();
       break;
     case 'voice_failed': {
@@ -788,7 +860,7 @@ function noticed({ code, direction, message, turnIds = [] }) {
       closeVoices(link, to);
       lines = lines.map((line) => (turnIds.includes(line.id) ? { ...line, problem: 'voice' } : line));
       show();
-      if (to === 'owner') note('Missed that. Ask them again');
+      if (to === 'owner') note(`Missed that. Ask ${them()} again`);
       else missed();
       break;
     }
@@ -803,8 +875,8 @@ function noticed({ code, direction, message, turnIds = [] }) {
     case 'stt_error':
       // These closes are final: the server doesn't try again.
       if (message === 'slow_upload') note('Your internet is slow');
-      else if (message === 'invalid_subscription_key') fail('Check your Sarvam key');
-      else if (/quota|credit/.test(message)) fail('Sarvam credit is used up');
+      else if (message === 'invalid_subscription_key') fail(NO_KEY, true);
+      else if (/quota|credit/.test(message)) fail(NO_CREDIT, true);
       else if (message.startsWith('ws_closed_') && !call.failed) fail("Speech service isn't working");
       break;
   }
@@ -838,11 +910,7 @@ chrome.runtime.onMessage?.addListener((m, sender, reply) => {
   if (sender.id !== chrome.runtime.id || !['note', 'note.choices', 'note.lang', 'note.engine'].includes(m?.type)) return false;
   if (m.type === 'note.lang') {
     if (!m.chat || !CUSTOMER_LANGS.includes(m.lang)) return false;
-    savingLang = savingLang.then(async () => chrome.storage.local.set({ noteLangs: { ...(await chatLangs()), [await chatKey(m.chat)]: m.lang } }));
-    savingLang = savingLang.then(
-      () => reply({ ok: true }),
-      () => reply({ ok: false }), // one failed write must not stop the later ones
-    );
+    rememberLang({ key: m.chat }, m.lang).then((ok) => reply({ ok }));
     return true;
   }
   if (m.type === 'note.engine') {

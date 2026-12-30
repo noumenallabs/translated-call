@@ -79,7 +79,6 @@ before(async () => {
     writeFileSync(join(dir, file), code.replaceAll(from, to));
   };
   edit('background.js', '127.0.0.1:8080', `127.0.0.1:${port}`);
-  edit('background.js', "customerLang: 'hi', ownerLang", "customerLang: 'ml', ownerLang"); // as if a call last used Malayalam
   edit('notes.js', "mode: 'closed'", "mode: 'open'"); // so that the test can reach the buttons
   writeFileSync(join(dir, 'mic.wav'), wav(tone(600, 1, 48000, 0.3), 48000));
   context = await chromium.launchPersistentContext('', {
