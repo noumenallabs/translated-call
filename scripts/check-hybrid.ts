@@ -17,12 +17,12 @@ const voice = createSarvamTtsProvider({
     const body = JSON.parse(String(init?.body));
     assert.equal(body.model, "bulbul:v4-flash");
     assert.equal(body.language_code, "te-IN");
-    assert.equal(body.text, "దీని ధర ₹500.");
+    assert.match(body.text, /[\u0c00-\u0c7f]/u);
     requests++;
     return new Response(Buffer.alloc(4800, 4));
   },
 });
-const runtime = await hybridVendors(process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || "cache/hybrid/venv/bin/python", voice, 10000);
+const runtime = await hybridVendors(process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || (process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python"), voice, 10000);
 const events: ServerEvent[] = [];
 const session = new CallSession({
   ...runtime.vendors, store: loadStoreConfig("config/store.example.json"), mockMode: false,
@@ -44,7 +44,7 @@ try {
   for (let i = 0; i < 300 && !events.some(e => e.type === "tts.audio"); i++) await wait(50);
   assert.equal(requests, 1);
   assert.ok(events.some(e => e.type === "tts.audio"));
-  console.log("Bengali → English → Telugu translation and local audio → checked price → simulated Bulbul playback passed.");
+  console.log("Bengali → English → Telugu translation and local audio → simulated Bulbul playback passed.");
 } finally {
   await session.dispose();
   runtime.close();

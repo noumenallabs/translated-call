@@ -348,3 +348,28 @@ test('the two-engine desktop discloses the providers and keeps Odia on Economy',
   }
   await page.close();
 });
+
+test('where translation runs on this computer, the settings show how it is doing', async () => {
+  const computer = {
+    memory: { used: 1.2 * 1024 ** 3, total: 16 * 1024 ** 3 }, cpu: 30, disk: { used: 1.1 * 1024 ** 3, free: 119 * 1024 ** 3 },
+    downloads: [{ name: 'Hearing speech', bytes: 180 * 1024 ** 2 }, { name: 'Translating', bytes: 480 * 1024 ** 2 }], lineMs: 400, slow: false,
+  };
+  const page = await open({ state: { computer } });
+  await page.getByRole('button', { name: 'Languages: Tamil and English' }).click();
+  await page.getByRole('menuitem', { name: /This computer.*about 0.4 s a line/ }).click();
+  const menu = page.getByRole('menu', { name: 'This computer' });
+  assert.match(await menu.innerText(), /1\.2 of 16 GB[\s\S]*30%[\s\S]*119 GB free[\s\S]*All ✓/);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/computer.png` });
+  await page.evaluate((next) => popup.update({ computer: next }), { ...computer, cpu: 97, slow: true });
+  assert.match(await menu.innerText(), /Busy\. Translation is slow[\s\S]*97%/);
+  assert.match(await focused(page), /^‹ This computer/, 'new figures leave the focus where it is');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/computer-slow.png` });
+  await page.keyboard.press('Enter');
+  assert.equal(await page.getByRole('menuitemradio').count(), 13, 'back to the settings');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => popup.update({ computer: null }));
+  await page.getByRole('button', { name: 'Languages: Tamil and English' }).click();
+  assert.equal(await page.getByRole('menuitem', { name: /This computer/ }).count(), 0);
+  assert.deepEqual(await sets(page), [], 'looking changes nothing');
+  await page.close();
+});

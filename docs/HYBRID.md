@@ -2,23 +2,30 @@
 
 For `npm run start:engines`, see the [two-engine desktop decisions](adr/README.md). This mode offers Economy with local recognition and translation plus Sarvam voice, and Premium with Gemini Live 1. Its provider and spending policies differ from the original deployment.
 
-**Experimental.** This Linux desktop mode sends only voice synthesis requests to Sarvam. The local gateway starts two persistent Python processes over private pipes. TinyASR, Silero and TinyLID handle audio. Two IndicTrans2 INT8 models handle translation. The gateway runs the checks below before giving a translated line to Bulbul v4 Flash. An already approved [fixed phrase](LOW-COST-SPEECH.md) can play locally.
+**Experimental.** This Linux desktop mode sends only voice synthesis requests to Sarvam. The local gateway starts two persistent Python processes over private pipes. TinyASR, Silero and TinyLID handle audio. Two IndicTrans2 INT8 models handle translation. What the translation model returns goes to Bulbul v4 Flash as it is. An already approved [fixed phrase](LOW-COST-SPEECH.md) can play locally.
 
 The normal server and hosted service keep their existing behavior. The extension still uses its Sarvam selection. Check for `"hybrid":true` in the server startup log to confirm the local route. If the local runtime fails, there is **no automatic cloud recognition or translation fallback**. A failed line is withheld. Stop and restart the server if a worker exits. Switching back to `npm start` explicitly restores the original paid pipeline.
 
 ## Setup and verification
 
-Tested on x86-64 Linux, Node 24, Python 3.12 and Rust 1.101. Use an environment with rustc (2024 edition), a C linker and Python venv. Run at the repository root. Setup downloads pinned public runtime sources and model assets, verifies their SHA-256 digests and compiles the native library under the ignored cache/hybrid directory. Supply chain review and license compliance remain the operator's responsibility.
+Tested on x86-64 Linux (Node 24, Python 3.12, Rust 1.101) and, by the "Local mode on Windows" workflow, on a Windows Server runner. Use an environment with rustc (2024 edition), a C linker and Python venv. Run at the repository root. Setup downloads pinned public runtime sources and model assets, verifies their SHA-256 digests and compiles the native library under the ignored cache/hybrid directory. Supply chain review and license compliance remain the operator's responsibility.
 
 ```sh
 npm ci
-python3.12 -m venv cache/hybrid/venv
-cache/hybrid/venv/bin/python -m pip install -r scripts/local/requirements.txt
-python3.12 scripts/local/setup.py
+npm run setup:local
 npm run check:hybrid
 ```
 
-The check runs a Bengali greeting through English into Telugu, then sends a synthetic Bengali recording of a 500-rupee price through recognition and the fixed-price rule. It checks the exact Telugu sentence and simulates the Bulbul HTTP response. It exercises the call session at 40 ms per audio frame. It requires no API keys and makes no inference requests to external services. It cannot assess Bulbul's pronunciation or WhatsApp playback.
+`setup:local` shows the requirements beside what the computer has (8 GB of memory, 4 cores, 3 GB of free disk, Python 3.12 and rustc) and downloads about 1.1 GB only after a yes. A computer short of any of them is told so and nothing is downloaded. `--yes` skips the question. The three hardware figures are estimates in `src/computer.ts`, not yet tried on a modest computer. `PYTHON` chooses the Python to build with.
+
+On a computer without compilers, put the workflow's `local-windows-prebuilt` files in `cache/prebuilt` first. Setup then needs neither rustc nor the C++ build tools, only Python 3.12. Without them, Windows needs both.
+
+## This computer
+
+While translation is on, the popup's settings have a **This computer** line: the memory and processor the program and its two models use, the disk the downloads take and what is left, and how long the last line took to hear and translate. The card turns amber with "This computer is busy. Translation is slow" when that was over two seconds. The voice is not counted: it comes from Sarvam.
+
+
+The check runs a Bengali greeting through English into Telugu, then sends a synthetic Bengali recording of a 500-rupee price through recognition and translation. It checks that Telugu reaches the voice request and simulates the Bulbul HTTP response. It exercises the call session at 40 ms per audio frame. It requires no API keys and makes no inference requests to external services. It cannot assess Bulbul's pronunciation or WhatsApp playback.
 
 To use the experimental route for a real call set SARVAM_API_KEY in .env, disable mock mode and run `npm run start:hybrid`. **Real voice requests incur charges.** The normal 8080 gateway and extension setup apply. LOCAL_MODELS and LOCAL_PYTHON override the cache directory and Python executable, respectively. Set them in the shell for the offline check. Neither Python process receives the gateway API keys. The ordinary call metrics and privacy settings still apply. Speech recognition is recorded as tinyasr-local, translation as indictrans2-local, and voice usage separately.
 
@@ -26,13 +33,13 @@ To use the experimental route for a real call set SARVAM_API_KEY in .env, disabl
 
 - Send 16 kHz mono PCM16 from the extension. Silero processes 32 ms windows, keeps 320 ms of onset context and waits for 640 ms of quiet. Recognition receives a complete utterance. No partial digits go to translation. Continuous speech beyond the 20-second buffer stops that stream with an error. The current implementation supports one active call as the intended workload.
 - Customer recognition uses the selected language. Telugu owner mode stays pinned to Telugu. In English owner mode TinyLID can switch a turn to Telugu above a confidence threshold of 0.8. Code switching and low-confidence speech still need human evaluation.
-- A narrow set of complete Indian shop price statements uses fixed templates. These assume INR, including Bengali টাকা in the Indian shop context. Do not use this route for multi-currency commerce. Ambiguous grouping such as “5, 000” is blocked. The remaining non-English pairs go through English. The direct Indic-to-Indic export lost amounts in the [earlier evaluation](LOCAL-SPEECH-EVALUATION.md). Each sentence and each intermediate result must preserve the recognized sequence of numbers. The checks can reject valid paraphrases. They cannot recover a number that ASR heard incorrectly or guarantee units, negations or complete meaning. The models work sentence by sentence without chat history or store terminology.
+- Non-English pairs go through English, because the direct Indic-to-Indic export lost amounts in the [earlier evaluation](LOCAL-SPEECH-EVALUATION.md). The models work sentence by sentence without chat history or store terminology. Nothing checks or rewrites a line by its content, so a wrong or missing price is spoken as the model wrote it. An empty answer is a failed line.
 - Pause and stop invalidate buffered recognition and pending responses. Model queues are bounded. The default translation deadline covers the full turn including both stages. There are no speculative paid retries for local requests.
 - Before customer use, benchmark two-way latency, phone numbers, mixed-language speech, noisy shops and payment instructions with native speakers and consented human recordings. Savings and live accuracy remain unmeasured.
 
 ## Offline observations
 
-In the original nine-language price set, the direct local model omitted the amount on 18 of 18 Telugu translations. An English pivot preserved the number on some examples but introduced a purchase claim on two. The fixed-price path produced the intended Telugu sentence in 17 cases and blocked one malformed Malayalam input. With the grouping corrected, all 18 passed. The examples guided the rules and serve as regression tests, not independent accuracy measurements.
+In the original nine-language price set, the direct local model omitted the amount on 18 of 18 Telugu translations. An English pivot preserved the number on some examples but introduced a purchase claim on two. The number checks and fixed price sentences that once covered this were removed, so expect dropped or changed amounts on these directions.
 
 Native recognition produced final transcripts for 24 clean synthetic clips in Bengali, Tamil, Malayalam and Odia. Median local processing time was 225 ms and the slowest clip took 610 ms, including VAD and decoding of buffered audio. This excludes model startup, real-time capture, the wait for silence, translation, synthesis and network delay.
 

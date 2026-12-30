@@ -12,29 +12,22 @@ const input: TranslateInput = {
   speakerRole: "shopper", listenerRole: "stylist", speakerGender: "female", listenerGender: "male",
 };
 
-test("both translation stages preserve amounts and never call a paid route", async () => {
+test("Indian languages go through English, and what the model returns is spoken as it is", async () => {
   const calls: string[] = [];
   const candidate = localTranslation(async ({src, dst}) => {
     calls.push(src + ">" + String(dst));
-    return dst === "en" ? "Price Rs 500." : "ధర 500 రూపాయలు.";
+    return dst === "en" ? "Price Rs 500." : "దీని ధర రూ.";
   });
-  assert.equal(await candidate.translate(input, new AbortController().signal, () => assert.fail()), "ధర 500 రూపాయలు.");
+  assert.equal(await candidate.translate(input, new AbortController().signal, () => assert.fail()), "దీని ధర రూ.");
   assert.deepEqual(calls, ["bn>en","en>te"]);
 });
 
-test("missing, inserted, reordered and ambiguous numbers block playback", async () => {
-  for (const [text, output] of [
-    ["₹500", "దీని ధర రూ."], ["₹500", "₹5000"], ["Hello", "500"],
-    ["₹500 then ₹250", "₹250 then ₹500"], ["₹500", "500 500"], ["₹5000", "5, 000"],
-    ["00123", "123"], ["দাম পাঁচ হাজার টাকা।", "Price 5."],
-    ["9876543210", "9876543212"], ["আমাকে 5 হাজার টাকা দিন।", "Rs 5."], ["₹500", ""],
-  ]) {
-    const translator = createTranslator({primary: localTranslation(async () => output)});
-    const result = await translator.translate({ ...input, text, direction: "shopper" });
-    assert.deepEqual(result.flags, ["failed"], text);
-    assert.equal(result.translatedText, "");
-    assert.equal(result.fallbackUsed, false);
-  }
+test("an empty answer from the model is a failed line, with no paid route behind it", async () => {
+  const translator = createTranslator({primary: localTranslation(async () => "")});
+  const result = await translator.translate({ ...input, direction: "shopper" });
+  assert.deepEqual(result.flags, ["failed"]);
+  assert.equal(result.translatedText, "");
+  assert.equal(result.fallbackUsed, false);
 });
 
 test("the second sentence is translated separately, and a failed second half drops the whole turn", async () => {
@@ -91,32 +84,4 @@ test("missing local runtime fails startup without sending audio elsewhere", asyn
   await assert.rejects(w.started, /unavailable/);
   await assert.rejects(w.request({op:"open"}));
   w.close();
-});
-
-test("simple shop prices preserve the full Telugu sentence in the nine-language regression set", async () => {
-  const samples = [
-    ["hi", "इसकी कीमत 500 रुपये है।", "इसकी कीमत 5,000 रुपये है।"],
-    ["ta", "இதன் விலை 500 ரூபாய்.", "இதன் விலை 5,000 ரூபாய்."],
-    ["bn", "দাম 500 টাকা।", "দাম 5 হাজার টাকা।"],
-    ["ml", "500 രൂപയാണ് വില.", "5,000 രൂപയാണ് വില."],
-    ["od", "ଏହାର ମୂଲ୍ଯ଼ 500 ଟଙ୍କା।", "ଏହାର ମୂଲ୍ଯ଼ 5 ହଜାର ଟଙ୍କା।"],
-    ["kn", "ಬೆಲೆ 500 ರೂ.", "ಇದರ ಬೆಲೆ 5,000 ರೂ."],
-    ["gu", "તેની કિંમત 500 રૂપિયા છે.", "તેની કિંમત 5,000 રૂપિયા છે."],
-    ["pa", "ਇਸ ਦੀ ਕੀਮਤ 500 ਰੁਪਏ ਹੈ।", "ਇਸ ਦੀ ਕੀਮਤ 5,000 ਰੁਪਏ ਹੈ।"],
-    ["mr", "त्याची किंमत 500 रुपये आहे.", "याची किंमत 5 हजार रुपये आहे."],
-  ] as const;
-  const candidate = localTranslation(async () => assert.fail("plain price reached the neural translator"));
-  const signal = new AbortController().signal;
-  for (const [src, small, large] of samples) {
-    assert.equal(await candidate.translate({ ...input, src, text: small }, signal), "దీని ధర ₹500.");
-    assert.equal(await candidate.translate({ ...input, src, text: large }, signal), "దీని ధర ₹5000.");
-  }
-  await assert.rejects(candidate.translate({ ...input, src: "ml", text: "5, 000 രൂപയാണ് വില." }, signal), /Ambiguous/);
-});
-
-test("a question, negation or counteroffer is never replaced with a fixed price statement", async () => {
-  const candidate = localTranslation(async () => { throw Error("requires translation"); });
-  for (const text of ["Is the price ₹500?", "The price is not ₹500.", "The price is ₹500?", "The price is ₹500 after discount."]) {
-    await assert.rejects(candidate.translate({ ...input, src: "en", text }, new AbortController().signal), /requires translation/);
-  }
 });

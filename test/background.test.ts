@@ -619,6 +619,23 @@ it("shows what the call has cost, through a change of language, and nothing on t
   await until(() => tab.last("state")!.call && tab.last("state")!.cost === null, "the next call");
 });
 
+it("asks a translator on this computer how it is doing, and warns when it is slow", async () => {
+  let slow = false;
+  const server = await startServer(() => ({
+    computer: () => ({ memory: { used: 1, total: 2 }, cpu: 3, disk: { used: 4, free: 5 }, downloads: [], lineMs: 300, slow }),
+  }));
+  const { worker, tab } = await startCall(server);
+  await until(() => tab.last("state")!.computer?.lineMs === 300, "the first report");
+  assert.equal(tab.last("state")!.problem, null);
+  slow = true;
+  await until(() => tab.last("state")!.problem === "This computer is busy. Translation is slow", "the warning");
+  slow = false;
+  await until(() => tab.last("state")!.problem === null, "the warning going");
+  tab.send({ type: "set", on: false });
+  await until(() => tab.last("state")!.computer === null, "nothing once off");
+  assert.ok(worker.count("computer.status") > 1);
+});
+
 it("starts every call with translation off: no greeting, nothing sent, until the owner switches it on", async () => {
   const server = await startServer();
   const worker = startWorker(server.port);

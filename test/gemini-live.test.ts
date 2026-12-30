@@ -42,7 +42,7 @@ async function fakeGemini({ autoSetup = true, setupAfterFirst = false } = {}) {
   await once(server, "listening");
   const sockets: Array<{ ws: WebSocket; received: any[]; key?: string }> = [];
   server.on("connection", (ws, req) => {
-    const entry = { ws, received: [] as any[], key: req.headers["x-goog-api-key"] as string };
+    const entry = { ws, received: [] as any[], key: new URL(req.url!, "http://localhost").searchParams.get("key") ?? undefined };
     sockets.push(entry);
     ws.on("message", (d) => {
       const msg = JSON.parse(d.toString());
@@ -67,6 +67,28 @@ describe("Gemini Live Translate stream", () => {
     assert.equal(g.sockets[0]!.received[0].setup.generationConfig.speechConfig, undefined);
     stream.close();
     await g.close();
+  });
+
+  it("closes a connection whose setup never finishes, on time-out and when the call ends", async () => {
+    const g = await fakeGemini({ autoSetup: false });
+    const events: LiveEvent[] = [];
+    const options = { apiKey: "k", url: g.url, model: "gemini-4-live-translate" };
+    const open = () => ({ source: "en" as const, target: "hi" as const, speaker: "stylist" as const, speakerGender: "female" as const, onEvent: (e: LiveEvent) => events.push(e) });
+    const closed = () => g.sockets.filter((s) => s.ws.readyState === s.ws.CLOSED).length;
+
+    const timed = createGeminiLiveTranslator({ ...options, setupTimeoutMs: 200, retryMs: [1] }).open(open());
+    timed.sendAudio(loud);
+    await until(() => g.sockets.length === 1);
+    await until(() => closed() === g.sockets.length);
+    assert.ok(g.sockets.length >= 1, "a connection was opened");
+    timed.close();
+
+    const before = g.sockets.length;
+    const ended = createGeminiLiveTranslator(options).open(open());
+    ended.sendAudio(loud);
+    await until(() => g.sockets[before]?.received.length === 1);
+    ended.close();
+    await until(() => closed() === g.sockets.length);
   });
 
   it("sends setup, buffers early audio, and groups output into lines", async () => {

@@ -55,6 +55,7 @@ let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the call's lines, for the subtitles; never stored
 let unavailable = []; // customer languages the translator says it can't do
 let tiers = false;
+let computer = null; // how the translator says this computer is doing, where it translates itself
 let noKey = []; // models it has no key for
 let saved = null; // { id, on, serverId }: enough to pick the call up again if this worker is restarted
 // Ids of calls that were being translated, in memory only. One waiting behind a second call comes back off.
@@ -338,6 +339,7 @@ function show() {
       unavailable,
       noKey,
       tiers,
+      computer: mine && call.on ? computer : null,
       popout,
       captions,
       lines: mine && call.on && captions ? lines : [],
@@ -361,6 +363,7 @@ function problem() {
     || call.note // for a few seconds, so ahead of what may stay for the whole call
     || (call.unheard && "Can't hear the customer")
     || (call.micQuiet && "Can't hear your microphone")
+    || (computer?.slow && 'This computer is busy. Translation is slow')
     || null;
 }
 
@@ -430,6 +433,7 @@ function connect() {
       if (Date.now() - l.heardAt > SERVER_SILENT) lost(l);
       else {
         send({ type: 'ping' });
+        if (l.local) send({ type: 'computer.status' });
         checkHeard();
         reconnectIfQuiet();
       }
@@ -509,6 +513,7 @@ function resume() {
 /** Off, failed or over: nothing more is sent and nothing more is played. */
 function hangUp() {
   lines = [];
+  computer = null;
   clearTimeout(retryTimer);
   clearTimeout(patienceTimer);
   clearTimeout(noteTimer);
@@ -658,6 +663,9 @@ function fromServer(m) {
       unavailable = m.unavailable ?? [];
       tiers = m.tiers === true;
       noKey = m.noKey ?? [];
+      link.local = m.local === true;
+      if (link.local) send({ type: 'computer.status' });
+      else computer = null;
       link.timers.push(setTimeout(works, PATIENCE));
       update();
       break;
@@ -671,6 +679,12 @@ function fromServer(m) {
       link.busy = ['shopper_speaking', 'translating', 'speaking_to_shopper', 'speaking_to_stylist'].includes(m.status);
       reconnectIfQuiet();
       break;
+    case 'computer.status': {
+      const { type, ...report } = m;
+      computer = report;
+      show();
+      break;
+    }
     case 'tts.audio':
       playVoice(m);
       break;

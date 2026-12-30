@@ -20,6 +20,7 @@
     "start:sarvam": "node --env-file-if-exists=.env src/server.ts --sarvam-only",
     "start:hybrid": "node --env-file-if-exists=.env src/server.ts --hybrid",
     "start:engines": "node --env-file-if-exists=.env src/server.ts --engines",
+    "setup:local": "node scripts/local/install.ts",
     "check:hybrid": "node scripts/check-hybrid.ts",
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev:mock": "MOCK_MODE=1 node src/server.ts",
@@ -31,6 +32,7 @@
     "test:real": "node test/e2e/real-call.mjs"
   },
   "dependencies": {
+    "@google/genai": "3.12.0",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },

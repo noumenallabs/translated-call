@@ -12,17 +12,16 @@ The expense of streaming both sides of a call includes quiet time. Recognition a
 | --- | --- | --- |
 | Capture and Silero VAD | 16 kHz mono PCM16, 32 ms windows, 320 ms onset history and 640 ms trailing quiet | End an overlong stream at the 20-second bound. Keep incomplete digits out of translation. |
 | TinyASR and TinyLID | Final text in the chosen customer language. Telugu owner mode stays fixed. English owner mode can switch to Telugu above the 0.8 threshold. | Withhold unsuccessful recognition. A language guess is fallible, especially with names and mixed scripts. |
-| Fixed price grammar | Complete, recognized INR price statements with known templates | Reject malformed grouping. Only use the grammar in the Indian shop context. |
-| IndicTrans2 INT8 | English to Indic or Indic to English. Other pairs pivot through English. | Check number preservation at each step. Drop unverified output. The outer translation deadline includes both steps. |
+| IndicTrans2 INT8 | English to Indic or Indic to English. Other pairs pivot through English. | Speak what the model returns. An empty answer is a failed line. The outer translation deadline includes both steps. |
 | Synthesis | An exact approved local clip or a Bulbul request for the translated text | Apply [ADR 004](004-voice.md). Do not send the original microphone stream. |
 
 Back-translation is optional local work for owner subtitles. It uses the same translation resources and may increase contention. A back-translation that resembles the original is insufficient evidence of accuracy.
 
-## Why the pivot and fixed rules exist
+## Why the pivot
 
-The direct Indic-to-Indic model omitted the price in all 18 examples in the original Telugu-target set. The pivot preserved some numbers but invented a purchase on two examples. A narrow deterministic path produced 17 intended results and refused one malformed input. After correcting the grouping, 18 passed. The rules were developed against these examples. Use an independent held-out set for release.
+The direct Indic-to-Indic model omitted the price in all 18 examples in the original Telugu-target set. The pivot preserved some numbers but invented a purchase on two examples.
 
-The gateway verifies recognized numbers. It cannot infer whether the recognizer heard the amount correctly. The checks can also miss altered units, recipients and negation. Confirm prices, account numbers and payment instructions by read-back or a separate written channel before acting. Exclude multi-currency transactions until currency handling is validated.
+Number checks and fixed price sentences covered those cases at first. They were removed on 29 December 2026: the owner wants local mode to behave like online translation, which speaks what it is given. Nothing now catches a wrong amount, unit or negation. Confirm prices, account numbers and payment instructions by read-back or a separate written channel before acting.
 
 ## Process ownership
 

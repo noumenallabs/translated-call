@@ -213,3 +213,26 @@ describe("server on the owner's computer", () => {
     }
   });
 });
+
+describe("server that translates on this computer", () => {
+  it("says so, and answers how the computer is doing", async () => {
+    const mock = createMockVendors();
+    const report = { memory: { used: 1, total: 2 }, cpu: 3, disk: { used: 4, free: 5 }, downloads: [], lineMs: null, slow: false };
+    handle = createGatewayServer({
+      config: loadConfig({ PORT: "0", MOCK_MODE: "1" }),
+      vendors: { stt: mock.stt, tts: mock.tts, translator: createTranslator({ primary: mock.primaryTranslator }), computer: () => report },
+    });
+    ({ port } = await handle.start());
+    const { ws, events } = await openWs();
+    try {
+      const ready = await waitForEvent(events, (e) => e.type === "session.ready", "session.ready");
+      assert.equal(ready.type === "session.ready" && ready.local, true);
+      ws.send(JSON.stringify({ type: "computer.status" }));
+      const status = await waitForEvent(events, (e) => e.type === "computer.status", "computer.status");
+      assert.deepEqual(status, { type: "computer.status", ...report });
+    } finally {
+      ws.close();
+      await handle.close();
+    }
+  });
+});

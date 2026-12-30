@@ -181,6 +181,10 @@ A line it holds back because a number doesn't match comes as the notice
 owner switched "Use backup translator" on. The switch is for that call only, and is offered only where the program has both keys.
 `session.ready` lists in `noKey` the models the given keys can't run. With no Sarvam key Gemini translates every call. Gemini
 doesn't do Odia, so an Odia customer goes to Sarvam.
+Where the program translates on this computer (experimental, [HYBRID.md](HYBRID.md)), `session.ready` says `local: true` and the
+worker asks `computer.status` with every ping. The answer fills the "This computer" view in the settings, and its `slow` puts a
+warning on the card.
+
 If Gemini fails during a call and there is a Sarvam key, that side carries on with Sarvam and the popup says so.
 
 `background.js` connects to `ws://127.0.0.1:8080/ws`. The server listens on this computer only. It lets a connection in only
