@@ -1,4 +1,10 @@
-# Desktop translation decisions
+# Translation decisions
+
+## Browser-only interpretation
+
+[ADR 006](006-browser-offline.md) proposes a separate offline extension. It covers two-way admission, audio recovery, model provisioning, performance budgets and adversarial review. No live pair is qualified.
+
+## Desktop translation
 
 **Experimental.** These records govern `npm run start:engines`. Each accepted decision applies to this entry point unless it explicitly names another. Acceptance records an engineering choice. Customer deployment requires the evidence in [ADR 005](005-release.md).
 
@@ -6,11 +12,11 @@
 | --- | --- | --- |
 | [001](001-routing.md) | One desktop call with an explicit engine per session | Accepted |
 | [002](002-live.md) | Direct speech translation through the Google SDK | Experimental |
-| [003](003-economy.md) | Local recognition and translation with numeric safeguards | Accepted for controlled evaluation |
+| [003](003-economy.md) | Local recognition and translation with direct model output | Accepted for controlled evaluation |
 | [004](004-voice.md) | Bulbul for new speech and review of local voices | Accepted for Bulbul, VoxCPM2 deferred |
 | [005](005-release.md) | Spending, consent, verification and rollback | Accepted, release pending |
 
-The original [call plan](../CALL-ARCHITECTURE-PLAN.md) describes the Sarvam-first deployment. In the two-engine deployment the operator selects Premium, Economy checks numbers, and spending stops are opt-in. Existing desktop commands and hosted routing retain their provider policies.
+The original [call plan](../CALL-ARCHITECTURE-PLAN.md) describes the Sarvam-first deployment. In the two-engine deployment the operator selects Premium, Economy speaks model output without checking numbers, and spending stops are opt-in. Existing desktop commands and hosted routing retain their provider policies.
 
 ## Running on a workstation
 

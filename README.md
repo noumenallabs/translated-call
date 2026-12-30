@@ -25,6 +25,8 @@ the online translation: a wrong or missing price is not caught. The speech recog
 repository or in the npm packages: `scripts/local/setup.py` downloads it. Review its terms before giving anyone a copy
 that includes it. See the [release checks](docs/adr/005-release.md) first.
 
+The [browser-only architecture proposal](docs/adr/006-browser-offline.md) describes offline speech processing for WhatsApp Web. It is still under evaluation.
+
 ## Before real calls
 
 - **WhatsApp's terms.** The extension changes how WhatsApp Web handles sound, without WhatsApp's approval. WhatsApp could limit or block
