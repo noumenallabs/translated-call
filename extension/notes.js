@@ -157,6 +157,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
 
   /** Kept for this chat from now on. */
   async function remember(where, lang) {
+    picks++;
     if (chat?.id === where.id) language = lang;
     await worker({ type: 'note.lang', chat: where.id, lang });
   }
@@ -303,15 +304,18 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
   let reply = null; // the reply being made: { chat, to, from, gender, pcm, stop, sending }
   let choices = {}; // the owner's choices and the open chat's language
   let looks = 0;
+  let picks = 0; // languages picked since the page loaded
 
   async function lookForChat() {
     const footer = document.querySelector('#main footer');
     const where = footer ? await page('chat', {}, 5000) : {};
     // The worker is only woken when the chat changes, and now and then in case another tab changed something.
     if (where.chat && (where.chat.id !== chat?.id || ++looks >= 10)) {
+      const before = picks;
       choices = await worker({ type: 'note.choices', chat: where.chat.id });
-      language = choices.lang ?? null;
-      looks = 0;
+      // An answer asked for before a language was picked is out of date: it is asked for again.
+      if (before === picks) language = choices.lang ?? null;
+      looks = before === picks ? 0 : 10;
     }
     chat = where.chat ?? null;
     if (reply && !reply.sending && reply.chat.id !== chat?.id) discard();

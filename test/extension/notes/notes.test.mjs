@@ -119,7 +119,7 @@ test('only a voice message gets Translate; the translation can be read and heard
 });
 
 test('a reply is shown before it is sent, and sent once as an Ogg Opus voice message', async () => {
-  assert.equal(await pill().textContent(), 'Voice reply in Hindi');
+  await until(async () => (await pill().textContent()) === 'Voice reply in Hindi', 'the pill names the language');
   await pill().click();
   await sees(sheet(), 'Voice reply to Lakshmi');
   await page.waitForTimeout(1200);
