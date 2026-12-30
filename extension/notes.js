@@ -19,45 +19,122 @@
     too_long: 'This is longer than 5 minutes.',
     mic: "Can't use your microphone.",
     send: "It didn't send. Check the chat before sending again.",
+    unsure: 'WhatsApp is slow to answer. Check the chat: it may still send.',
     'other-chat': 'Open the same chat to send this.',
     gone: "Couldn't get this message. Play it once, then try again.",
   };
 
+  // WhatsApp's own colour tokens, which follow its light and dark theme. The second value is used if it renames one.
+  const TOKENS = {
+    bubble: ['systems-bubble-surface-incoming', '#ffffff', '#242626'],
+    mine: ['systems-bubble-surface-outgoing', '#d9fdd3', '#144d37'],
+    panel: ['surface-elevated-default', '#ffffff', '#1d1f1f'],
+    composer: ['systems-chat-surface-composer', '#ffffff', '#242626'],
+    tint: ['surface-emphasized', '#f7f5f3', '#2e2f2f'],
+    hover: ['surface-highlight', 'rgba(194,189,184,.15)', 'rgba(255,255,255,.1)'],
+    text: ['content-default', '#0a0a0a', '#fafafa'],
+    soft: ['content-deemphasized', 'rgba(0,0,0,.6)', 'rgba(255,255,255,.6)'],
+    action: ['content-action-emphasized', '#1b8755', '#21c063'],
+    brand: ['persistent-always-branded', '#1daa61', '#21c063'],
+    onBrand: ['content-on-accent', '#ffffff', '#0a0a0a'],
+    line: ['lines-divider', 'rgba(0,0,0,.1)', 'rgba(255,255,255,.1)'],
+    bad: ['secondary-negative', '#ea0038', '#fb5061'],
+  };
+  const theme = (column) => Object.entries(TOKENS).map(([name, t]) => `--${name}:var(--WDS-${t[0]},${t[column]})`).join(';');
+
   const CSS = `
-:host{all:initial}
-*{box-sizing:border-box;margin:0}
-.root{font:400 14.5px/20px Roboto,"Helvetica Neue",Helvetica,sans-serif;color:#e9edef;-webkit-font-smoothing:antialiased}
-button,select{font:500 13.5px/20px Roboto,"Helvetica Neue",Helvetica,sans-serif;border:0;border-radius:18px;height:36px;padding:0 14px;background:#363c3c;color:#e9edef;cursor:pointer}
-button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offset:2px}
-.go{background:#21c063;color:#0b1014}
-.chip{background:#0b141a;border:1px solid #2f8f63;color:#21c063;height:30px}
-.card,.sheet{background:#232828;border-radius:14px;padding:12px 14px;box-shadow:0 2px 12px #0006}
-.card{width:320px;max-width:100%}
-.said{white-space:pre-wrap;overflow-wrap:anywhere}
-.quiet{color:#9aa4a6;font-size:13.5px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px}
-.label{color:#9aa4a6;font-size:12px;margin-top:10px}
-.warn{color:#ffd279}
-.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
-.head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:500}
-.head span{font-weight:400;color:#9aa4a6;font-size:13px}
-.engine{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;color:#9aa4a6;font-size:13px}
-.pill{display:flex;align-items:center;gap:8px;background:#232828;box-shadow:0 2px 10px #0006;font-weight:400}
-.pill i,.dot{width:8px;height:8px;border-radius:4px;background:#21c063}
-.sheet{width:100%;max-height:70vh;overflow-y:auto}
-.pills{display:flex;gap:6px;justify-content:flex-end}
-.pill.change{padding:0 12px;color:#9aa4a6}
-.langs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
-.langs button{height:auto;padding:6px 4px;border-radius:10px;line-height:18px}
-.langs button span{display:block;font-weight:400;font-size:12px;color:#9aa4a6}
-.langs button[aria-pressed=true]{background:#21c063;color:#0b1014}
-.langs button[aria-pressed=true] span{color:#0b1014}
-.from{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#9aa4a6;font-size:12px;margin-bottom:6px}
-.from button{height:24px;padding:0 10px;font-size:12px}
-.rec{display:flex;gap:10px;align-items:center;margin-top:14px}
-.dot{background:#f15c6d}
-.meter{flex:1;height:6px;border-radius:3px;background:#363c3c;overflow:hidden}
-.meter b{display:block;height:100%;width:0;background:#e9edef}
+:host{all:initial;${theme(1)}}
+:host([data-dark]){${theme(2)}}
+*{box-sizing:border-box;margin:0;padding:0}
+.root{font-size:14.2px;line-height:20px;color:var(--text);-webkit-font-smoothing:antialiased;text-align:start}
+button,select{font:inherit;font-weight:500;color:inherit;background:none;border:0;cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:24px;min-height:36px;padding:0 14px;transition:background-color .15s,filter .15s}
+button:hover{background:var(--hover)}
+button:active{filter:brightness(.94)}
+button:disabled{cursor:default;opacity:.5}
+button:focus-visible,select:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.small svg{width:16px;height:16px}
+.filled{background:var(--brand);color:var(--onBrand)}
+.filled:hover{background:var(--brand);filter:brightness(1.06)}
+.link{color:var(--action)}
+.round{width:40px;min-width:40px;height:40px;padding:0;border-radius:50%}
+.icon{color:var(--soft)}
+
+.card{width:336px;max-width:100%;background:var(--bubble);border-radius:8px;box-shadow:0 1px .5px rgba(11,20,26,.13);overflow:hidden;animation:in .16s ease-out}
+.pad{padding:8px 10px}
+.said{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.original{margin-top:6px;padding-top:6px;border-top:1px solid var(--line);color:var(--soft);font-size:13px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.meta{color:var(--soft);font-size:12px;line-height:16px}
+.card .meta{margin-top:6px}
+button.from{min-height:24px;margin:-2px 0 4px -6px;padding:0 6px;gap:2px;font-size:12px;font-weight:400;color:var(--soft)}
+.actions{display:flex;border-top:1px solid var(--line)}
+.actions button{flex:1;min-height:40px;border-radius:0;color:var(--action);padding:0 8px}
+.actions button+button{border-left:1px solid var(--line)}
+button.chip{min-height:30px;padding:0 12px 0 10px;background:var(--bubble);color:var(--action);font-size:13px;box-shadow:0 1px .5px rgba(11,20,26,.13)}
+button.chip:hover{background:linear-gradient(var(--hover),var(--hover)),var(--bubble)}
+.sent{background:var(--mine);padding:6px 10px}
+.title{font-weight:500;font-size:14.2px}
+.error{display:flex;gap:8px;align-items:flex-start}
+.error svg{color:var(--bad);width:18px;height:18px;margin-top:1px}
+.bones{display:flex;flex-direction:column;gap:8px;padding:4px 0 8px}
+.bones i{height:10px;border-radius:5px;background:var(--hover);animation:pulse 1.1s ease-in-out infinite alternate}
+.bones i+i{width:62%}
+
+.langs{display:flex;flex-direction:column;max-height:min(372px,56vh);overflow-y:auto;margin:6px -4px 0}
+.langs button{justify-content:flex-start;gap:12px;min-height:40px;flex:none;border-radius:10px;padding:0 10px;font-weight:400;text-align:start}
+.langs button span{color:var(--soft);font-size:13px}
+.langs button svg{margin-inline-start:auto;color:var(--action);visibility:hidden}
+.langs [aria-pressed=true]{background:var(--hover)}
+.langs [aria-pressed=true] svg{visibility:visible}
+
+.pills{display:flex;justify-content:flex-end;background:var(--panel);border-radius:24px;box-shadow:0 2px 8px rgba(11,20,26,.18);padding:2px;animation:in .16s ease-out}
+.pills button{min-height:36px}
+.pills button:first-child svg{color:var(--action)}
+.pills .change{width:34px;padding:0;margin-inline-start:2px;color:var(--soft)}
+
+.sheet{background:var(--panel);border-radius:24px;box-shadow:0 2px 12px rgba(11,20,26,.2);max-height:76vh;overflow-y:auto;animation:in .18s cubic-bezier(.1,.8,.2,1)}
+.body{padding:14px 16px 4px;display:flex;flex-direction:column;gap:10px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.head .title{font-size:16px}
+.head button{min-height:28px;padding:0 6px 0 10px;gap:2px;background:var(--tint);font-size:13px}
+.bar{display:flex;align-items:center;gap:6px;padding:6px 8px;min-height:52px}
+.bar .space{flex:1}
+.bar .meta{padding:0 8px}
+.clock{font-variant-numeric:tabular-nums;font-size:16px;min-width:38px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bad);margin:0 2px 0 6px;animation:pulse .8s ease-in-out infinite alternate}
+.wave{flex:1;display:flex;align-items:center;justify-content:flex-end;gap:2px;height:32px;min-width:0;overflow:hidden}
+.wave i{flex:none;width:3px;height:3px;border-radius:2px;background:var(--soft)}
+.bubble{align-self:flex-end;width:min(100%,420px);background:var(--mine);border-radius:8px;padding:6px 10px 8px}
+.voice{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.voice button{color:var(--soft)}
+.voice svg{fill:currentColor;stroke:none;width:24px;height:24px}
+.voice .wave{justify-content:space-between;gap:1px}
+.voice .wave i{width:2px;opacity:.55}
+.voice .wave i.on{background:var(--brand);opacity:1}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 16px 0;color:var(--soft);font-size:12px}
+select{color:var(--text);background:var(--tint);border-radius:14px;height:28px;padding:0 8px;font-size:12px;font-weight:400;max-width:100%}
+option{background:var(--panel)}
+.spin{width:18px;height:18px;margin:0 8px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--brand);animation:turn .8s linear infinite}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+@keyframes pulse{to{opacity:.35}}
+@keyframes turn{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 `;
+
+  // Line icons drawn for this extension, on a 24 by 24 grid.
+  const ICONS = {
+    translate: 'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6.500-7 8M6 9c1.500 2.500 3.500 4 6 5M12.500 20l4-9 4 9M14 17h5',
+    speaker: 'M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a7.500 7.500 0 0 1 0 11',
+    mic: 'M12 3.500a3 3 0 0 0-3 3V11a3 3 0 0 0 6 0V6.500a3 3 0 0 0-3-3zM5.500 11a6.500 6.500 0 0 0 13 0M12 17.500V21',
+    play: 'M8 5l11 7-11 7z',
+    stop: 'M7 7h10v10H7z',
+    trash: 'M4.500 7h15M9.500 7V4.500h5V7M6.500 7l1 12.500h9l1-12.500M10 10.500v5.500M14 10.500v5.500',
+    send: 'M4 4.500l17 7.500-17 7.500 2.500-7.500zM6.500 12H12',
+    check: 'M5 12.500l4.500 4.500L19 7',
+    down: 'M7 10l5 5 5-5',
+    alert: 'M12 3.500l9 16H3zM12 10v4M12 17v.100',
+  };
 
   /* ---------- talking to the page and the worker ---------- */
 
@@ -111,14 +188,15 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
   }
   const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer;
 
-  let player = null; // { ctx, button }
+  let player = null; // { ctx, button, rest }
   function stopPlaying() {
     if (!player) return;
     player.ctx.close();
-    player.button.textContent = player.label;
+    player.rest();
     player = null;
   }
-  function play(button, audio) {
+  /** Plays, or stops what this button started. `progress` hears how far it has come, from 0 to 1. */
+  function play(button, audio, progress) {
     const again = player?.button === button;
     stopPlaying();
     if (again) return;
@@ -129,10 +207,17 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(ctx.destination);
-    player = { ctx, button, label: button.textContent };
-    button.textContent = 'Stop';
+    const was = { icon: button.dataset.icon, label: button.dataset.label };
+    player = { ctx, button, rest: () => (face(button, was.label, was.icon), progress?.(0)) };
+    face(button, 'Stop', 'stop');
     source.onended = () => player?.ctx === ctx && stopPlaying();
     source.start();
+    const follow = () => {
+      if (player?.ctx !== ctx) return;
+      progress?.(Math.min(1, ctx.currentTime / buffer.duration));
+      requestAnimationFrame(follow);
+    };
+    if (progress) follow();
   }
 
   /* ---------- small DOM ---------- */
@@ -145,15 +230,48 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     node.append(...children.filter(Boolean));
     return node;
   }
-  const button = (label, onClick, className = '') => el('button', { type: 'button', className, onClick }, label);
-  const row = (...children) => el('div', { className: 'row' }, ...children);
+  function icon(name) {
+    const make = (tag) => document.createElementNS('http://www.w3.org/2000/svg', tag);
+    const svg = make('svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = make('path');
+    path.setAttribute('d', ICONS[name]);
+    svg.append(path);
+    return svg;
+  }
+  /** What a button shows. A round one shows the icon alone and keeps the words as its name. */
+  function face(node, label, name) {
+    Object.assign(node.dataset, { label, icon: name ?? '' });
+    const bare = node.classList.contains('round') || node.classList.contains('change');
+    if (bare) {
+      node.setAttribute('aria-label', label);
+      node.title = label;
+    }
+    node.replaceChildren(...[name && icon(name), !bare && el('span', {}, label)].filter(Boolean));
+  }
+  function button(label, onClick, className = '', name = '') {
+    const node = el('button', { type: 'button', className, onClick });
+    face(node, label, name);
+    return node;
+  }
+  /** A button whose words come first, with a chevron after: it opens a choice. */
+  function opener(label, onClick, className = '') {
+    const node = button(label, onClick, `small ${className}`);
+    node.append(icon('down'));
+    return node;
+  }
+  const row = (...children) => el('div', { className: 'bar' }, ...children);
+  const space = () => el('div', { className: 'space' });
   const text = (className, value) => el('div', { className, dir: 'auto' }, value);
+  const problemText = (title, detail) =>
+    el('div', { className: 'error' }, icon('alert'), el('div', {}, text('title', title), detail && text('meta', detail)));
+  const bones = () => el('div', { className: 'bones' }, el('i'), el('i'));
 
   /** The languages a customer may speak, each in its own script too. Nothing is picked unless this chat has one. */
   const picker = (chosen, pick) =>
     el('div', { className: 'langs' }, ...CUSTOMER.map((code) => {
-      const choice = button(NAMES[code], () => pick(code));
-      choice.append(el('span', {}, OWN_NAMES[code]));
+      const choice = el('button', { type: 'button', onClick: () => pick(code) }, NAMES[code], el('span', {}, OWN_NAMES[code]), icon('check'));
       choice.setAttribute('aria-pressed', String(code === chosen));
       return choice;
     }));
@@ -165,13 +283,21 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     await worker({ type: 'note.lang', chat: where.id, lang });
   }
 
+  const hosts = new Set();
   function shadowHost(name) {
     const host = el('div');
     host.dataset.tcNote = name;
     const shadow = host.attachShadow({ mode: 'closed' });
     const root = el('div', { className: 'root' });
+    root.style.fontFamily = getComputedStyle(document.body).fontFamily;
     shadow.append(el('style', {}, CSS), root);
+    hosts.add(host);
     return { host, root };
+  }
+  /** WhatsApp's theme, for the colours that aren't taken from its own tokens. */
+  function followTheme() {
+    const dark = document.body.classList.contains('dark') || document.documentElement.classList.contains('dark');
+    for (const host of hosts) host.toggleAttribute('data-dark', dark);
   }
 
   /* ---------- their voice messages ---------- */
@@ -182,63 +308,67 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
   function drawCard(id) {
     const { root, state } = cards.get(id);
     root.replaceChildren();
-    if (state.at === 'idle') return void root.append(button('Translate', () => translate(id), 'chip'));
-    if (state.at === 'sent') return void root.append(el('div', { className: 'card' }, text('quiet', `Sent in ${NAMES[state.to]}. You said: “${state.heard}”`)));
+    if (state.at === 'idle') return void root.append(button('Translate', () => translate(id), 'chip small', 'translate'));
+    if (state.at === 'sent') {
+      return void root.append(el('div', { className: 'card sent' }, text('meta', `Sent in ${NAMES[state.to]}. You said: “${state.heard}”`)));
+    }
     const card = el('div', { className: 'card' });
     card.setAttribute('role', 'status');
     root.append(card);
+    const pad = el('div', { className: 'pad' });
+    card.append(pad);
+    const actions = (...buttons) => card.append(el('div', { className: 'actions small' }, ...buttons.filter(Boolean)));
+
     if (state.at === 'ask') {
       const back = () => {
         cards.get(id).state = state.done;
         drawCard(id);
       };
-      card.append(
-        text('', state.chat.single ? `Which language does ${state.chat.name} speak?` : 'Which language is this in?'),
+      pad.append(
+        text('title', state.chat.single ? `Which language does ${state.chat.name} speak?` : 'Which language is this in?'),
         picker(state.done?.from, async (lang) => {
           if (lang === state.done?.from) return back(); // nothing to translate again
           // A group's members may each speak their own, so only a person's chat keeps one.
           if (state.chat.single) await remember(state.chat, lang);
           translate(id, lang);
         }),
-        ...(state.done ? [row(button('Cancel', back))] : []),
       );
+      if (state.done) actions(button('Cancel', back));
       return;
     }
-    if (state.at === 'working') return void card.append(text('quiet', 'Translating…'));
+    if (state.at === 'working') return void pad.append(bones(), text('meta', 'Translating…'));
     if (state.at === 'failed') {
-      card.append(
-        text('warn', "Couldn't translate this message."),
-        text('quiet', WHY[state.code] ?? 'Try again in a moment.'),
-        // Set up wrongly or not at all: the way back is here.
-        ...(state.code === 'not_installed' ? [engine(choices.engine, () => translate(id, state.picked))] : []),
-        row(button('Try again', () => translate(id, state.picked))),
-      );
-      return;
+      pad.append(problemText("Couldn't translate this message", WHY[state.code] ?? 'Try again in a moment.'));
+      // Set up wrongly or not at all: the way back is here.
+      if (state.code === 'not_installed') pad.append(engine(choices.engine, () => translate(id, state.picked)));
+      return void actions(button('Try again', () => translate(id, state.picked)));
     }
     const listen = button(`Listen in ${NAMES[state.to]}`, async () => {
       if (!state.audio) {
         listen.disabled = true;
         const result = await worker({ type: 'note', note: { direction: 'shopper', from: state.to, to: state.to, text: state.said, speak: true, engine: state.used } });
         listen.disabled = false;
-        if (!result.ok) return void (listen.textContent = "Couldn't play. Try again");
+        if (!result.ok) {
+          pad.querySelector('.why')?.remove();
+          pad.append(text('meta why', WHY[result.code] ?? 'Try again in a moment.'));
+          return face(listen, "Couldn't play. Try again", 'alert');
+        }
+        pad.querySelector('.why')?.remove();
         state.audio = result.audio;
-        listen.textContent = `Listen in ${NAMES[state.to]}`;
+        face(listen, `Listen in ${NAMES[state.to]}`, 'speaker');
       }
       play(listen, state.audio);
-    });
-    const change = button('Change', () => {
+    }, '', 'speaker');
+    const change = opener(`Translated from ${NAMES[state.from]}`, () => {
       stopPlaying();
       cards.get(id).state = { at: 'ask', chat: state.chat, done: state };
       drawCard(id);
-    });
-    change.setAttribute('aria-label', 'Change their language');
-    card.append(
-      el('div', { className: 'from' }, el('div', {}, `Translated from ${NAMES[state.from]}`), change),
-      text('said', state.said),
-      text('quiet', state.heard),
-      ...(WHERE[state.used] ? [text('label', WHERE[state.used])] : []),
-      row(listen, state.single && button(`Reply in ${NAMES[state.from]}`, () => record(state.from), 'go')),
-    );
+    }, 'from');
+    change.setAttribute('aria-label', `Translated from ${NAMES[state.from]}. Change their language`);
+    change.title = 'Change their language';
+    pad.append(change, text('said', state.said), text('original', state.heard));
+    if (WHERE[state.used]) pad.append(text('meta', WHERE[state.used]));
+    actions(listen, state.single && button(`Reply in ${NAMES[state.from]}`, () => record(state.from), '', 'mic'));
   }
 
   async function translate(id, picked) {
@@ -293,7 +423,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       let card = cards.get(id);
       if (!card) {
         card = { ...shadowHost('card'), state: { at: 'idle' } };
-        card.host.style.cssText = 'display:flex;padding:4px 9% 2px';
+        card.host.style.cssText = 'display:flex;padding:3px 9% 2px';
         cards.set(id, card);
         drawCard(id);
       }
@@ -301,6 +431,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       if (card.host.parentNode !== node) node.append(card.host);
     }
     await lookForChat();
+    followTheme();
   }
 
   /* ---------- the voice reply ---------- */
@@ -335,14 +466,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       return;
     }
     const box = footer.getBoundingClientRect();
-    const label = language ? `Voice reply in ${NAMES[language]}` : 'Voice reply';
-    if (pill.root.firstElementChild?.firstElementChild?.textContent !== label) {
-      const open = button(label, () => (language ? record(language) : choose(record)), 'pill');
-      open.prepend(el('i'));
-      const change = language && button('Change', () => choose(), 'pill change');
-      if (change) change.setAttribute('aria-label', 'Change their language');
-      pill.root.replaceChildren(el('div', { className: 'pills' }, open, change));
-    }
+    drawPill();
     pill.host.style.right = `${Math.max(8, innerWidth - box.right + 12)}px`;
     pill.host.style.bottom = `${innerHeight - box.top + 8}px`;
     pill.host.style.display = reply ? 'none' : 'block';
@@ -350,24 +474,45 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     if (reply && sheet.root.hasChildNodes()) placeSheet(box);
   }
 
+  function drawPill() {
+    const label = language ? `Voice reply in ${NAMES[language]}` : 'Voice reply';
+    if (pill.root.firstElementChild?.firstElementChild?.textContent === label) return;
+    const open = button(label, () => (language ? record(language) : choose(record)), '', 'mic');
+    const change = language && button('Change their language', () => choose(), 'change small', 'down');
+    pill.root.replaceChildren(el('div', { className: 'pills' }, open, change));
+  }
+
+  /** The sheet lies where WhatsApp's message box is, as its own recording bar does. */
   function placeSheet(box = document.querySelector('#main footer')?.getBoundingClientRect()) {
     if (!box) return;
-    const width = Math.min(440, box.width - 16);
-    Object.assign(sheet.host.style, { left: `${box.right - width - 8}px`, width: `${width}px`, bottom: `${innerHeight - box.top + 8}px` });
+    const width = box.width;
+    Object.assign(sheet.host.style, { left: `${box.right - width}px`, width: `${width}px`, bottom: `${Math.max(0, innerHeight - box.bottom)}px` });
     if (!sheet.host.isConnected) document.body.append(sheet.host);
   }
 
+  let escape = null; // where Escape goes from a view inside the reply, instead of dropping it
+
   function show(...children) {
-    const box = el('div', { className: 'sheet' }, ...children);
+    const box = el('div', { className: 'sheet' }, ...children.filter(Boolean));
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', 'Voice reply');
+    // A redraw of the same sheet doesn't slide in again.
+    if (sheet.root.firstElementChild) box.style.animation = 'none';
     sheet.root.replaceChildren(box);
     placeSheet();
+    followTheme();
     pill.host.style.display = 'none';
     // Among languages, only the chat's own is focused: a second Enter must not choose one.
-    const first = box.querySelector('.langs') ? '[aria-pressed=true], .row button' : 'button.go, button';
-    box.querySelector(first)?.focus();
+    // (A selector list would give whichever comes first in the sheet, so the one wanted is asked for by itself.)
+    const list = box.querySelector('.langs');
+    const first = /** @type {HTMLElement | null} */ (list
+      ? (list.querySelector('[aria-pressed=true]') ?? box.querySelector('.cancel'))
+      : (box.querySelector('.filled') ?? box.querySelector('button')));
+    first?.scrollIntoView({ block: 'nearest' });
+    first?.focus({ preventScroll: true });
+    escape = null;
   }
+  const body = (...children) => el('div', { className: 'body' }, ...children.filter(Boolean));
 
   /** Who listens, speaks and translates for voice messages. Kept by the worker. */
   function engine(chosen, onChange) {
@@ -377,11 +522,11 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       choices = { ...choices, engine: pick.value };
       onChange(pick.value);
     });
-    return el('label', { className: 'engine' }, 'Voice messages use', pick);
+    return el('label', { className: 'foot' }, 'Voice messages use', pick);
   }
   const WHERE = { computer: 'Heard on this computer', offline: 'Translated on this computer, fully offline' };
 
-  const head = (title, aside) => el('div', { className: 'head' }, el('div', {}, title), aside);
+  const head = (title, aside) => el('div', { className: 'head' }, text('title', title), aside);
 
   function discard() {
     if (reply?.sending) return; // its result has to be seen
@@ -394,7 +539,10 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
   }
 
   function problem(code, again) {
-    show(text('warn', WHY[code] ?? "Couldn't translate your reply."), row(button('Discard', discard), again && button('Try again', again, 'go')));
+    show(
+      body(problemText(code === 'unsure' ? 'Not sure your reply was sent' : "Your reply wasn't sent", WHY[code] ?? "Couldn't translate your reply.")),
+      row(space(), button('Discard', discard, 'link'), again && button('Try again', again, 'filled')),
+    );
   }
 
   /** Asks which language the open chat's customer speaks, then carries on with `then`. */
@@ -404,15 +552,16 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     discard();
     reply = { chat: where };
     show(
-      text('', `Which language does ${where.name} speak?`),
-      text('quiet', 'Remembered for this chat.'),
-      picker(language, async (lang) => {
-        await remember(where, lang);
-        if (chat?.id !== where.id) return;
-        discard();
-        then?.(lang);
-      }),
-      row(button('Cancel', discard)),
+      body(
+        el('div', {}, text('title', `Which language does ${where.name} speak?`), text('meta', 'Remembered for this chat.')),
+        picker(language, async (lang) => {
+          await remember(where, lang);
+          if (chat?.id !== where.id) return;
+          discard();
+          then?.(lang);
+        }),
+      ),
+      row(space(), button('Cancel', discard, 'link cancel')),
     );
   }
 
@@ -440,14 +589,18 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     const meter = ctx.createAnalyser();
     ctx.createMediaStreamSource(stream).connect(meter);
     const level = new Float32Array(meter.fftSize);
-    const clock = el('span', {}, '0:00');
-    const bar = el('b');
+    const clock = el('span', { className: 'clock' }, '0:00');
+    const wave = el('div', { className: 'wave' });
     const started = Date.now();
     const timer = setInterval(() => {
       const seconds = Math.floor((Date.now() - started) / 1000);
-      clock.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      clock.textContent = time(seconds);
       meter.getFloatTimeDomainData(level);
-      bar.style.width = `${Math.min(100, Math.max(...level.map(Math.abs)) * 200)}%`;
+      // The sound of the last moments, newest on the right.
+      const bar = el('i');
+      bar.style.height = `${3 + Math.min(1, Math.max(...level.map(Math.abs)) * 2.5) * 25}px`;
+      wave.append(bar);
+      if (wave.childElementCount > 120) wave.firstElementChild?.remove();
       if (seconds >= MAX_SECONDS) done();
     }, 100);
     mine.stop = () => {
@@ -470,11 +623,32 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     }
     recorder.start();
     show(
-      head(`Voice reply to ${mine.chat.name}`, el('span', {}, `You speak ${NAMES[mine.from]}`)),
-      el('div', { className: 'rec' }, el('i', { className: 'dot' }), clock, el('div', { className: 'meter' }, bar)),
-      engine(mine.engine, (value) => (mine.engine = value)),
-      row(button('Cancel', discard), button('Done', done, 'go')),
+      body(
+        el('div', {}, text('title', `Voice reply to ${mine.chat.name}`), text('meta', `Speak ${NAMES[mine.from]}. They will hear ${NAMES[mine.to]}.`)),
+      ),
+      row(button('Cancel', discard, 'round icon', 'trash'), el('i', { className: 'dot' }), clock, wave, button('Done', done, 'round filled', 'check')),
     );
+  }
+
+  const time = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+  /** The reply as it will sit in the chat: play, the shape of its sound, and how long it is. */
+  function voiceRow(audio) {
+    const samples = new Int16Array(bytes(audio.pcmBase64));
+    const step = Math.max(1, Math.floor(samples.length / 48));
+    const peaks = Array.from({ length: 48 }, (_, i) => {
+      let top = 0;
+      for (let j = i * step; j < Math.min(samples.length, (i + 1) * step); j += 8) top = Math.max(top, Math.abs(samples[j]));
+      return top;
+    });
+    const loudest = Math.max(1, ...peaks);
+    const bars = peaks.map((peak) => {
+      const bar = el('i');
+      bar.style.height = `${3 + (peak / loudest) * 21}px`;
+      return bar;
+    });
+    const listen = button('Play', () => play(listen, audio, (at) => bars.forEach((bar, i) => bar.classList.toggle('on', i < at * bars.length))), 'round', 'play');
+    return el('div', { className: 'voice' }, listen, el('div', { className: 'wave' }, ...bars), el('span', { className: 'meta' }, time(Math.max(1, Math.round(samples.length / audio.sampleRate)))));
   }
 
   /** Translates the recording and shows it. Nothing is sent from here. */
@@ -483,7 +657,10 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     stopPlaying();
     const to = mine.to;
     const used = mine.engine;
-    show(head('Before you send'), text('quiet', `Translating into ${NAMES[to]}…`), row(button('Discard', discard)));
+    show(
+      body(head('Before you send'), bones(), text('meta', `Translating into ${NAMES[to]}…`)),
+      row(button('Discard', discard, 'round icon', 'trash')),
+    );
     const result = await worker({
       type: 'note',
       note: { direction: 'stylist', from: mine.from, to, gender: mine.gender, engine: used, pcmBase64: base64(mine.pcm), back: true, speak: true },
@@ -495,52 +672,68 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     };
     if (!result.ok) {
       return show(
-        text('warn', WHY[result.code] ?? "Couldn't translate your reply."),
+        body(problemText("Couldn't translate your reply", WHY[result.code] ?? 'Try again in a moment.')),
         engine(mine.engine, redo),
-        row(button('Discard', discard), button('Try again', () => (result.code === 'no_words' ? record(to) : prepare(mine)), 'go')),
+        row(space(), button('Discard', discard, 'link'), button('Try again', () => (result.code === 'no_words' ? record(to) : prepare(mine)), 'filled')),
       );
     }
 
-    const pick = el('select', { ariaLabel: 'Their language' }, ...CUSTOMER.map((code) => el('option', { value: code, selected: code === to }, `to ${NAMES[code]}`)));
-    pick.addEventListener('change', () => {
-      mine.to = pick.value;
-      remember(mine.chat, mine.to);
-      prepare(mine);
-    });
-    const listen = button('Play', () => play(listen, result.audio));
-    const send = button('Send', async () => {
-      stopPlaying();
-      mine.sending = true;
-      // Nothing to press until it is known whether it went: no second Send, and no way to lose the answer.
-      show(head('Before you send'), text('quiet', `Sending to ${mine.chat.name}…`));
-      const sent = await page('send', { chatId: mine.chat.id, pcm: bytes(result.audio.pcmBase64), sampleRate: result.audio.sampleRate });
-      mine.sending = false;
-      // No second Send from here: the first one may have gone.
-      if (!sent.ok) return problem(sent.error === 'other-chat' ? 'other-chat' : 'send');
-      for (const id of Array.isArray(sent.ids) ? sent.ids : []) {
-        const card = { ...shadowHost('card'), state: { at: 'sent', to, heard: result.heard } };
-        card.host.style.cssText = 'display:flex;padding:4px 9% 2px';
-        cards.set(id, card);
-        drawCard(id);
-      }
-      discard();
-    }, 'go');
-    show(
-      head('Before you send', pick),
-      text('label', 'Heard from your recording'),
-      text('said', result.heard),
-      text('label', `${mine.chat.name} will hear`),
-      text('said', result.said),
-      result.back && text('quiet', `Means: “${result.back}”`),
-      row(listen),
-      engine(mine.engine, redo),
-      row(button('Discard', discard), button('Record again', () => record(to)), send),
-    );
+    const review = () => {
+      const change = opener(NAMES[to], () => {
+        stopPlaying();
+        show(
+          body(
+            text('title', `Which language does ${mine.chat.name} speak?`),
+            picker(to, (lang) => {
+              if (lang === to) return review();
+              mine.to = lang;
+              remember(mine.chat, lang);
+              prepare(mine);
+            }),
+          ),
+          row(space(), button('Cancel', review, 'link cancel')),
+        );
+        escape = review;
+      });
+      change.setAttribute('aria-label', `${NAMES[to]}. Change their language`);
+      const send = button('Send', async () => {
+        stopPlaying();
+        mine.sending = true;
+        // Nothing to press until it is known whether it went: no second Send, and no way to lose the answer.
+        show(row(el('i', { className: 'spin' }), el('span', {}, `Sending to ${mine.chat.name}…`)));
+        const sent = await page('send', { chatId: mine.chat.id, pcm: bytes(result.audio.pcmBase64), sampleRate: result.audio.sampleRate });
+        mine.sending = false;
+        // No second Send from here: the first one may have gone.
+        if (!sent.ok) return problem(sent.error === 'other-chat' ? 'other-chat' : sent.error === 'silent' ? 'unsure' : 'send');
+        for (const id of Array.isArray(sent.ids) ? sent.ids : []) {
+          const card = { ...shadowHost('card'), state: { at: 'sent', to, heard: result.heard } };
+          card.host.style.cssText = 'display:flex;padding:3px 9% 2px';
+          cards.set(id, card);
+          drawCard(id);
+        }
+        discard();
+      }, 'round filled', 'send');
+      show(
+        body(
+          head('Before you send', change),
+          el('div', { className: 'bubble' }, text('meta', `${mine.chat.name} will hear`), voiceRow(result.audio), text('said', result.said), result.back && text('original', `Means: “${result.back}”`)),
+          el('div', {}, text('meta', 'Heard from your recording'), text('said', result.heard)),
+        ),
+        engine(mine.engine, redo),
+        row(
+          button('Discard', discard, 'round icon', 'trash'),
+          button('Record again', () => record(to), 'link small', 'mic'),
+          space(),
+          send,
+        ),
+      );
+    };
+    review();
   }
 
   sheet.root.addEventListener('keydown', (e) => {
     e.stopPropagation(); // WhatsApp's shortcuts stay out of the sheet
-    if (e.key === 'Escape') discard();
+    if (e.key === 'Escape') (escape ?? discard)();
   });
 
   let timer = 0;

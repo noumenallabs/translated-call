@@ -11,14 +11,21 @@ import { createGatewayServer } from '../../../src/server.ts';
 import { tone, wav } from '../page/stand-in.mjs';
 import { chromium, ORIGIN, until } from '../popup/helpers.mjs';
 
+// A stand-in for WhatsApp Web's chat, coloured with the values of its own tokens (read from its styles, December 2026).
 const CHAT = `<!doctype html><html><head><meta charset="utf-8"><style>
-body{margin:0;background:#0b141a;color:#e9edef;font:14px Roboto,sans-serif}
-#main{height:100vh;display:flex;flex-direction:column}header{background:#202c33;padding:18px}
-#rows{flex:1;display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:70px}
-.b{margin:4px 9%;width:260px;background:#202c33;border-radius:10px;padding:18px}
-footer{background:#202c33;padding:22px;color:#8696a0}</style></head>
+body{--WDS-surface-elevated-default:#fff;--WDS-surface-emphasized:#f7f5f3;--WDS-systems-bubble-surface-incoming:#fff;--WDS-systems-bubble-surface-outgoing:#d9fdd3;
+--WDS-content-default:#0a0a0a;--WDS-content-deemphasized:rgba(0,0,0,.6);--WDS-content-action-emphasized:#1b8755;--WDS-persistent-always-branded:#1daa61;
+--WDS-content-on-accent:#fff;--WDS-lines-divider:rgba(0,0,0,.1);--WDS-surface-highlight:rgba(194,189,184,.22);--bg:#f5f1eb;--top:#fff;
+margin:0;background:var(--bg);color:var(--WDS-content-default);font:14.2px/20px "Segoe UI",Helvetica,Arial,sans-serif}
+body.dark{--WDS-surface-elevated-default:#1d1f1f;--WDS-surface-emphasized:#2e2f2f;--WDS-systems-bubble-surface-incoming:#242626;--WDS-systems-bubble-surface-outgoing:#144d37;
+--WDS-content-default:#fafafa;--WDS-content-deemphasized:rgba(255,255,255,.6);--WDS-content-action-emphasized:#21c063;--WDS-persistent-always-branded:#21c063;
+--WDS-content-on-accent:#0a0a0a;--WDS-lines-divider:rgba(255,255,255,.1);--WDS-surface-highlight:rgba(255,255,255,.1);--WDS-secondary-negative:#fb5061;--bg:#161717;--top:#1d1f1f}
+#main{height:100vh;display:flex;flex-direction:column}header{background:var(--top);padding:20px 24px;font-weight:600}
+#rows{flex:1;display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:64px}
+.b{margin:3px 9%;width:300px;background:var(--WDS-systems-bubble-surface-incoming);border-radius:8px;padding:14px 12px;box-shadow:0 1px .5px rgba(11,20,26,.13)}
+footer{background:var(--top);margin:0 12px 12px;border-radius:26px;padding:16px 22px;color:var(--WDS-content-deemphasized)}</style></head>
 <body><div id="main"><header>Lakshmi</header><div id="rows">
-<div data-id="false_91@c.us_AAA"><div class="b">Voice message 0:02</div></div>
+<div data-id="false_91@c.us_AAA"><div class="b">▶ ılıılllıılıllıı 0:02</div></div>
 <div data-id="false_91@c.us_TXT"><div class="b">Hello</div></div>
 </div><footer>Type a message</footer></div></body></html>`;
 
@@ -48,7 +55,7 @@ function whatsApp(sound) {
           messages.push({ id: id(key, true), type: 'ptt' });
           const row = document.createElement('div');
           row.dataset.id = `true_91@c.us_${key}`;
-          row.innerHTML = '<div class="b" style="margin-left:auto;background:#005c4b">Voice message</div>';
+          row.innerHTML = '<div class="b" style="margin-left:auto;background:var(--WDS-systems-bubble-surface-outgoing)">Voice message</div>';
           document.getElementById('rows').append(row);
           return { messageSendResult: 'OK' };
         },
@@ -94,7 +101,15 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
+const shot = async (name) => {
+  if (!process.env.SHOTS) return;
+  for (const look of ['light', 'dark']) {
+    await page.evaluate((dark) => document.body.classList.toggle('dark', dark), look === 'dark');
+    await page.waitForTimeout(1100); // the next look follows the theme, and animations end
+    await page.screenshot({ path: join(process.env.SHOTS, `${name}-${look}.png`) });
+  }
+  await page.evaluate(() => document.body.classList.remove('dark'));
+};
 const card = (id) => page.locator(`[data-id$="${id}"] [data-tc-note="card"]`);
 const pill = () => page.locator('[data-tc-note="pill"] button').first();
 const sheet = () => page.locator('[data-tc-note="sheet"]');
@@ -163,7 +178,7 @@ test('each chat keeps its own language, and it can be changed', async () => {
   await until(async () => (await pill().textContent()) === 'Voice reply in Tamil', 'Tamil remembered');
   await page.evaluate(() => (wa.open = '91@c.us'));
   await until(async () => (await pill().textContent()) === 'Voice reply in Hindi', 'Hindi still');
-  await page.locator('[data-tc-note="pill"]').getByRole('button', { name: 'Change their language' }).click();
+  await page.locator('[data-tc-note="pill"]').getByRole('button', { name: /Change their language/ }).click();
   assert.equal(await sheet().locator('[aria-pressed="true"]').textContent(), 'Hindiहिन्दी');
   await shot('8-change');
   await press(sheet(), 'Cancel');

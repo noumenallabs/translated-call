@@ -84,7 +84,7 @@ Translating WhatsApp voice messages is separate from calls, and nothing in it ru
 | `src/note.ts` | `POST /note` on the translator: speech to text (in pieces), translation, and the voice when asked. |
 | `src/local-notes.ts` | The same work on this computer, for the two choices below. Models load at the first message that needs them. |
 
-- Each chat has its own customer language, asked for the first time and changed with "Change". The call popup's language is
+- Each chat has its own customer language, asked for the first time and changed from "Translated from …" on a translation or the arrow beside the reply button. The call popup's language is
   never carried into a chat: nothing is preselected for a chat that has none. It is kept by a SHA-256 fingerprint of the
   chat's id (`noteLangs` in the extension's storage).
 - A reply is sent only by pressing Send, only into the chat it was recorded for, and never offered again after a failed send.
