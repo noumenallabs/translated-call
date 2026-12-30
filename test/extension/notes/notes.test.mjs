@@ -31,7 +31,7 @@ function whatsApp(sound) {
     { id: id('AAA', false), type: 'ptt', mediaData: {}, async downloadMedia() { this.mediaData.mediaBlob = { forceToBlob: () => blob }; } },
     { id: id('TXT', false), type: 'chat' },
   ];
-  const chats = { '91@c.us': 'Lakshmi', '92@g.us': 'Family' };
+  const chats = { '91@c.us': 'Lakshmi', '92@g.us': 'Family', '93@c.us': 'Meena' };
   const modules = {
     WAWebCollections: {
       Msg: { get: (key) => messages.find((m) => m.id._serialized === key), getModelsArray: () => messages },
@@ -72,6 +72,7 @@ before(async () => {
     writeFileSync(join(dir, file), code.replaceAll(from, to));
   };
   edit('background.js', '127.0.0.1:8080', `127.0.0.1:${port}`);
+  edit('background.js', "customerLang: 'hi', ownerLang", "customerLang: 'ml', ownerLang"); // as if a call last used Malayalam
   edit('notes.js', "mode: 'closed'", "mode: 'open'"); // so that the test can reach the buttons
   writeFileSync(join(dir, 'mic.wav'), wav(tone(600, 1, 48000, 0.3), 48000));
   context = await chromium.launchPersistentContext('', {
@@ -95,7 +96,7 @@ after(async () => {
 
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 const card = (id) => page.locator(`[data-id$="${id}"] [data-tc-note="card"]`);
-const pill = () => page.locator('[data-tc-note="pill"] button');
+const pill = () => page.locator('[data-tc-note="pill"] button').first();
 const sheet = () => page.locator('[data-tc-note="sheet"]');
 const press = (where, name) => where.getByRole('button', { name, exact: true }).click();
 const sees = (where, words) => where.getByText(words).first().waitFor({ timeout: 8000 });
@@ -104,16 +105,23 @@ test('only a voice message gets Translate; the translation can be read and heard
   await card('AAA').waitFor();
   assert.equal(await card('TXT').count(), 0);
   await shot('1-their-message');
+  // The call's language is Malayalam (set above): a chat with no language of its own must not take it over.
+  assert.equal(await pill().textContent(), 'Voice reply');
   await press(card('AAA'), 'Translate');
+  await sees(card('AAA'), 'Which language does Lakshmi speak?');
+  assert.equal(await card('AAA').locator('[aria-pressed="true"]').count(), 0);
+  await shot('2-ask');
+  await card('AAA').getByRole('button', { name: /^Hindi/ }).click();
   await sees(card('AAA'), 'इसकी कीमत कितनी है?');
   await press(card('AAA'), 'Listen in English');
   await card('AAA').getByRole('button', { name: 'Stop' }).waitFor();
+  await sees(card('AAA'), 'Translated from Hindi');
   await shot('2-translated');
   assert.doesNotMatch(await card('AAA').textContent(), /undefined|false/);
 });
 
 test('a reply is shown before it is sent, and sent once as an Ogg Opus voice message', async () => {
-  assert.equal(await pill().textContent(), 'Voice reply in Hindi');
+  await until(async () => (await pill().textContent()) === 'Voice reply in Hindi', 'the pill names the language');
   await pill().click();
   await sees(sheet(), 'Voice reply to Lakshmi');
   await page.waitForTimeout(1200);
@@ -141,6 +149,24 @@ test('a reply is shown before it is sent, and sent once as an Ogg Opus voice mes
   assert.ok(sent.peak > 0.05, `peak ${sent.peak}`);
   await sees(card('OUT1'), /Sent in Hindi/);
   await shot('5-sent');
+});
+
+test('each chat keeps its own language, and it can be changed', async () => {
+  await page.evaluate(() => (wa.open = '93@c.us'));
+  await until(async () => (await pill().textContent()) === 'Voice reply', 'a new chat has no language');
+  await pill().click();
+  await sees(sheet(), 'Which language does Meena speak?');
+  await shot('7-new-chat');
+  await sheet().getByRole('button', { name: /^Tamil/ }).click();
+  await sees(sheet(), 'Voice reply to Meena');
+  await press(sheet(), 'Cancel');
+  await until(async () => (await pill().textContent()) === 'Voice reply in Tamil', 'Tamil remembered');
+  await page.evaluate(() => (wa.open = '91@c.us'));
+  await until(async () => (await pill().textContent()) === 'Voice reply in Hindi', 'Hindi still');
+  await page.locator('[data-tc-note="pill"]').getByRole('button', { name: 'Change their language' }).click();
+  assert.equal(await sheet().locator('[aria-pressed="true"]').textContent(), 'Hindiहिन्दी');
+  await shot('8-change');
+  await press(sheet(), 'Cancel');
 });
 
 test('this computer can be chosen, says when it is not set up, and Sarvam is one choice away', async () => {

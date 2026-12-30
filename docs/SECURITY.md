@@ -16,6 +16,8 @@ Points marked (assumed) were inferred from the code and need the owner to confir
   in the chat only when they press Send. Nothing of either is stored. With "This computer" chosen, only the text to translate
   goes to Sarvam. With "Fully offline", nothing of a voice message leaves the computer to be worked on, and a failure never
   falls back to Sarvam. Sending the reply still goes through WhatsApp.
+  The extension keeps which language each chat speaks,
+  by a fingerprint of the chat's id. A phone number can be guessed back from such a fingerprint, so it is not anonymous.
 - `POST /note` takes requests from this extension on this computer only, like the call socket.
 - Logs and `metrics/` hold times and counts only.
 

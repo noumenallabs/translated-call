@@ -259,6 +259,8 @@ it("keeps its language codes, and the names in popup.js, equal to src/languages.
     assert.deepEqual(plain(list(SOURCE, name)), codes);
     assert.deepEqual(plain(list(popup, name)), codes.map((c) => [c, LANG_NAME[c]]));
   }
+  const notes = readFileSync("extension/notes.js", "utf8");
+  assert.deepEqual(plain(list(notes, "CUSTOMER")), CUSTOMER_LANGS);
 });
 
 it("plays each side's words to the other side only", async () => {
