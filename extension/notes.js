@@ -8,6 +8,7 @@
   const MAX_SECONDS = 5 * 60;
   const NAMES = { en: 'English', te: 'Telugu', hi: 'Hindi', ta: 'Tamil', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi', od: 'Odia' };
   const CUSTOMER = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
+  const OWN_NAMES = { hi: 'हिन्दी', ta: 'தமிழ்', kn: 'ಕನ್ನಡ', ml: 'മലയാളം', mr: 'मराठी', bn: 'বাংলা', gu: 'ગુજરાતી', pa: 'ਪੰਜਾਬੀ', od: 'ଓଡ଼ିଆ' };
   const WHY = {
     not_running: "The translator isn't running on this computer.",
     no_key: 'Voice messages need the Sarvam key.',
@@ -40,6 +41,15 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
 .pill{display:flex;align-items:center;gap:8px;background:#232828;box-shadow:0 2px 10px #0006;font-weight:400}
 .pill i,.dot{width:8px;height:8px;border-radius:4px;background:#21c063}
 .sheet{width:100%;max-height:70vh;overflow-y:auto}
+.pills{display:flex;gap:6px;justify-content:flex-end}
+.pill.change{padding:0 12px;color:#9aa4a6}
+.langs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+.langs button{height:auto;padding:6px 4px;border-radius:10px;line-height:18px}
+.langs button span{display:block;font-weight:400;font-size:12px;color:#9aa4a6}
+.langs button[aria-pressed=true]{background:#21c063;color:#0b1014}
+.langs button[aria-pressed=true] span{color:#0b1014}
+.from{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#9aa4a6;font-size:12px;margin-bottom:6px}
+.from button{height:24px;padding:0 10px;font-size:12px}
 .rec{display:flex;gap:10px;align-items:center;margin-top:14px}
 .dot{background:#f15c6d}
 .meter{flex:1;height:6px;border-radius:3px;background:#363c3c;overflow:hidden}
@@ -136,6 +146,21 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
   const row = (...children) => el('div', { className: 'row' }, ...children);
   const text = (className, value) => el('div', { className, dir: 'auto' }, value);
 
+  /** The languages a customer may speak, each in its own script too. Nothing is picked unless this chat has one. */
+  const picker = (chosen, pick) =>
+    el('div', { className: 'langs' }, ...CUSTOMER.map((code) => {
+      const choice = button(NAMES[code], () => pick(code));
+      choice.append(el('span', {}, OWN_NAMES[code]));
+      choice.setAttribute('aria-pressed', String(code === chosen));
+      return choice;
+    }));
+
+  /** Kept for this chat from now on. */
+  async function remember(where, lang) {
+    if (chat?.id === where.id) language = lang;
+    await worker({ type: 'note.lang', chat: where.id, lang });
+  }
+
   function shadowHost(name) {
     const host = el('div');
     host.dataset.tcNote = name;
@@ -158,6 +183,23 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     const card = el('div', { className: 'card' });
     card.setAttribute('role', 'status');
     root.append(card);
+    if (state.at === 'ask') {
+      const back = () => {
+        cards.get(id).state = state.done;
+        drawCard(id);
+      };
+      card.append(
+        text('', state.chat.single ? `Which language does ${state.chat.name} speak?` : 'Which language is this in?'),
+        picker(state.done?.from, async (lang) => {
+          if (lang === state.done?.from) return back(); // nothing to translate again
+          // A group's members may each speak their own, so only a person's chat keeps one.
+          if (state.chat.single) await remember(state.chat, lang);
+          translate(id, lang);
+        }),
+        ...(state.done ? [row(button('Cancel', back))] : []),
+      );
+      return;
+    }
     if (state.at === 'working') return void card.append(text('quiet', 'Translating…'));
     if (state.at === 'failed') {
       card.append(text('warn', "Couldn't translate this message."), text('quiet', WHY[state.code] ?? 'Try again in a moment.'), row(button('Try again', () => translate(id))));
@@ -174,14 +216,21 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       }
       play(listen, state.audio);
     });
+    const change = button('Change', () => {
+      stopPlaying();
+      cards.get(id).state = { at: 'ask', chat: state.chat, done: state };
+      drawCard(id);
+    });
+    change.setAttribute('aria-label', 'Change their language');
     card.append(
+      el('div', { className: 'from' }, el('div', {}, `Translated from ${NAMES[state.from]}`), change),
       text('said', state.said),
       text('quiet', state.heard),
       row(listen, state.single && button(`Reply in ${NAMES[state.from]}`, () => record(state.from), 'go')),
     );
   }
 
-  async function translate(id) {
+  async function translate(id, picked) {
     const card = cards.get(id);
     if (card.state.at === 'working') return;
     card.state = { at: 'working' };
@@ -190,7 +239,17 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       card.state = { at: 'failed', code };
       drawCard(id);
     };
-    const [choices, got, where] = await Promise.all([worker({ type: 'note.choices' }), page('audio', { id }), page('chat')]);
+    const where = await page('chat');
+    if (!where.chat) return fail('gone');
+    const now = await worker({ type: 'note.choices', chat: where.chat.id });
+    if (now.ok === false) return fail(now.code);
+    if (now.hosted) return fail('hosted');
+    const from = picked ?? (where.chat.single ? now.lang : null);
+    if (!from) {
+      card.state = { at: 'ask', chat: where.chat };
+      return drawCard(id);
+    }
+    const got = await page('audio', { id });
     if (!got.ok || !(got.sound instanceof ArrayBuffer)) return fail('gone');
     let pcm;
     try {
@@ -199,10 +258,10 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       return fail('gone');
     }
     if (pcm.byteLength > MAX_SECONDS * 32_000) return fail('too_long');
-    const { customerLang: from = 'hi', ownerLang: to = 'en' } = choices;
-    const result = await worker({ type: 'note', note: { direction: 'shopper', from, to, gender: choices.voice, pcmBase64: base64(pcm) } });
+    const { ownerLang: to = 'en' } = now;
+    const result = await worker({ type: 'note', note: { direction: 'shopper', from, to, gender: now.voice, pcmBase64: base64(pcm) } });
     if (!result.ok) return fail(result.code);
-    card.state = { at: 'done', heard: result.heard, said: result.said, from, to, single: Boolean(where.chat?.single) && !choices.hosted };
+    card.state = { at: 'done', heard: result.heard, said: result.said, from, to, single: where.chat.single && !now.hosted, chat: where.chat };
     drawCard(id);
   }
 
@@ -239,33 +298,35 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
   pill.host.style.cssText = 'position:fixed;z-index:2147483646';
   sheet.host.style.cssText = 'position:fixed;z-index:2147483647';
   let chat = null; // the open chat: { id, name, single }
-  let language = 'hi';
+  let language = null; // the open chat's, once it has one
   /** @type {any} */
   let reply = null; // the reply being made: { chat, to, from, gender, pcm, stop, sending }
-  let choices = {}; // the popup's languages
+  let choices = {}; // the owner's choices and the open chat's language
   let looks = 0;
 
   async function lookForChat() {
     const footer = document.querySelector('#main footer');
     const where = footer ? await page('chat', {}, 5000) : {};
-    // The worker is only woken when the chat changes, and now and then in case the popup changed the language.
+    // The worker is only woken when the chat changes, and now and then in case another tab changed something.
     if (where.chat && (where.chat.id !== chat?.id || ++looks >= 10)) {
-      choices = await worker({ type: 'note.choices' });
+      choices = await worker({ type: 'note.choices', chat: where.chat.id });
+      language = choices.lang ?? null;
       looks = 0;
     }
     chat = where.chat ?? null;
     if (reply && !reply.sending && reply.chat.id !== chat?.id) discard();
-    if (choices.customerLang) language = choices.customerLang;
     if (!footer || !chat?.single || choices.hosted) {
       pill.host.remove();
       return;
     }
     const box = footer.getBoundingClientRect();
-    const label = `Voice reply in ${NAMES[language]}`;
-    if (pill.root.textContent !== label) {
-      const open = button(label, () => record(language), 'pill');
+    const label = language ? `Voice reply in ${NAMES[language]}` : 'Voice reply';
+    if (pill.root.firstElementChild?.firstElementChild?.textContent !== label) {
+      const open = button(label, () => (language ? record(language) : choose(record)), 'pill');
       open.prepend(el('i'));
-      pill.root.replaceChildren(open);
+      const change = language && button('Change', () => choose(), 'pill change');
+      if (change) change.setAttribute('aria-label', 'Change their language');
+      pill.root.replaceChildren(el('div', { className: 'pills' }, open, change));
     }
     pill.host.style.right = `${Math.max(8, innerWidth - box.right + 12)}px`;
     pill.host.style.bottom = `${innerHeight - box.top + 8}px`;
@@ -288,7 +349,9 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     sheet.root.replaceChildren(box);
     placeSheet();
     pill.host.style.display = 'none';
-    box.querySelector('button.go, button')?.focus();
+    // Among languages, only the chat's own is focused: a second Enter must not choose one.
+    const first = box.querySelector('.langs') ? '[aria-pressed=true], .row button' : 'button.go, button';
+    box.querySelector(first)?.focus();
   }
 
   const head = (title, aside) => el('div', { className: 'head' }, el('div', {}, title), aside);
@@ -307,13 +370,32 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     show(text('warn', WHY[code] ?? "Couldn't translate your reply."), row(button('Discard', discard), again && button('Try again', again, 'go')));
   }
 
+  /** Asks which language the open chat's customer speaks, then carries on with `then`. */
+  function choose(then) {
+    const where = chat;
+    if (!where?.single || reply?.sending) return;
+    discard();
+    reply = { chat: where };
+    show(
+      text('', `Which language does ${where.name} speak?`),
+      text('quiet', 'Remembered for this chat.'),
+      picker(language, async (lang) => {
+        await remember(where, lang);
+        if (chat?.id !== where.id) return;
+        discard();
+        then?.(lang);
+      }),
+      row(button('Cancel', discard)),
+    );
+  }
+
   async function record(to) {
     if (!chat?.single || reply?.sending) return;
     discard();
     const mine = (reply = /** @type {any} */ ({ chat, to }));
-    const choices = await worker({ type: 'note.choices' });
-    mine.from = choices.ownerLang ?? 'en';
-    mine.gender = choices.voice ?? 'female';
+    const own = await worker({ type: 'note.choices' });
+    mine.from = own.ownerLang ?? 'en';
+    mine.gender = own.voice ?? 'female';
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -382,6 +464,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     const pick = el('select', { ariaLabel: 'Their language' }, ...CUSTOMER.map((code) => el('option', { value: code, selected: code === to }, `to ${NAMES[code]}`)));
     pick.addEventListener('change', () => {
       mine.to = pick.value;
+      remember(mine.chat, mine.to);
       prepare(mine);
     });
     const listen = button('Play', () => play(listen, result.audio));

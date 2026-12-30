@@ -83,6 +83,9 @@ Translating WhatsApp voice messages is separate from calls, and nothing in it ru
 | `extension/notes.js` | Isolated world. The Translate button, the card under a message, and the reply: record, check, Send. Closed shadow roots. |
 | `src/note.ts` | `POST /note` on the translator: speech to text (Sarvam, under 30 s a piece), translation, and the voice when asked. |
 
+- Each chat has its own customer language, asked for the first time and changed with "Change". The call popup's language is
+  never carried into a chat: nothing is preselected for a chat that has none. It is kept by a SHA-256 fingerprint of the
+  chat's id (`noteLangs` in the extension's storage).
 - A reply is sent only by pressing Send, only into the chat it was recorded for, and never offered again after a failed send.
 - Voice replies are for one person, not groups. Voice messages need the Sarvam key and the translator on this computer: a hosted
   translator takes calls only.

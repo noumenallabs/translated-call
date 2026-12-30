@@ -806,16 +806,40 @@ function missed() {
 
 /* ---------- voice messages ---------- */
 
-// notes.js asks for one translation at a time. Nothing is kept here.
+// notes.js asks for one translation at a time. Only each chat's language is kept, by a fingerprint of the chat's id.
+/** @param {unknown} id */
+async function chatKey(id) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(id)));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+let savingLang = Promise.resolve(); // one write at a time, so that none is lost
+/** @returns {Promise<Record<string, string>>} */
+const chatLangs = async () => /** @type {any} */ ((await chrome.storage.local.get('noteLangs')).noteLangs ?? {});
 const NOTE_URL = SERVER.replace('ws://', 'http://').replace('/ws', '/note');
 
 chrome.runtime.onMessage?.addListener((m, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || (m?.type !== 'note' && m?.type !== 'note.choices')) return false;
+  if (sender.id !== chrome.runtime.id || !['note', 'note.choices', 'note.lang'].includes(m?.type)) return false;
+  if (m.type === 'note.lang') {
+    if (!m.chat || !CUSTOMER_LANGS.includes(m.lang)) return false;
+    savingLang = savingLang.then(async () => chrome.storage.local.set({ noteLangs: { ...(await chatLangs()), [await chatKey(m.chat)]: m.lang } }));
+    savingLang = savingLang.then(
+      () => reply({ ok: true }),
+      () => reply({ ok: false }), // one failed write must not stop the later ones
+    );
+    return true;
+  }
   loaded.then(async () => {
-    const { customerLang, ownerLang, voice } = langs;
-    if (m.type === 'note.choices') return reply({ customerLang, ownerLang, voice, hosted: Boolean(hosted || badHosted) });
+    // The customer's language is the chat's own, never the one last used on a call.
+    const { ownerLang, voice } = langs;
+    // Never on this computer for a copy that is hosted, or waits to be set up as one.
+    const elsewhere = Boolean(hosted || badHosted || notSetUp());
+    if (m.type === 'note.choices') {
+      await savingLang; // a language just picked
+      const lang = m.chat ? (await chatLangs())[await chatKey(m.chat)] : undefined;
+      return reply({ lang, ownerLang, voice, hosted: elsewhere });
+    }
     // A hosted translator takes calls only.
-    if (hosted || badHosted) return reply({ ok: false, code: 'hosted' });
+    if (elsewhere) return reply({ ok: false, code: 'hosted' });
     // A long message takes longer than Chrome waits before it stops an idle worker.
     const awake = setInterval(() => chrome.runtime.getPlatformInfo?.(), 20 * SECOND);
     try {

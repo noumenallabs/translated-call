@@ -13,7 +13,8 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - Audio goes to Sarvam or Gemini, and text to the chosen translator, only while translation is on. For the "Customer hears" subtitle, text also goes to the text translator (Sarvam when it has a key) when a Gemini model is chosen.
 - The extension sends both sides immediately when enabled on a connected call. The owner must disclose processing and obtain consent before switching on. There is no automatic notice or consent check.
 - A voice message goes to Sarvam only when the owner presses Translate, and a reply only when they press Done. It is sent
-  in the chat only when they press Send. Nothing of either is stored.
+  in the chat only when they press Send. Nothing of either is stored. The extension keeps which language each chat speaks,
+  by a fingerprint of the chat's id. A phone number can be guessed back from such a fingerprint, so it is not anonymous.
 - `POST /note` takes requests from this extension on this computer only, like the call socket.
 - Logs and `metrics/` hold times and counts only.
 
