@@ -81,11 +81,18 @@ Translating WhatsApp voice messages is separate from calls, and nothing in it ru
 |---|---|
 | `extension/notes-page.js` | Page world. Says which messages are voice messages, hands over their sound, and sends a reply with WhatsApp's own code, as Ogg Opus. |
 | `extension/notes.js` | Isolated world. The Translate button, the card under a message, and the reply: record, check, Send. Closed shadow roots. |
-| `src/note.ts` | `POST /note` on the translator: speech to text (Sarvam, under 30 s a piece), translation, and the voice when asked. |
+| `src/note.ts` | `POST /note` on the translator: speech to text (in pieces), translation, and the voice when asked. |
+| `src/local-notes.ts` | The same work on this computer, for the two choices below. Models load at the first message that needs them. |
 
 - A reply is sent only by pressing Send, only into the chat it was recorded for, and never offered again after a failed send.
-- Voice replies are for one person, not groups. Voice messages need the Sarvam key and the translator on this computer: a hosted
-  translator takes calls only.
+- Voice replies are for one person, not groups. Voice messages need the translator on this computer: a hosted translator takes
+  calls only.
+- "Voice messages use", in the reply sheet, is remembered for both directions. **Sarvam** is the default and needs the key.
+  **This computer** listens and speaks here and has Sarvam translate. **Fully offline (experimental)** does all three here and
+  needs no key. The last two need `npm run setup:local` and `npm run setup:voices` ([HYBRID.md](HYBRID.md#voice-messages)).
+  Neither ever falls back to Sarvam for the part that was to happen here. Calls are not affected.
+- The preview shows the words heard from the owner's recording, then what the customer will hear, then that translated back.
+  Read the first to catch a mishearing and the last to catch a wrong translation.
 - No audio or words are stored or logged. They stay in the tab's memory until it is reloaded. Their cost is not shown.
 - The WhatsApp modules used (`WAWebCollections`, `WAWebDownloadManager`, `WAWebMediaOpaqueData`, `WAWebPrepRawMedia`) and the
   `data-id` of a chat row were read from WhatsApp Web's code on 28 December 2026. They can change with any WhatsApp update.

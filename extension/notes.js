@@ -7,10 +7,12 @@
   const LOOK_MS = 900; // how often the chat is looked over
   const MAX_SECONDS = 5 * 60;
   const NAMES = { en: 'English', te: 'Telugu', hi: 'Hindi', ta: 'Tamil', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', bn: 'Bengali', gu: 'Gujarati', pa: 'Punjabi', od: 'Odia' };
+  const ENGINES = [['sarvam', 'Sarvam'], ['computer', 'This computer (Sarvam translates)'], ['offline', 'Fully offline (experimental)']];
   const CUSTOMER = ['hi', 'ta', 'kn', 'ml', 'mr', 'bn', 'gu', 'pa', 'od'];
   const WHY = {
     not_running: "The translator isn't running on this computer.",
     no_key: 'Voice messages need the Sarvam key.',
+    not_installed: "This computer isn't set up for that. See docs/HYBRID.md, or choose Sarvam.",
     hosted: 'Voice messages work with the translator on this computer only.',
     no_words: "Couldn't make out any words.",
     too_long: 'This is longer than 5 minutes.',
@@ -37,6 +39,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
 .row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:500}
 .head span{font-weight:400;color:#9aa4a6;font-size:13px}
+.engine{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;color:#9aa4a6;font-size:13px}
 .pill{display:flex;align-items:center;gap:8px;background:#232828;box-shadow:0 2px 10px #0006;font-weight:400}
 .pill i,.dot{width:8px;height:8px;border-radius:4px;background:#21c063}
 .sheet{width:100%;max-height:70vh;overflow-y:auto}
@@ -160,13 +163,19 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     root.append(card);
     if (state.at === 'working') return void card.append(text('quiet', 'Translating…'));
     if (state.at === 'failed') {
-      card.append(text('warn', "Couldn't translate this message."), text('quiet', WHY[state.code] ?? 'Try again in a moment.'), row(button('Try again', () => translate(id))));
+      card.append(
+        text('warn', "Couldn't translate this message."),
+        text('quiet', WHY[state.code] ?? 'Try again in a moment.'),
+        // Set up wrongly or not at all: the way back is here.
+        ...(state.code === 'not_installed' ? [engine(choices.engine, () => translate(id))] : []),
+        row(button('Try again', () => translate(id))),
+      );
       return;
     }
     const listen = button(`Listen in ${NAMES[state.to]}`, async () => {
       if (!state.audio) {
         listen.disabled = true;
-        const result = await worker({ type: 'note', note: { direction: 'shopper', from: state.to, to: state.to, text: state.said, speak: true } });
+        const result = await worker({ type: 'note', note: { direction: 'shopper', from: state.to, to: state.to, text: state.said, speak: true, engine: state.used } });
         listen.disabled = false;
         if (!result.ok) return void (listen.textContent = "Couldn't play. Try again");
         state.audio = result.audio;
@@ -177,6 +186,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     card.append(
       text('said', state.said),
       text('quiet', state.heard),
+      ...(WHERE[state.used] ? [text('label', WHERE[state.used])] : []),
       row(listen, state.single && button(`Reply in ${NAMES[state.from]}`, () => record(state.from), 'go')),
     );
   }
@@ -190,7 +200,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       card.state = { at: 'failed', code };
       drawCard(id);
     };
-    const [choices, got, where] = await Promise.all([worker({ type: 'note.choices' }), page('audio', { id }), page('chat')]);
+    const [now, got, where] = await Promise.all([worker({ type: 'note.choices' }), page('audio', { id }), page('chat')]);
     if (!got.ok || !(got.sound instanceof ArrayBuffer)) return fail('gone');
     let pcm;
     try {
@@ -199,10 +209,11 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
       return fail('gone');
     }
     if (pcm.byteLength > MAX_SECONDS * 32_000) return fail('too_long');
-    const { customerLang: from = 'hi', ownerLang: to = 'en' } = choices;
-    const result = await worker({ type: 'note', note: { direction: 'shopper', from, to, gender: choices.voice, pcmBase64: base64(pcm) } });
+    const { customerLang: from = 'hi', ownerLang: to = 'en' } = now;
+    choices = now;
+    const result = await worker({ type: 'note', note: { direction: 'shopper', from, to, gender: now.voice, engine: now.engine, pcmBase64: base64(pcm) } });
     if (!result.ok) return fail(result.code);
-    card.state = { at: 'done', heard: result.heard, said: result.said, from, to, single: Boolean(where.chat?.single) && !choices.hosted };
+    card.state = { at: 'done', heard: result.heard, said: result.said, from, to, single: Boolean(where.chat?.single) && !now.hosted, used: now.engine };
     drawCard(id);
   }
 
@@ -291,6 +302,18 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     box.querySelector('button.go, button')?.focus();
   }
 
+  /** Who listens, speaks and translates for voice messages. Kept by the worker. */
+  function engine(chosen, onChange) {
+    const pick = el('select', {}, ...ENGINES.map(([value, label]) => el('option', { value, selected: value === chosen }, label)));
+    pick.addEventListener('change', () => {
+      chrome.runtime.sendMessage({ type: 'note.engine', engine: pick.value })?.catch?.(() => {});
+      choices = { ...choices, engine: pick.value };
+      onChange(pick.value);
+    });
+    return el('label', { className: 'engine' }, 'Voice messages use', pick);
+  }
+  const WHERE = { computer: 'Heard on this computer', offline: 'Translated on this computer, fully offline' };
+
   const head = (title, aside) => el('div', { className: 'head' }, el('div', {}, title), aside);
 
   function discard() {
@@ -311,9 +334,10 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     if (!chat?.single || reply?.sending) return;
     discard();
     const mine = (reply = /** @type {any} */ ({ chat, to }));
-    const choices = await worker({ type: 'note.choices' });
-    mine.from = choices.ownerLang ?? 'en';
-    mine.gender = choices.voice ?? 'female';
+    const current = await worker({ type: 'note.choices' });
+    mine.from = current.ownerLang ?? 'en';
+    mine.gender = current.voice ?? 'female';
+    mine.engine = current.engine ?? 'sarvam';
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -362,6 +386,7 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     show(
       head(`Voice reply to ${mine.chat.name}`, el('span', {}, `You speak ${NAMES[mine.from]}`)),
       el('div', { className: 'rec' }, el('i', { className: 'dot' }), clock, el('div', { className: 'meter' }, bar)),
+      engine(mine.engine, (value) => (mine.engine = value)),
       row(button('Cancel', discard), button('Done', done, 'go')),
     );
   }
@@ -371,13 +396,24 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     if (reply !== mine) return;
     stopPlaying();
     const to = mine.to;
+    const used = mine.engine;
     show(head('Before you send'), text('quiet', `Translating into ${NAMES[to]}…`), row(button('Discard', discard)));
     const result = await worker({
       type: 'note',
-      note: { direction: 'stylist', from: mine.from, to, gender: mine.gender, pcmBase64: base64(mine.pcm), back: true, speak: true },
+      note: { direction: 'stylist', from: mine.from, to, gender: mine.gender, engine: used, pcmBase64: base64(mine.pcm), back: true, speak: true },
     });
-    if (reply !== mine || mine.to !== to) return;
-    if (!result.ok) return problem(result.code, () => (result.code === 'no_words' ? record(to) : prepare(mine)));
+    if (reply !== mine || mine.to !== to || mine.engine !== used) return;
+    const redo = (value) => {
+      mine.engine = value;
+      prepare(mine);
+    };
+    if (!result.ok) {
+      return show(
+        text('warn', WHY[result.code] ?? "Couldn't translate your reply."),
+        engine(mine.engine, redo),
+        row(button('Discard', discard), button('Try again', () => (result.code === 'no_words' ? record(to) : prepare(mine)), 'go')),
+      );
+    }
 
     const pick = el('select', { ariaLabel: 'Their language' }, ...CUSTOMER.map((code) => el('option', { value: code, selected: code === to }, `to ${NAMES[code]}`)));
     pick.addEventListener('change', () => {
@@ -404,12 +440,13 @@ button:focus-visible,select:focus-visible{outline:2px solid #21c063;outline-offs
     }, 'go');
     show(
       head('Before you send', pick),
-      text('label', 'You said'),
+      text('label', 'Heard from your recording'),
       text('said', result.heard),
       text('label', `${mine.chat.name} will hear`),
       text('said', result.said),
       result.back && text('quiet', `Means: “${result.back}”`),
       row(listen),
+      engine(mine.engine, redo),
       row(button('Discard', discard), button('Record again', () => record(to)), send),
     );
   }

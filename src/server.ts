@@ -8,6 +8,7 @@ import type { ComputerReport } from "./computer.ts";
 import { sarvamTranslators } from "./candidates/sarvam.ts";
 import { loadEnginesConfig, loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
 import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
+import { createLocalNotes } from "./local-notes.ts";
 import { handleNote, MAX_NOTE_BYTES, NoteSchema, type NoteResult } from "./note.ts";
 import { PREMIUM_MODEL } from "./engine-policy.ts";
 import {
@@ -289,6 +290,11 @@ function safeSendWs(ws: WebSocket, event: ServerEvent): void {
   }
 }
 
+/** The Python that `npm run setup:local` sets up. */
+function localPython(): string {
+  return process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python";
+}
+
 export function createGatewayServer(
   opts: GatewayServerOptions = {},
 ): GatewayServerHandle {
@@ -300,6 +306,9 @@ export function createGatewayServer(
   if (own && !opts.vendors && !config.mockMode && own.tts.name === DEFAULT_TTS_MODEL && approved) {
     own.tts = withLocalPhrases(own.tts, "cache/local-phrases", approved);
   }
+
+  // Voice messages worked out on this computer. Nothing is loaded until one asks for it.
+  const localNotes = createLocalNotes(process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || localPython());
 
   const activeCallSessions = new Set<CallSession>();
   const activeSockets = new Set<WebSocket>();
@@ -329,7 +338,7 @@ export function createGatewayServer(
     // Sent ahead: Chrome stops an extension worker that waits over 30 s for the start of an answer.
     res.writeHead(200, type);
     res.flushHeaders();
-    answer(200, await handleNote(parsed.data, own!, config.store));
+    answer(200, await handleNote(parsed.data, own!, config.store, localNotes));
   }
 
   const server = createServer((req, res) => {
@@ -495,6 +504,7 @@ export function createGatewayServer(
         });
       }),
     close: async () => {
+      localNotes.close();
       for (const s of activeCallSessions) {
         await s.dispose();
       }
@@ -527,7 +537,7 @@ async function main(): Promise<void> {
   const local = hybrid ? await (async () => {
     if (!config.sarvamApiKey) throw Error("SARVAM_API_KEY is required for local calls.");
     return (await import("./hybrid.ts")).hybridVendors(
-      process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || (process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python"),
+      process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || localPython(),
       createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
       config.translatorTimeoutMs, process.env.LOCAL_PHRASE_IDS,
     );

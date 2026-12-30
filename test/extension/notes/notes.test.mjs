@@ -61,6 +61,7 @@ function whatsApp(sound) {
 let server, dir, context, page;
 
 before(async () => {
+  process.env.LOCAL_MODELS = 'no-such-folder'; // nothing installed, whatever this computer has
   server = createGatewayServer({ config: loadConfig({ PORT: '0', MOCK_MODE: '1', METRICS_DIR: '' }) });
   const { port } = await server.start();
   dir = mkdtempSync(join(tmpdir(), 'tc-notes-'));
@@ -108,6 +109,7 @@ test('only a voice message gets Translate; the translation can be read and heard
   await press(card('AAA'), 'Listen in English');
   await card('AAA').getByRole('button', { name: 'Stop' }).waitFor();
   await shot('2-translated');
+  assert.doesNotMatch(await card('AAA').textContent(), /undefined|false/);
 });
 
 test('a reply is shown before it is sent, and sent once as an Ogg Opus voice message', async () => {
@@ -139,6 +141,21 @@ test('a reply is shown before it is sent, and sent once as an Ogg Opus voice mes
   assert.ok(sent.peak > 0.05, `peak ${sent.peak}`);
   await sees(card('OUT1'), /Sent in Hindi/);
   await shot('5-sent');
+});
+
+test('this computer can be chosen, says when it is not set up, and Sarvam is one choice away', async () => {
+  await pill().click();
+  await page.waitForTimeout(600);
+  await press(sheet(), 'Done');
+  await sees(sheet(), 'Heard from your recording');
+  const pick = sheet().getByLabel('Voice messages use');
+  assert.equal(await pick.inputValue(), 'sarvam');
+  await pick.selectOption('computer');
+  await sees(sheet(), "This computer isn't set up for that.");
+  await sheet().getByLabel('Voice messages use').selectOption('sarvam');
+  await sees(sheet(), 'Lakshmi will hear');
+  await shot('7-choice');
+  await press(sheet(), 'Discard');
 });
 
 test('nothing can be pressed while a reply is on its way', async () => {

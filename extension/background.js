@@ -820,20 +820,30 @@ function missed() {
 
 /* ---------- voice messages ---------- */
 
-// notes.js asks for one translation at a time. Nothing is kept here.
+// notes.js asks for one translation at a time. Only who does the work is remembered.
+/** Sarvam; this computer with Sarvam translating; this computer alone. */
+const NOTE_ENGINES = ['sarvam', 'computer', 'offline'];
 const NOTE_URL = SERVER.replace('ws://', 'http://').replace('/ws', '/note');
 
 chrome.runtime.onMessage?.addListener((m, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || (m?.type !== 'note' && m?.type !== 'note.choices')) return false;
+  if (sender.id !== chrome.runtime.id || !['note', 'note.choices', 'note.engine'].includes(m?.type)) return false;
+  if (m.type === 'note.engine') {
+    if (NOTE_ENGINES.includes(m.engine)) chrome.storage.local.set({ noteEngine: m.engine });
+    return false;
+  }
   loaded.then(async () => {
     const { customerLang, ownerLang, voice } = langs;
-    if (m.type === 'note.choices') return reply({ customerLang, ownerLang, voice, hosted: Boolean(hosted || badHosted) });
+    const { noteEngine } = await chrome.storage.local.get('noteEngine');
+    const stored = NOTE_ENGINES.includes(String(noteEngine)) ? String(noteEngine) : 'sarvam';
+    // What the card or sheet shows is what is done, even if another tab has changed the choice since.
+    const engine = NOTE_ENGINES.includes(m.note?.engine) ? m.note.engine : stored;
+    if (m.type === 'note.choices') return reply({ customerLang, ownerLang, voice, engine: stored, hosted: Boolean(hosted || badHosted) });
     // A hosted translator takes calls only.
     if (hosted || badHosted) return reply({ ok: false, code: 'hosted' });
     // A long message takes longer than Chrome waits before it stops an idle worker.
     const awake = setInterval(() => chrome.runtime.getPlatformInfo?.(), 20 * SECOND);
     try {
-      const res = await fetch(NOTE_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m.note) });
+      const res = await fetch(NOTE_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...m.note, engine }) });
       reply(await res.json());
     } catch {
       reply({ ok: false, code: 'not_running' });
