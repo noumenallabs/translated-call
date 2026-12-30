@@ -377,6 +377,18 @@ describe('page.js', { concurrency: 1 }, () => {
     });
   });
 
+  check('keeps who the call is with out of the diagnostics', {}, async (wa) => {
+    await wa.run(() => {
+      wa.chats['919800000001@c.us'] = { id: { _serialized: '919800000001@c.us' }, formattedTitle: 'Asha' };
+      wa.setCall('A', 6, false, { peerJid: '919800000001@c.us' });
+    });
+    for (let i = 0; i < 60 && !(await wa.said('debug')).length; i++) await wait(100);
+    assert.equal((await wa.said('call')).at(-1).peer.name, 'Asha', 'the call is known');
+    const sent = JSON.stringify(await wa.said('debug'));
+    assert.match(sent, /"state":"connected"/);
+    assert.doesNotMatch(sent, /919800000001|Asha|"peer"/);
+  });
+
   check("without WhatsApp's call list, an open microphone and playback mean a call", { module: false }, async (wa) => {
     await wa.run(async () => { await wa.capture(); await wa.play(); });
     await wa.tell('translate', { on: true });

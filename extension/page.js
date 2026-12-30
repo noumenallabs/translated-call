@@ -688,7 +688,8 @@
     if (call.state === 'none') return;
     try {
       post({ type: 'debug', stats: {
-        ...stats, on, call, muteRead: muteRead(), mics: mics.size, outputs: outputs.size, raw: isRaw(),
+        // Who the call is with stays out: these go into the translator's log.
+        ...stats, on, call: { ...call, peer: undefined }, muteRead: muteRead(), mics: mics.size, outputs: outputs.size, raw: isRaw(),
         mixer: mixer && { state: mixer.ctx.state, rate: mixer.ctx.sampleRate, t: Math.round(mixer.ctx.currentTime),
           translatedGain: Math.round(mixer.translated.gain.value * 100) / 100 },
         micList: [...mics].map((m) => ({ own: Math.round(m.own.gain.value * 100) / 100, plain: m.plain, peak: m.maxPeak ?? 0,

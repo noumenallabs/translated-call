@@ -49,7 +49,7 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
-6. No text, names or audio are stored or logged. Only the owner's language and voice, whether subtitles are shown and each
+6. No text, names, numbers or audio are stored or logged; who a call is with is left out of the diagnostics. Only the owner's language and voice, whether subtitles are shown and each
    chat's language are remembered (`chrome.storage.local`; a chat is kept as a hash of its id).
    While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, the customer's
    language, on/off and whether the backup translator is on, in case Chrome restarts the worker.

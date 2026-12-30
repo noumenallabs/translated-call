@@ -91,8 +91,9 @@ function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
   try {
     const dir = metricsDir || ".";
     const file = join(dir, "debug.jsonl");
-    // WhatsApp's own id for the call could lead back to it, and nothing here needs it.
-    const call = stats.call && typeof stats.call === "object" ? { ...stats.call, id: undefined } : undefined;
+    // WhatsApp's own id for the call could lead back to it, and who it is with is their name and number. Nothing here
+    // needs either, and an extension that sends them is not to be trusted to have left them out.
+    const call = stats.call && typeof stats.call === "object" ? { ...stats.call, id: undefined, peer: undefined } : undefined;
     const line = JSON.stringify({ ts: new Date().toISOString(), ...stats, call }) + "\n";
     if (Buffer.byteLength(line) > DEBUG_LINE_BYTES) return;
     mkdirSync(dir, { recursive: true });
