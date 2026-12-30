@@ -168,6 +168,13 @@ function fromRelay(port, m) {
         reconnectIfQuiet();
       }
       break;
+    case 'voice-lost':
+      if (isCall && call.on) {
+        const text = 'Sound paused. A line may be lost';
+        if (call.note !== text) toPage({ type: 'tick', kind: 'alert' });
+        note(text);
+      }
+      break;
     case 'mic-quiet':
       if (isCall && call.micQuiet !== m.quiet) {
         call.micQuiet = m.quiet;
@@ -250,7 +257,7 @@ function followCall() {
     call = null;
   }
   if (relay) {
-    const { id, state, muted, raw } = relay.call;
+    const { id, state, muted, raw, stuck } = relay.call;
     if (!call) {
       // A new call starts with translation off: the owner switches it on for a customer. Personal calls are never
       // sent anywhere unless the owner asks.
@@ -266,6 +273,9 @@ function followCall() {
     if (!call.muted) call.waits = false;
     if (raw && !call.raw && call.on) toPage({ type: 'tick', kind: 'alert' });
     call.raw = Boolean(raw);
+    // Also with translation off: their own voice goes the same way.
+    if (stuck && !call.stuck) toPage({ type: 'tick', kind: 'alert' });
+    call.stuck = Boolean(stuck);
     save();
     if (call.id && !call.seen) {
       call.seen = true;
@@ -332,7 +342,7 @@ function show() {
       call: mine,
       on: mine ? call.on : true,
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
-      problem: !mine ? null : call.on || call.failed ? problem() : call.back ? 'Translation is off. Switch it on' : null,
+      problem: !mine ? null : call.on || call.failed || call.stuck ? problem() : call.back ? 'Translation is off. Switch it on' : null,
       ...langs,
       model: model(),
       backup: mine ? call.backup : false,
@@ -354,7 +364,8 @@ function show() {
 }
 
 function problem() {
-  return call.failed
+  return (call.stuck && 'Your mic stopped. End the call and call again')
+    || call.failed
     || (call.raw && "Can't use this microphone")
     || call.offline
     || (call.muted && call.waits && 'Unmute. The customer has not heard your last words')
