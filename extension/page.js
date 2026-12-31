@@ -29,6 +29,7 @@
   let on = false; // translation: the customer hears only the translated voice
   let mixer = null; // { ctx, voice, translated }, while there is a call
   let raw = null; // the real microphone, when WhatsApp got it because ours failed
+  const senderMics = new Map(); // senders using a mixed microphone, for emergency handback
   const mics = new Set(); // microphones WhatsApp has open for the call, the newest last
   const outputs = new Set(); // WhatsApp's connected playback nodes for the call, the newest last
   const toCustomer = createPlayer('customer');
@@ -51,6 +52,40 @@
 
   function post(message) {
     window.postMessage({ __tc: 'page', ...message }, location.origin);
+  }
+
+  // A suspended mixer cannot carry either the translation or the original microphone.
+  // Keep track of senders so the real track can be handed back if the context stops.
+  if (window.RTCPeerConnection) {
+    const proto = window.RTCPeerConnection.prototype;
+    const addTrack = proto.addTrack;
+    proto.addTrack = function (track, ...streams) {
+      const sender = addTrack.call(this, track, ...streams);
+      const mic = [...mics].find((item) => item.track === track);
+      if (mic) senderMics.set(sender, mic);
+      return sender;
+    };
+    const replaceTrack = window.RTCRtpSender?.prototype.replaceTrack;
+    if (replaceTrack) {
+      window.RTCRtpSender.prototype.replaceTrack = function (track) {
+        const mic = [...mics].find((item) => item.track === track);
+        if (mic) senderMics.set(this, mic);
+        else senderMics.delete(this);
+        return replaceTrack.call(this, track);
+      };
+    }
+  }
+
+  function handback() {
+    for (const [sender, mic] of senderMics) {
+      if (sender.track === mic.track && mic.real.readyState === 'live') {
+        raw = mic.real;
+        mic.handedBack = true;
+        mic.real.enabled = mic.track.enabled && call.state !== 'none' && !call.muted;
+        sender.replaceTrack(mic.real).then(update).catch(() => {});
+      }
+    }
+    senderMics.clear();
   }
 
   /* ---------- the microphone WhatsApp gets ---------- */
@@ -106,6 +141,7 @@
     const stopListening = listen(source, voice, (sound) => mic === newest(mics) && heard('owner', sound));
     function close() {
       if (!mics.delete(mic)) return;
+      for (const [sender, current] of senderMics) if (current === mic) senderMics.delete(sender);
       stop();
       real.stop(); // Chrome's recording dot goes away
       stopListening();
@@ -122,6 +158,15 @@
 
     // WhatsApp reads the device and what the browser already cleans up from the track, and watches for it to end or go mute.
     track.stop = close;
+    // WhatsApp may keep muting the original mixed track after sender handback.
+    const enabled = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'enabled');
+    if (enabled?.get && enabled?.set) Object.defineProperty(track, 'enabled', {
+      get() { return enabled.get.call(track); },
+      set(value) {
+        enabled.set.call(track, value);
+        if (mic.handedBack) real.enabled = Boolean(value) && call.state !== 'none' && !call.muted;
+      },
+    });
     for (const name of ['getSettings', 'getCapabilities', 'getConstraints', 'applyConstraints']) {
       track[name] = real[name].bind(real);
     }
@@ -151,6 +196,13 @@
       voice.connect(translated);
       hiss(ctx).connect(translated);
       mixer = { ctx, voice, translated };
+      ctx.addEventListener('statechange', () => {
+        if (!mics.size || ctx.state === 'running' || mixer?.ctx !== ctx) return;
+        // Never resume old queued speech after a pause, and return the microphone.
+        translate(false);
+        handback();
+        post({ type: 'safety-stop' });
+      });
     }
     const { ctx } = mixer;
     if (ctx.state !== 'running') {
@@ -200,6 +252,7 @@
   const { connect, disconnect } = AudioNode.prototype;
   const callNodes = new WeakSet();
   const wired = new WeakMap(); // playback node -> output
+  const watchedOutputs = new WeakSet();
 
   const NativeWorkletNode = window.AudioWorkletNode;
   window.AudioWorkletNode = new Proxy(NativeWorkletNode, {
@@ -234,6 +287,15 @@
     let output = wired.get(node);
     if (!output) {
       const ctx = node.context;
+      if (!watchedOutputs.has(ctx)) {
+        watchedOutputs.add(ctx);
+        ctx.addEventListener('statechange', () => {
+          if (!on || ctx.state === 'running' || ![...outputs].some((output) => output.ctx === ctx)) return;
+          // A resumed speaker must never play stale translated speech.
+          translate(false);
+          post({ type: 'safety-stop' });
+        });
+      }
       output = { ctx, source: node, own: ctx.createGain(), voice: ctx.createGain(), to: new Set() };
       wired.set(node, output);
     }
@@ -312,6 +374,15 @@
     let queue = []; // { id, last, samples, rate, source?, start? }
     let end = -Infinity; // when the last one planned will have finished
     let resampler = null; // { id, from, rate, run }
+    let expiry = null; // drop translations that cannot be delivered promptly
+
+    function expireWaiting() {
+      if (place || !queue.length || expiry) return;
+      expiry = setTimeout(() => {
+        expiry = null;
+        if (!place && queue.length) { translate(false); post({ type: 'safety-stop' }); }
+      }, 10000);
+    }
 
     function plan(voice) {
       const { ctx, node } = place;
@@ -324,6 +395,7 @@
       voice.source.onended = () => {
         stats.ended[to]++;
         queue = queue.filter((other) => other !== voice);
+        if (!queue.length) { clearTimeout(expiry); expiry = null; }
         if (voice.last) post({ type: 'voice-end', to, id: voice.id });
       };
       voice.start = Math.max(end, ctx.currentTime + 0.03);
@@ -340,6 +412,8 @@
         source.disconnect();
       }
       end = -Infinity;
+      clearTimeout(expiry);
+      expiry = null;
       onPlan();
     }
 
@@ -351,7 +425,13 @@
         }
         const voice = { id, last, rate, samples: resampler.run(fromBase64(pcm)) };
         stats.samplesIn[to] += voice.samples.length;
+        if (queue.reduce((total, item) => total + item.samples.length / item.rate, 0) + voice.samples.length / voice.rate > 8) {
+          translate(false);
+          post({ type: 'safety-stop' });
+          return;
+        }
         queue.push(voice);
+        expireWaiting();
         if (place) plan(voice);
       },
       stop() {
@@ -368,7 +448,8 @@
           halt();
         }
         place = next;
-        if (place) queue.forEach(plan);
+        if (place) { clearTimeout(expiry); expiry = null; queue.forEach(plan); }
+        else expireWaiting();
       },
       // `rate` is what `planned` and `samplesIn` are counted at. It is often 16000 for the owner and 48000 for the customer.
       debug: () => ({ place: Boolean(place), rate: place?.ctx.sampleRate ?? null, queued: queue.length, unplanned: queue.filter((v) => !v.source).length,
@@ -607,6 +688,7 @@
 
   function setCall(next) {
     call = next;
+    for (const mic of mics) if (mic.handedBack) mic.real.enabled = mic.track.enabled && call.state !== 'none' && !call.muted;
     if (call.state === 'none') {
       waitingTick = null;
       ownerLoudAt = 0;
@@ -614,7 +696,7 @@
       ownerHeard = false;
       micQuiet = false;
     }
-    post({ type: 'call', ...call });
+    post({ type: 'call', ...call, muteRead: muteRead() });
     if (call.state === 'none') translate(false);
     else apply();
   }
@@ -634,7 +716,7 @@
       switch (data.type) {
         case 'hello':
           update();
-          post({ type: 'call', ...call });
+          post({ type: 'call', ...call, muteRead: muteRead() });
           break;
         case 'translate':
           translate(data.on === true);
@@ -643,6 +725,10 @@
           if (data.to === 'customer' || data.to === 'owner') stats.voiceMsgs[data.to]++;
           if (on) (data.to === 'customer' ? toCustomer : toOwner).add(data);
           else stats.voiceDropped++;
+          break;
+        case 'interrupt':
+          if (data.to === 'customer') toCustomer.stop();
+          else if (data.to === 'owner') toOwner.stop();
           break;
         case 'stop':
           toCustomer.stop();

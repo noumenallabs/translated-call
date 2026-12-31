@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><title>Call translation</title>
+<link rel="stylesheet" href="popup.css">
+<script type="module" src="popup.js"></script>
+</head><body>
+<header><img src="icon48.png" alt="" width="32" height="32"><h1>Call translation</h1></header>
+<main>
+<p id="status" role="status">Checking this browser…</p>
+<section id="controls" hidden>
+<div class="pair"><label>I speak<select id="local"></select></label><label>They speak<select id="remote"></select></label></div>
+<label id="permission"><input id="consent" type="checkbox">Everyone agrees to send speech and text to Sarvam for this call. My account pays for usage.</label>
+<button id="toggle" disabled>Start translation</button>
+</section>
+<p id="usage" hidden></p>
+<p id="error" role="alert"></p>
+<details id="settings"><summary>Shop and Sarvam key</summary>
+<p>Use only on an owner-only profile. Anyone with access to it may recover your key.</p>
+<form id="activate">
+<label>Shop invitation<input id="invite" type="password" required autocomplete="off" maxlength="64"></label>
+<button>Activate this computer</button>
+</form>
+<form id="save" hidden>
+<label id="keyLabel" for="key">Sarvam API key</label>
+<input id="key" type="password" required autocomplete="off" maxlength="512">
+<button>Save on this computer</button>
+</form>
+<button class="secondary" id="delete" hidden>Forget Sarvam key</button>
+<button class="secondary" id="revoke" hidden>Deactivate and erase</button>
+<p><a href="https://dashboard.sarvam.ai/" target="_blank" rel="noreferrer">Manage Sarvam credit ↗</a> · <a id="privacy" target="_blank" rel="noreferrer">Privacy and help ↗</a></p>
+</details>
+</main></body></html>

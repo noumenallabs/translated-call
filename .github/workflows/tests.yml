@@ -47,8 +47,7 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm install --global playwright@1.66.1
-      - run: playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium
       - run: mkdir -p shots && node --test --test-concurrency=1 test/extension/${{ matrix.part }}/*.test.mjs
         env:
           SHOTS: ${{ github.workspace }}/shots
@@ -59,3 +58,66 @@ jobs:
           path: shots
           if-no-files-found: ignore
           retention-days: 7
+
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run check:pilot
+        env:
+          SHOTS: ${{ github.workspace }}/pilot-shots
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pilot-store-screenshots
+          path: pilot-shots
+          if-no-files-found: error
+          retention-days: 14
+      - run: npm audit --audit-level=high
+
+  staging:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
+    needs: [server, chrome, pilot]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Build and deploy staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+          ACCESS_EMAIL_ALLOWLIST: ${{ vars.ACCESS_EMAIL_ALLOWLIST }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+          CONTROL_ORIGIN: ${{ vars.CONTROL_ORIGIN }}
+        run: |
+          set -eu
+          trap 'rm -f control/wrangler.deploy.toml' EXIT
+          node control/deploy-config.mjs staging
+          npm run package:pilot -- staging
+          npx wrangler d1 migrations apply translated-call-staging --remote --env staging --config control/wrangler.deploy.toml
+          npx wrangler deploy --env staging --config control/wrangler.deploy.toml
+          node control/deploy-smoke.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pilot-staging
+          path: dist/staging.zip
+          if-no-files-found: error
+          retention-days: 14

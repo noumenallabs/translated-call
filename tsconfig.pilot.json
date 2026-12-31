@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.extension.json",
+  "files": [
+    "dist/development/background.js", "dist/development/popup.js",
+    "dist/development/bridge.js", "dist/development/vault.js"
+  ]
+}
