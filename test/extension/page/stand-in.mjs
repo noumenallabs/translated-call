@@ -1,15 +1,11 @@
 // A page that uses audio the way WhatsApp Web's call code does (same nodes, names and constraints), with page.js in it.
 // `customer` is what WhatsApp would send to the customer, `owner` what reaches the owner's speaker.
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { execSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const require = createRequire(join(execSync('npm root -g').toString().trim(), 'x.js'));
-const { chromium } = require('playwright');
-
+import { chromium } from 'playwright';
 export const MIC = 500; // Hz, the owner's voice
 export const CUSTOMER = 900;
 export const VOICE = 1500; // translations

@@ -1,21 +1,11 @@
 // A stand-in WhatsApp call: the parts of its markup the extension relies on, without its code.
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-function load(name) {
-  const require = createRequire(import.meta.url);
-  try {
-    return require(name);
-  } catch {
-    return require(join(execSync('npm root -g').toString().trim(), name)); // installed globally
-  }
-}
-export const { chromium } = load('playwright');
-
+import { chromium } from 'playwright';
+export { chromium };
 const EXTENSION = fileURLToPath(new URL('../../../extension/', import.meta.url));
 export const POPUP = join(EXTENSION, 'popup.js');
 export const ORIGIN = 'https://web.whatsapp.com';
