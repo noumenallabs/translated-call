@@ -73,6 +73,10 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    have heard it from us. A longer line in English that shares half its words with what the owner just said counts too. A single
    word, such as "hello", can still slip through.
 
+## The extension-only edition
+
+`pilot/` packages this extension for shops with no program to install (`BROWSER-PILOT.md`). `page.js`, `relay.js`, `popup.js` and `background.js` are the same files. In place of the WebSocket, `background.js` uses `pilot/gateway.ts`: the server's `CallSession` and Sarvam vendors, bundled into the service worker. A change to any of them reaches both editions, so `CallSession` and what it imports must keep working without Node. `npm run check:pilot` shows that it does.
+
 ## When the browser pauses our audio
 
 The owner's voice reaches WhatsApp through the extension's `AudioContext`, with translation on or off. While the browser

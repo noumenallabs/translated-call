@@ -1,0 +1,25 @@
+name = "translated-call-control"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[env.staging]
+name = "translated-call-control-staging"
+vars = { RELEASE_ENABLED = "false", MIN_PROTOCOL = "1" }
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "translated-call-staging"
+database_id = "REPLACE_WITH_STAGING_DATABASE_ID"
+migrations_dir = "migrations"
+
+[env.production]
+name = "translated-call-control-production"
+vars = { RELEASE_ENABLED = "false", MIN_PROTOCOL = "1" }
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "translated-call-production"
+database_id = "REPLACE_WITH_PRODUCTION_DATABASE_ID"
+migrations_dir = "migrations"
+
+[assets]
+directory = "./public"

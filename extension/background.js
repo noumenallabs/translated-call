@@ -12,6 +12,8 @@ async function openSetup() {
   if (open) chrome.tabs.update(open.tabId, { active: true });
   else chrome.tabs.create({ url });
 }
+// The extension-only edition translates inside this worker, with the same messages as the server. See pilot/.
+const LocalGateway = /** @type {any} */ (globalThis).TcGateway;
 const notSetUp = () => Boolean(HOSTED_SERVER) && !hosted;
 if (HOSTED_SERVER) {
   chrome.runtime.onInstalled?.addListener(({ reason }) => reason === 'install' && openSetup());
@@ -423,7 +425,7 @@ function connect() {
     return fail('Finish setting up translation');
   }
 
-  const ws = new WebSocket(hosted?.server ?? SERVER);
+  const ws = LocalGateway ? new LocalGateway() : new WebSocket(hosted?.server ?? SERVER);
   const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(), playing: new Map(),
     due: false, drops: { shopper: [], stylist: [] } };
   link = l;
@@ -496,7 +498,7 @@ function losePatience() {
 }
 
 function noTranslator() {
-  giveOwnVoiceBack(hosted ? "Can't reach the translator" : "Translator isn't running");
+  giveOwnVoiceBack(hosted || LocalGateway ? "Can't reach the translator" : "Translator isn't running");
 }
 
 /** Keeps trying: translation comes back by itself unless the owner switches it off. */
@@ -661,6 +663,7 @@ function closeVoices(l, only) {
 function fromServer(m) {
   if (m.type === 'auth.refused') {
     // Trying again with the same key would get the same answer.
+    if (LocalGateway && m.reason === 'not_set_up') openSetup();
     fail(REFUSED[m.reason] ?? "Translation isn't working");
     return;
   }

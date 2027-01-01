@@ -29,7 +29,9 @@
     "timings": "node scripts/timings.ts",
     "measure": "node --env-file-if-exists=.env scripts/measure.ts",
     "check:sarvam": "node --env-file-if-exists=.env scripts/sarvam-check.ts",
-    "test:real": "node test/e2e/real-call.mjs"
+    "test:real": "node test/e2e/real-call.mjs",
+    "package:pilot": "node pilot/package.mjs",
+    "check:pilot": "eslint pilot control --ignore-pattern \"**/.wrangler/**\" && npm run package:pilot && tsc -p tsconfig.pilot.json && node --test --test-concurrency=1 control/test/*.test.js pilot/tests/*.test.mjs"
   },
   "dependencies": {
     "@google/genai": "3.12.0",
@@ -41,6 +43,16 @@
     "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
-    "typescript": "^7.1.2"
+    "buffer": "6.0.3",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "jose": "6.3.1",
+    "typescript": "^7.1.2",
+    "wrangler": "4.177.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "$ws"
+    }
   }
 }
