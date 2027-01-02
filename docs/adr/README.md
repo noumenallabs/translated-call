@@ -10,7 +10,7 @@
 | [004](004-voice.md) | Bulbul for new speech and review of local voices | Accepted for Bulbul, VoxCPM2 deferred |
 | [005](005-release.md) | Spending, consent, verification and rollback | Accepted, release pending |
 
-The original [call plan](../CALL-ARCHITECTURE-PLAN.md) describes the Sarvam-first deployment. In the two-engine deployment the operator selects Premium, Economy checks numbers, and spending stops are opt-in. Existing desktop commands and hosted routing retain their provider policies.
+The original [call plan](../CALL-ARCHITECTURE-PLAN.md) describes the Sarvam-first deployment. In the two-engine deployment the operator selects Premium, Economy speaks what the local models return (see [ADR 003](003-economy.md)), and spending stops are opt-in. Existing desktop commands and hosted routing retain their provider policies.
 
 ## Running on a workstation
 

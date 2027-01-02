@@ -60,6 +60,7 @@ const langs = { ownerLang: 'en', voice: 'female' };
 let ownAsked = false; // the owner has said, or been shown, which language they speak
 let captions = true; // subtitles, as chosen in the popup
 let lines = []; // the call's lines, for the subtitles; never stored
+let linesVersion = 0; // incremented whenever `lines` mutates so show() avoids O(N) stringify on unchanged transcripts
 let unavailable = []; // customer languages the translator says it can't do
 let tiers = false;
 let computer = null; // how the translator says this computer is doing, where it translates itself
@@ -270,6 +271,51 @@ function model() {
   return call?.backup && !noKey.includes(BACKUP_MODEL) && call?.lang !== 'od' ? BACKUP_MODEL : 'sarvam';
 }
 
+function decodeBase64(b64) {
+  if (typeof b64 !== 'string' || !b64) return null;
+  if (typeof atob === 'function') {
+    let bin;
+    try {
+      bin = atob(b64);
+    } catch {
+      return null;
+    }
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const clean = b64.replace(/=+$/, '');
+  if (clean.length % 4 === 1) return null;
+  const out = new Uint8Array((clean.length * 3) >> 2);
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = chars.indexOf(clean[i]);
+    const b = chars.indexOf(clean[i + 1]);
+    const c = i + 2 < clean.length ? chars.indexOf(clean[i + 2]) : 0;
+    const d = i + 3 < clean.length ? chars.indexOf(clean[i + 3]) : 0;
+    if (a < 0 || b < 0 || c < 0 || d < 0) return null;
+    out[p++] = (a << 2) | (b >> 4);
+    if (i + 2 < clean.length) out[p++] = ((b & 15) << 4) | (c >> 2);
+    if (i + 3 < clean.length) out[p++] = ((c & 3) << 6) | d;
+  }
+  return out;
+}
+
+/** Encodes a 16 kHz PCM16 chunk as a compact binary WebSocket frame (12-byte header + raw PCM). */
+function encodeAudioFrame(direction, seq, sampleRate, pcm) {
+  const frame = new Uint8Array(12 + pcm.length);
+  frame[0] = 0x54; // 'T'
+  frame[1] = 0x43; // 'C'
+  frame[2] = 1;
+  frame[3] = direction === 'shopper' ? 1 : 0;
+  const view = new DataView(frame.buffer);
+  view.setUint32(4, seq >>> 0, true);
+  view.setUint32(8, sampleRate >>> 0, true);
+  frame.set(pcm, 12);
+  return frame;
+}
+
 /** Picks the call to translate. A connected call wins over a ringing one, then the one we already have. */
 function followCall() {
   const tabs = [...relays].filter(([, r]) => r.kind === 'tab' && r.call && r.call.state !== 'none');
@@ -398,10 +444,10 @@ function show() {
       relay.translate = mine && translating;
       post(port, { type: 'translate', on: relay.translate });
     }
-    const state = {
+    const meta = {
       type: 'state',
       call: mine,
-      on: mine ? call.on : true,
+      on: mine ? call.on : false,
       status: !mine || !translating ? 'off' : link?.pair ? 'live' : 'connecting',
       problem: !mine ? null : call.on || call.failed || call.stuck ? problem() : call.back ? 'Translation is off. Tap Translate' : null,
       ...langs,
@@ -420,13 +466,13 @@ function show() {
       computer: mine && call.on ? computer : null,
       popout,
       captions: subtitled(),
-      lines: mine && call.on && subtitled() ? lines : [],
       cost: (mine && call.cost) || null,
     };
-    const key = JSON.stringify(state);
+    const showLines = mine && call.on && subtitled();
+    const key = `${JSON.stringify(meta)}#${showLines ? linesVersion : 0}`;
     if (relay.state !== key) {
       relay.state = key;
-      post(port, state);
+      post(port, { ...meta, lines: showLines ? lines : [] });
     }
   }
 }
@@ -496,12 +542,18 @@ function connect() {
 
   const ws = LocalGateway ? new LocalGateway() : new WebSocket(hosted?.server ?? SERVER);
   const l = { ws, ready: false, pair: null, open: false, ending: false, seq: 0, heardAt: Date.now(), voices: new Map(), playing: new Map(),
-    due: false, drops: { shopper: [], stylist: [] } };
+    due: false, drops: { shopper: [], stylist: [] }, local: false, started: false, quiet: false, busy: false, intervals: [], timeouts: [] };
   link = l;
   ws.onmessage = (e) => {
     if (link !== l) return;
     l.heardAt = Date.now();
-    fromServer(JSON.parse(e.data));
+    let msg;
+    try {
+      msg = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    if (msg && typeof msg === 'object') fromServer(msg);
   };
   if (hosted) {
     const { key } = hosted;
@@ -509,7 +561,7 @@ function connect() {
   }
   ws.onerror = () => {}; // onclose follows
   ws.onclose = () => lost(l);
-  l.timers = [
+  l.intervals.push(
     // The pings also keep Chrome from stopping this worker during a call.
     setInterval(() => {
       if (Date.now() - l.heardAt > SERVER_SILENT) lost(l);
@@ -520,19 +572,22 @@ function connect() {
         reconnectIfQuiet();
       }
     }, PING_EVERY),
+  );
+  l.timeouts.push(
     setTimeout(() => {
       l.due = true;
       reconnectIfQuiet();
     }, RECONNECT_WHEN_QUIET),
     setTimeout(() => reconnect(), RECONNECT_ANYWAY),
-  ];
+  );
 }
 
 /** Forgets the connection and lets the page finish what it already has. */
 function dropLink() {
   const l = link;
   link = null;
-  l.timers.forEach(clearTimeout);
+  l.intervals.forEach(clearInterval);
+  l.timeouts.forEach(clearTimeout);
   l.ws.close();
   closeVoices(l);
 }
@@ -594,7 +649,10 @@ function resume() {
 
 /** Off, failed or over: nothing more is sent and nothing more is played. */
 function hangUp() {
-  lines = [];
+  if (lines.length) {
+    lines = [];
+    linesVersion++;
+  }
   computer = null;
   clearTimeout(retryTimer);
   clearTimeout(patienceTimer);
@@ -698,14 +756,14 @@ function sendAudio({ from, pcm }) {
     audioStats.held[side]++;
     return;
   }
+  const pcmBytes = decodeBase64(pcm);
+  if (!pcmBytes || pcmBytes.length === 0 || pcmBytes.length % 2 !== 0) return;
+  const direction = from === 'customer' ? 'shopper' : 'stylist';
+  const seq = call.input ? ++call.input.seq : ++link.seq;
   audioStats.sent[side]++;
-  send({
-    type: 'audio.chunk',
-    direction: from === 'customer' ? 'shopper' : 'stylist',
-    seq: call.input ? ++call.input.seq : ++link.seq,
-    sampleRate: 16000,
-    pcmBase64: pcm,
-  });
+  if (link.ws.readyState === 1) {
+    link.ws.send(encodeAudioFrame(direction, seq, 16000, pcmBytes));
+  }
 }
 
 const audioStats = { sent: { owner: 0, customer: 0 }, held: { owner: 0, customer: 0 } };
@@ -752,7 +810,7 @@ function fromServer(m) {
       link.local = m.local === true;
       if (link.local) send({ type: 'computer.status' });
       else computer = null;
-      link.timers.push(setTimeout(works, PATIENCE));
+      link.timeouts.push(setTimeout(works, PATIENCE));
       update();
       break;
     case 'state':
@@ -789,6 +847,7 @@ function fromServer(m) {
       break;
     case 'turn.back':
       lines = lines.map((line) => (line.id === m.turnId ? { ...line, back: m.text } : line));
+      linesVersion++;
       show();
       break;
     case 'tick':
@@ -809,6 +868,7 @@ function addLine({ turnId, direction, sourceText, translatedText, flags }) {
   const who = direction === 'shopper' ? 'customer' : 'owner';
   const line = { id: turnId, who, heard: sourceText, said: translatedText, problem };
   lines = [...lines.filter((other) => other.id !== turnId), line].slice(-MOST_LINES);
+  linesVersion++;
 }
 
 function playVoice(m) {
@@ -873,6 +933,7 @@ function noticed({ code, direction, message, turnIds = [] }) {
       const to = direction === 'shopper' ? 'customer' : 'owner';
       closeVoices(link, to);
       lines = lines.map((line) => (turnIds.includes(line.id) ? { ...line, problem: 'voice' } : line));
+      linesVersion++;
       show();
       if (to === 'owner') note(`Missed that. Ask ${them()} again`);
       else missed();
@@ -887,11 +948,13 @@ function noticed({ code, direction, message, turnIds = [] }) {
       break;
     }
     case 'stt_error':
-      // These closes are final: the server doesn't try again.
+      // Fatal STT failures must restore the owner's own voice instead of leaving a silent call.
       if (message === 'slow_upload') note('Your internet is slow');
       else if (message === 'invalid_subscription_key') fail(NO_KEY, true);
       else if (/quota|credit/.test(message)) fail(NO_CREDIT, true);
-      else if (message.startsWith('ws_closed_') && !call.failed) fail("Speech service isn't working");
+      else if ((message.startsWith('ws_closed_') || /^Local recognition/i.test(message)) && !call.failed) {
+        fail("Speech service isn't working");
+      }
       break;
   }
 }

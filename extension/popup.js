@@ -37,14 +37,40 @@ const BACKUP_MODEL = 'gemini-live-1';
   const mb = (bytes) => bytes >= 1024 ** 3 ? gb(bytes) : `${Math.round(bytes / 1024 ** 2)} MB`;
   /** How this computer is doing, in the words of the row and of its own view. */
   const health = ({ slow, lineMs }) => slow ? 'Busy. Translation is slow' : lineMs ? `Running well · about ${(lineMs / 1000).toFixed(1)} s a line` : 'Ready';
-  function computerStats({ memory, cpu, disk, downloads }) {
-    const row = (name, value, under = '') => `<div class="stat"><span>${name}${under && `<small>${under}</small>`}</span><em>${value}</em></div>`;
-    const meter = (name, value, share) => `${row(name, value)}<div class="meter" aria-hidden="true"><i style="width:${Math.max(1, Math.min(100, share)).toFixed(0)}%"></i></div>`;
+  /** Safely renders "This computer" stats using DOM APIs instead of innerHTML. */
+  function renderComputerStats(doc, container, { memory, cpu, disk, downloads }) {
+    const frag = doc.createDocumentFragment();
+    const appendRow = (name, value, under = '') => {
+      const div = doc.createElement('div');
+      div.className = 'stat';
+      const span = doc.createElement('span');
+      span.textContent = name;
+      if (under) {
+        const small = doc.createElement('small');
+        small.textContent = under;
+        span.append(small);
+      }
+      const em = doc.createElement('em');
+      em.textContent = value;
+      div.append(span, em);
+      frag.append(div);
+    };
+    const appendMeter = (name, value, share) => {
+      appendRow(name, value);
+      const meter = doc.createElement('div');
+      meter.className = 'meter';
+      meter.setAttribute('aria-hidden', 'true');
+      const fill = doc.createElement('i');
+      fill.style.width = `${Math.max(1, Math.min(100, share)).toFixed(0)}%`;
+      meter.append(fill);
+      frag.append(meter);
+    };
     const missing = downloads.filter((d) => !d.bytes).map((d) => d.name);
-    return meter('Memory', `${(memory.used / 1024 ** 3).toFixed(1)} of ${Math.round(memory.total / 1024 ** 3)} GB`, memory.used / memory.total * 100)
-      + meter('Processor', `${cpu}%`, cpu)
-      + meter('Disk', `${gb(disk.used)} · ${Math.round(disk.free / 1024 ** 3)} GB free`, disk.used / (disk.used + disk.free) * 100)
-      + row('Downloaded', missing.length ? 'Not all' : 'All ✓', downloads.map((d) => `${d.name} ${mb(d.bytes)}`).join(', '));
+    appendMeter('Memory', `${(memory.used / 1024 ** 3).toFixed(1)} of ${Math.round(memory.total / 1024 ** 3)} GB`, (memory.used / memory.total) * 100);
+    appendMeter('Processor', `${cpu}%`, cpu);
+    appendMeter('Disk', `${gb(disk.used)} · ${Math.round(disk.free / 1024 ** 3)} GB free`, (disk.used / (disk.used + disk.free)) * 100);
+    appendRow('Downloaded', missing.length ? 'Not all' : 'All ✓', downloads.map((d) => `${d.name} ${mb(d.bytes)}`).join(', '));
+    container.replaceChildren(frag);
   }
   const escape = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const nameOf = (list, code) => list.find(([c]) => c === code)?.[1] ?? '';
@@ -218,7 +244,9 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
     let speaking = null; // 'owner' or 'customer', while one of them is heard
     let speakingTimer = 0;
     root.append(captionHost);
-    let shown = ''; // the lines now drawn
+    let shown = false; // whether any caption lines are currently rendered
+    let lastExpanded = null;
+    const rowCache = new Map(); // line.id -> { sig, el }
     const bars = [...shadow.querySelectorAll('.wave b')];
 
     let state = { on: false, status: 'off', problem: null, customerLang: null, ownerLang: 'en', voice: 'female', backup: false };
@@ -350,34 +378,62 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
       captionHost.style.bottom = up ? `${height - popTop + EDGE + taken}px` : '';
       caps.style.maxHeight = `${room}px`;
     }
+    function fillRow(row, line) {
+      const { why, main, sub } = words(line);
+      row.className = `row ${line.who}${why ? ' warn' : ''}`;
+      // Sides and colours say who spoke; a screen reader is told.
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', line.who === 'owner' ? 'You' : state.person || 'Customer');
+      const children = [];
+      for (const [part, text] of [['who', why], ['main', main], ['sub', sub]]) {
+        if (!text) continue;
+        const el = doc.createElement('div');
+        el.className = part;
+        el.textContent = text;
+        if (part !== 'who') el.dir = 'auto';
+        children.push(el);
+      }
+      row.replaceChildren(...children);
+    }
+
     function drawCaptions() {
       const all = state.on && state.captions !== false ? state.lines ?? [] : [];
       // On a video call only the latest line, so as not to cover what is being shown.
       const lines = expanded ? all : all.slice(state.video ? -1 : -3);
       captionRoot.querySelector('.empty').hidden = lines.length > 0;
-      const next = lines.length ? JSON.stringify(lines) : '';
-      if (next === shown) return;
-      shown = next;
+      shown = lines.length > 0;
       // Someone reading further up is left there.
       const following = caps.scrollHeight - caps.scrollTop - caps.clientHeight < 40;
-      caps.replaceChildren(...lines.map((line) => {
-        const { why, main, sub } = words(line);
-        const row = doc.createElement('div');
-        row.className = `row ${line.who}${why ? ' warn' : ''}`;
-        // Sides and colours say who spoke; a screen reader is told.
-        row.setAttribute('role', 'group');
-        row.setAttribute('aria-label', line.who === 'owner' ? 'You' : state.person || 'Customer');
-        for (const [part, text] of [['who', why], ['main', main], ['sub', sub]]) {
-          if (!text) continue;
-          const el = doc.createElement('div');
-          el.className = part;
-          el.textContent = text;
-          if (part !== 'who') el.dir = 'auto';
-          row.append(el);
+      const keep = new Set(lines.map((l) => l.id));
+      let changed = false;
+      for (const [id, entry] of rowCache) {
+        if (!keep.has(id)) {
+          entry.el.remove();
+          rowCache.delete(id);
+          changed = true;
         }
-        return row;
-      }));
-      if (following) caps.scrollTop = caps.scrollHeight;
+      }
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const sig = `${state.person ?? ''}\0${line.who}\0${line.heard ?? ''}\0${line.said ?? ''}\0${line.back === undefined ? '0' : `1${line.back}`}\0${line.problem ?? ''}`;
+        let entry = rowCache.get(line.id);
+        if (!entry) {
+          const el = doc.createElement('div');
+          fillRow(el, line);
+          entry = { sig, el };
+          rowCache.set(line.id, entry);
+          changed = true;
+        } else if (entry.sig !== sig) {
+          fillRow(entry.el, line);
+          entry.sig = sig;
+          changed = true;
+        }
+        if (caps.children[i] !== entry.el) {
+          caps.insertBefore(entry.el, caps.children[i] ?? null);
+          changed = true;
+        }
+      }
+      if (changed && following) caps.scrollTop = caps.scrollHeight;
     }
 
     // --- status ---
@@ -452,7 +508,7 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
       const stats = menu.querySelector('.stats');
       if (!stats) return;
       menu.classList.toggle('slow', !!state.computer.slow);
-      stats.innerHTML = computerStats(state.computer);
+      renderComputerStats(doc, stats, state.computer);
     }
     function closeMenu(giveFocusBack = false) {
       if (!menu) return;
@@ -595,7 +651,10 @@ button{all:unset;box-sizing:border-box;cursor:pointer;-webkit-tap-highlight-colo
       if (!state.on) expanded = false;
       expand.setAttribute('aria-pressed', String(expanded));
       expand.setAttribute('aria-label', expanded ? 'Back to the small card' : 'Whole conversation');
-      expand.innerHTML = expanded ? line(CLOSE, 18) : `Whole conversation ${line(EXPAND, 14)}`;
+      if (lastExpanded !== expanded) {
+        lastExpanded = expanded;
+        expand.innerHTML = expanded ? line(CLOSE, 18) : `Whole conversation ${line(EXPAND, 14)}`;
+      }
       drawCaptions();
       const customer = nameOf(CUSTOMER_LANGS, state.customerLang);
       const own = nameOf(OWNER_LANGS, state.ownerLang);

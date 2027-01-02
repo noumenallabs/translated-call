@@ -3,14 +3,14 @@
 // bake-off alone: on real calls' kind of lines it changed what was said ("I am appalled", a man became a woman).
 // Docs: https://docs.sarvam.ai/api-reference/text/translate-text  and  /v2/chat/completions
 import { POLITE_YOU } from "../languages.ts";
-import { chatReplyCost, translatedText } from "../prices.ts";
+import { chatReplyCost, translatedText, type SarvamPlan } from "../prices.ts";
 import { LANG_NAME, SARVAM_CODE, parseReply, type Lang, type TranslateInput } from "../prompt.ts";
 import { httpJson, type Candidate } from "./types.ts";
 
 const key = () => process.env.SARVAM_API_KEY ?? "";
 const headers = (key: () => string) => ({ "content-type": "application/json", "api-subscription-key": key() });
 
-function translateApi(name: string, model: string, mode: string, getKey = key): Candidate {
+function translateApi(name: string, model: string, mode: string, getKey = key, plan?: SarvamPlan): Candidate {
   return {
     name,
     kind: "mt",
@@ -29,11 +29,11 @@ function translateApi(name: string, model: string, mode: string, getKey = key): 
           numerals_format: "international",
         }),
       }, signal).catch((error) => {
-        if (signal.aborted) onCost?.(translatedText(x.text)); // the other translator was faster, but this one was asked
+        if (signal.aborted) onCost?.(translatedText(x.text, plan)); // the other translator was faster, but this one was asked
         throw error;
       });
-      onCost?.(translatedText(x.text));
-      return translated(String(r.translated_text ?? ""), x.dst);
+      onCost?.(translatedText(x.text, plan));
+      return translated(String(r.translated_text ?? ""), x.dst, x.text);
     },
   };
 }
@@ -74,25 +74,30 @@ export function chatReply(raw: string, line: string, dst: Lang): string {
   if (/^(```|\{)/.test(reply)) reply = parseReply(reply);
   // Much longer than the line, or over several lines, is talk about it rather than a translation.
   if (reply.includes("\n") || reply.length > line.length * 3 + 40) throw new Error("not a translation");
-  return translated(reply, dst);
+  return translated(reply, dst, line);
 }
 
+/** Universal short tokens/sizes/acronyms people say identically in every Indian language. */
+const UNIVERSAL_SHORT = /^(?:ok|okay|s|m|l|xl|xxl|xxxl|upi|cod|gst|mrp|sms|whatsapp|gpay|paytm)[.!?]*$/i;
+
 /** A mixed Hindi and English line can come back into English as it went in: then it was not translated. */
-function translated(reply: string, dst: Lang): string {
+function translated(reply: string, dst: Lang, source = ""): string {
   if (!reply.trim()) throw new Error("empty translation");
   const words = reply.split(/\s+/);
   if (dst === "en" && words.filter((w) => /[\u0900-\u0D7F]/.test(w)).length > words.length / 4) {
     throw new Error("not translated");
   }
-  // The line itself, or an answer to it, in English. A line that is only a number has nothing to translate.
+  // The line itself, or an answer to it, in English. A line that is only a number or short universal token has nothing to translate.
   const script = SCRIPT[dst];
-  if (script && !script.test(reply) && /\p{L}/u.test(reply.replace(/⟦\s*N\d+\s*⟧/g, ""))) {
+  const bare = reply.replace(/⟦\s*N\d+\s*⟧/g, "").trim();
+  const universalEcho = words.length === 1 && UNIVERSAL_SHORT.test(bare) && bare.replace(/[.!?]+$/, "").toLowerCase() === source.trim().replace(/[.!?]+$/, "").toLowerCase();
+  if (script && !script.test(reply) && /\p{L}/u.test(bare) && !universalEcho) {
     throw new Error("not translated");
   }
   return reply;
 }
 
-function chat(getKey = key): Candidate {
+function chat(getKey = key, chatModel?: string): Candidate {
   return {
     name: "sarvam-chat",
     kind: "llm",
@@ -102,7 +107,7 @@ function chat(getKey = key): Candidate {
         method: "POST",
         headers: headers(getKey),
         body: JSON.stringify({
-          model: process.env.SARVAM_CHAT_MODEL || "sarvam-105b-conversations",
+          model: chatModel || process.env.SARVAM_CHAT_MODEL || "sarvam-105b-conversations",
           messages: [
             { role: "system", content: translateOnly(x) },
             { role: "user", content: x.text },
@@ -121,10 +126,10 @@ function chat(getKey = key): Candidate {
 export const sarvamChat = chat();
 
 /** All three stages of a call use the same configured account. */
-export function sarvamTranslators(apiKey: string) {
+export function sarvamTranslators(apiKey: string, opts: { chatModel?: string; plan?: SarvamPlan } = {}) {
   const getKey = () => apiKey;
   return {
-    primary: chat(getKey),
-    fallback: translateApi("sarvam-mayura", "mayura:v1", "classic-colloquial", getKey),
+    primary: chat(getKey, opts.chatModel),
+    fallback: translateApi("sarvam-mayura", "mayura:v1", "classic-colloquial", getKey, opts.plan),
   };
 }

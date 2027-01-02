@@ -26,8 +26,8 @@ import { CALL_PAGE, chromium, ORIGIN, pill, until } from '../extension/popup/hel
 const KEY = process.env.GEMINI_API_KEY;
 const DRY = process.env.DRY === '1'; // checks the harness itself: mock engine, no Google, clips must exist
 if (!KEY && !DRY) throw new Error('Set GEMINI_API_KEY');
-const OUT = process.argv[2] ?? '/mnt/project-files/gemini-test/e2e-real/out';
-const CLIPS = process.env.CLIPS ?? '/mnt/project-files/gemini-test/e2e-real/clips';
+const OUT = process.argv[2] ?? 'results/e2e-real/out';
+const CLIPS = process.env.CLIPS ?? 'cache/e2e-real/clips';
 const COMPARE = '/mnt/project-files/gemini-test/compare';
 mkdirSync(OUT, { recursive: true });
 mkdirSync(CLIPS, { recursive: true });

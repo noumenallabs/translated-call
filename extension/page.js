@@ -250,7 +250,8 @@
 
   /* ---------- the customer's voice, on its way to the owner's ears ---------- */
 
-  const { connect, disconnect } = AudioNode.prototype;
+  const connect = /** @type {(this: AudioNode, ...args: any[]) => any} */ (AudioNode.prototype.connect);
+  const disconnect = /** @type {(this: AudioNode, ...args: any[]) => any} */ (AudioNode.prototype.disconnect);
   const callNodes = new WeakSet();
   const wired = new WeakMap(); // playback node -> output
 
@@ -263,27 +264,28 @@
     },
   });
 
-  AudioNode.prototype.connect = function (destination) {
+  AudioNode.prototype.connect = /** @type {any} */ (/** @this {AudioNode} */ function (destination, output, input) {
     // WhatsApp's fallback for old browsers is the only ScriptProcessor it connects to a stream.
     const isCallVoice = callNodes.has(this)
       || (this instanceof ScriptProcessorNode && destination instanceof MediaStreamAudioDestinationNode);
-    if (isCallVoice && destination instanceof AudioNode) {
+    if (isCallVoice && destination instanceof AudioNode && (output === undefined || output === 0)) {
       try {
-        return wire(this, destination);
+        return wire(this, destination, input);
       } catch {
         // Then as WhatsApp asked
       }
     }
-    return connect.apply(this, arguments);
-  };
+    return connect.call(this, ...arguments);
+  });
 
-  AudioNode.prototype.disconnect = function () {
+  AudioNode.prototype.disconnect = /** @this {AudioNode} */ function () {
     const output = wired.get(this);
-    if (!output) return disconnect.apply(this, arguments);
-    unwire(output, ...arguments);
+    if (!output) return disconnect.call(this, ...arguments);
+    if (typeof arguments[0] === 'number' && arguments[0] !== 0) return disconnect.call(this, ...arguments);
+    unwire(output, arguments[0] instanceof AudioNode ? arguments[0] : undefined);
   };
 
-  function wire(node, destination) {
+  function wire(node, destination, input) {
     let output = wired.get(node);
     if (!output) {
       const ctx = node.context;
@@ -294,8 +296,13 @@
       connect.call(node, output.own);
       output.stopListening = listen(node, output.voice, (sound) => output === newest(outputs) && heard('customer', sound));
     }
-    output.own.connect(destination);
-    output.voice.connect(destination);
+    if (input === undefined) {
+      output.own.connect(destination);
+      output.voice.connect(destination);
+    } else {
+      output.own.connect(destination, 0, input);
+      output.voice.connect(destination, 0, input);
+    }
     output.to.add(destination);
     outputs.delete(output);
     outputs.add(output);
@@ -400,9 +407,9 @@
       add({ id, pcm, sampleRate, last }) {
         const rate = place?.ctx.sampleRate ?? 48000;
         if (resampler?.id !== id || resampler.from !== sampleRate || resampler.rate !== rate) {
-          resampler = { id, from: sampleRate, rate, run: makeResampler(sampleRate, rate) };
+          resampler = { id, from: sampleRate, rate, run: makeResampler(sampleRate, rate, makeFilterBank(sampleRate, rate)) };
         }
-        const voice = { id, last, rate, samples: resampler.run(fromBase64(pcm)) };
+        const voice = { id, last, rate, samples: new Float32Array(resampler.run(fromBase64(pcm))) };
         stats.samplesIn[to] += voice.samples.length;
         queue.push(voice);
         if (place) plan(voice);
@@ -513,7 +520,7 @@
       return;
     }
     stats.sent[from]++;
-    post({ type: 'audio', from, pcm: btoa(String.fromCharCode(...new Uint8Array(pcm))) });
+    post({ type: 'audio', from, pcm: toBase64(pcm) });
   }
 
   /** Runs in the audio thread. */
@@ -541,21 +548,31 @@
       }
 
       send() {
-        const pcm = Int16Array.from(this.resample(this.input), (s) => Math.max(-1, Math.min(1, s)) * 32767).buffer;
-        const [loudness, translation] = this.power.map((p) => Math.sqrt(p / this.filled));
-        this.port.postMessage({ pcm, loudness, translation }, [pcm]);
+        const out = this.resample(this.input);
+        const pcm = new Int16Array(out.length);
+        for (let i = 0; i < out.length; i++) {
+          const s = out[i];
+          pcm[i] = (s > 1 ? 1 : s < -1 ? -1 : s) * 32767;
+        }
+        const buf = pcm.buffer;
+        const loudness = Math.sqrt(this.power[0] / this.filled);
+        const translation = Math.sqrt(this.power[1] / this.filled);
+        this.port.postMessage({ pcm: buf, loudness, translation }, [buf]);
         this.filled = 0;
-        this.power = [0, 0];
+        this.power[0] = 0;
+        this.power[1] = 0;
       }
     });
   }
 
-  /**
-   * Changes the sample rate of a stream of blocks. A windowed sinc filter takes out what the lower rate can't hold, which
-   * would come back as noise. Used here and, as text, in the worklet.
-   */
-  function makeResampler(from, to) {
-    if (from === to) return (block) => block;
+  const filterBanks = new Map(); // "from:to" -> stateless polyphase windowed-sinc filter bank
+
+  /** Builds or reuses polyphase windowed-sinc filter tables for a sample-rate pair. */
+  function makeFilterBank(from, to) {
+    if (from === to) return null;
+    const key = `${from}:${to}`;
+    const cached = filterBanks.get(key);
+    if (cached) return cached;
     const divisor = (a, b) => (b ? divisor(b, a % b) : a);
     const up = to / divisor(from, to);
     const down = from / divisor(from, to);
@@ -570,25 +587,73 @@
       const sum = filter.reduce((a, b) => a + b);
       return filter.map((tap) => tap / sum);
     });
-    let input = new Float32Array(2 * half - 1);
-    let at = 0; // where the next output sample starts in `input`, in steps of 1/up
+    const bank = { up, down, half, filters };
+    filterBanks.set(key, bank);
+    return bank;
+  }
+
+  /**
+   * Changes the sample rate of a stream of blocks using pre-allocated scratch buffers so the
+   * real-time audio thread avoids per-frame allocations. Used here (with cached `bank`) and, as text, in the worklet.
+   */
+  function makeResampler(from, to, bank) {
+    if (from === to) return (block) => block;
+    const { up, down, half, filters } = bank ?? (() => {
+      const divisor = (a, b) => (b ? divisor(b, a % b) : a);
+      const u = to / divisor(from, to);
+      const d = from / divisor(from, to);
+      const cutoff = Math.min(1, to / from) * 0.92;
+      const h = Math.ceil(20 / cutoff);
+      const f = Array.from({ length: u }, (_, phase) => {
+        const filter = Float32Array.from({ length: 2 * h }, (_, tap) => {
+          const x = tap - h + 1 - phase / u;
+          const sinc = x === 0 ? 1 : Math.sin(Math.PI * cutoff * x) / (Math.PI * cutoff * x);
+          return sinc * (0.5 + 0.5 * Math.cos((Math.PI * x) / h));
+        });
+        const sum = filter.reduce((a, b) => a + b);
+        return filter.map((tap) => tap / sum);
+      });
+      return { up: u, down: d, half: h, filters: f };
+    })();
+    const tapLen = 2 * half;
+    const overlap = tapLen - 1;
+    let joined = new Float32Array(overlap + 2048);
+    let filled = overlap;
+    let outBuf = new Float32Array(2048);
+    let at = 0; // where the next output sample starts in `joined`, in steps of 1/up
     return (block) => {
-      const joined = new Float32Array(input.length + block.length);
-      joined.set(input);
-      joined.set(block, input.length);
-      const out = [];
-      for (; Math.floor(at / up) + 2 * half <= joined.length; at += down) {
+      const total = filled + block.length;
+      if (total > joined.length) {
+        const grown = new Float32Array(total);
+        grown.set(joined.subarray(0, filled));
+        joined = grown;
+      }
+      joined.set(block, filled);
+      const maxOut = Math.ceil((total * up) / down) + 2;
+      if (maxOut > outBuf.length) outBuf = new Float32Array(maxOut);
+      let written = 0;
+      for (; Math.floor(at / up) + tapLen <= total; at += down) {
         const first = Math.floor(at / up);
         const filter = filters[at % up];
         let sum = 0;
-        for (let i = 0; i < filter.length; i++) sum += joined[first + i] * filter[i];
-        out.push(sum);
+        for (let i = 0; i < tapLen; i++) sum += joined[first + i] * filter[i];
+        outBuf[written++] = sum;
       }
-      const used = Math.min(Math.floor(at / up), joined.length);
-      input = joined.slice(used);
+      const used = Math.min(Math.floor(at / up), total);
+      const rem = total - used;
+      joined.copyWithin(0, used, total);
+      filled = rem;
       at -= used * up;
-      return Float32Array.from(out);
+      return outBuf.subarray(0, written);
     };
+  }
+
+  /** Stack-safe ArrayBuffer -> base64 encoder (avoids spreading 1,280+ bytes onto the JS call stack). */
+  function toBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
   }
 
   function fromBase64(text) {
@@ -715,7 +780,9 @@
           translate(data.on === true);
           break;
         case 'voice':
-          if (data.to === 'customer' || data.to === 'owner') stats.voiceMsgs[data.to]++;
+          if (data.to !== 'customer' && data.to !== 'owner') break;
+          if (typeof data.pcm !== 'string' || typeof data.sampleRate !== 'number' || data.sampleRate <= 0) break;
+          stats.voiceMsgs[data.to]++;
           if (!on) stats.voiceDropped++;
           else if (data.to !== 'customer') toOwner.add(data);
           else if (isPaused() || lostVoices.has(data.id)) {

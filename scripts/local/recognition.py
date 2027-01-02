@@ -3,6 +3,7 @@ import base64
 import ctypes as c
 import gzip
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -12,8 +13,21 @@ import onnxruntime as ort
 ROOT = Path(sys.argv[1]).resolve(strict=True)
 GROUPS = ("en-ru-uk", "hi-mr-ur", "ta-te-kn-ml", "gu-bn-pa-si-or-as", "bn")
 FILES = {code: group for group in GROUPS for code in group.split("-")}
+TINYASR_THREADS = max(1, min(8, int(os.environ.get("TINYASR_THREADS", "4"))))
 
-lib = c.CDLL(str(ROOT / "libtinyasr.so"))
+
+def load_library():
+    candidates = ["tinyasr.dll", "libtinyasr.so"] if sys.platform == "win32" else (
+        ["libtinyasr.dylib", "libtinyasr.so"] if sys.platform == "darwin" else ["libtinyasr.so"]
+    )
+    for name in candidates:
+        path = ROOT / name
+        if path.is_file():
+            return c.CDLL(str(path))
+    raise FileNotFoundError("Missing TinyASR library in " + str(ROOT))
+
+
+lib = load_library()
 ptr, size, string = c.c_void_p, c.c_size_t, c.c_char_p
 
 
@@ -46,14 +60,24 @@ lid_bytes = asset("tinylid.bin")
 lid = load_lid(lid_bytes, len(lid_bytes))
 if not lid:
     raise ValueError("Invalid language detector")
+
+# Lazy-loaded per language group so unused languages (e.g. Russian/Ukrainian/Sinhala) do not sit in RAM.
 models = {}
 err = c.create_string_buffer(512)
-for group in GROUPS:
-    data = asset(group + ".tzf")
-    models[group] = load(data, len(data), vad_bytes, len(vad_bytes), err, len(err))
-    if not models[group]:
-        raise ValueError("Invalid recognition model")
-del data
+
+
+def get_model(lang):
+    group = FILES.get(lang)
+    if not group:
+        raise ValueError("Unsupported language")
+    model = models.get(group)
+    if model is None:
+        data = asset(group + ".tzf")
+        model = load(data, len(data), vad_bytes, len(vad_bytes), err, len(err))
+        if not model:
+            raise ValueError("Invalid recognition model")
+        models[group] = model
+    return model
 
 
 def recognize(audio, lang):
@@ -65,7 +89,7 @@ def recognize(audio, lang):
                 lang = "te"
         if lang == "auto":
             lang = "en"
-    recognizer = new(models[FILES[lang]], lang.encode(), 4, err, len(err))
+    recognizer = new(get_model(lang), lang.encode(), TINYASR_THREADS, err, len(err))
     if not recognizer:
         raise ValueError("Unsupported language")
     try:
@@ -121,7 +145,10 @@ class Stream:
             if self.quiet >= 20:  # 640 ms of silence
                 events.extend(self.end())
             elif len(self.frames) >= 625:
-                # Never turn an arbitrary mid-number cut into a final transcript.
+                # Release buffered frames before failing so overlong speech cannot retain memory.
+                self.frames.clear()
+                self.active = False
+                self.quiet = 0
                 raise ValueError("Utterance exceeds 20 s")
         self.tail = samples[len(samples) // 512 * 512:].copy()
         return events
@@ -141,7 +168,11 @@ def handle(msg):
     if msg["op"] == "open":
         if key not in streams and len(streams) >= 8:
             raise ValueError("Too many streams")
-        streams[key] = Stream(msg["lang"])
+        stream = Stream(msg["lang"])
+        # Pre-load only the active stream's language group(s) on open so cold load never runs during the first turn.
+        for code in (("en", "te") if stream.lang == "auto" else (stream.lang,)):
+            get_model(code)
+        streams[key] = stream
         return []
     if msg["op"] == "close":
         streams.pop(key, None)

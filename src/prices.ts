@@ -9,9 +9,9 @@ export type OnCost = (cost: Cost) => void;
 
 /** Sarvam's plans. `heard` is a minute of realtime speech to text, the others 1,000 characters. */
 export const SARVAM_PLANS = ["payg", "pro", "growth", "business"] as const;
-type Plan = (typeof SARVAM_PLANS)[number];
+export type SarvamPlan = (typeof SARVAM_PLANS)[number];
 type PlanPrices = { heard: number; translated: number; spoken: Readonly<Record<string, number>> };
-export const SARVAM: Readonly<Record<Plan, PlanPrices>> = {
+export const SARVAM: Readonly<Record<SarvamPlan, PlanPrices>> = {
   payg: { heard: 0.49, translated: 2, spoken: { "bulbul:v4-flash": 2, "bulbul:v3": 3 } },
   pro: { heard: 0.45, translated: 1.7, spoken: { "bulbul:v4-flash": 1.85, "bulbul:v3": 2.85 } },
   growth: { heard: 0.41, translated: 1.5, spoken: { "bulbul:v4-flash": 1.7, "bulbul:v3": 2.7 } },
@@ -20,8 +20,8 @@ export const SARVAM: Readonly<Record<Plan, PlanPrices>> = {
 /** Per million tokens of sarvam-105b-conversations, the same on every plan. */
 const SARVAM_CHAT = { input: 10, cached: 0.25, output: 25 };
 
-/** The plan the key is on, from SARVAM_PLAN. */
-const plan = () => SARVAM[(process.env.SARVAM_PLAN || "payg") as Plan] ?? SARVAM.payg;
+/** The plan the key is on, from explicit config or SARVAM_PLAN. */
+const plan = (override?: SarvamPlan) => SARVAM[(override || process.env.SARVAM_PLAN || "payg") as SarvamPlan] ?? SARVAM.payg;
 
 const letters = (text: string) => [...text].length;
 
@@ -29,11 +29,11 @@ const letters = (text: string) => [...text].length;
  * Seconds of sound the speech service got, silence included. Finding the language itself costs nothing more: the price
  * page has one price for realtime, though an older FAQ adds 10%.
  */
-export const heardSeconds = (seconds: number): Cost => ({ inr: (seconds * plan().heard) / 60 });
-export const translatedText = (text: string): Cost => ({ inr: (letters(text) / 1000) * plan().translated });
+export const heardSeconds = (seconds: number, planOverride?: SarvamPlan): Cost => ({ inr: (seconds * plan(planOverride).heard) / 60 });
+export const translatedText = (text: string, planOverride?: SarvamPlan): Cost => ({ inr: (letters(text) / 1000) * plan(planOverride).translated });
 /** Undefined for a voice model whose price isn't known here. */
-export function spokenText(text: string, model: string): Cost | undefined {
-  const price = plan().spoken[model];
+export function spokenText(text: string, model: string, planOverride?: SarvamPlan): Cost | undefined {
+  const price = plan(planOverride).spoken[model];
   return price === undefined ? undefined : { inr: (letters(text) / 1000) * price };
 }
 

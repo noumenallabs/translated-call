@@ -35,7 +35,7 @@ async function main(): Promise<void> {
   const stop = async () => {
     if (stopping) return;
     stopping = true;
-    gate.flush();
+    gate.close();
     // The extension connects again by itself, to the server that replaces this one.
     await gateway.close();
     process.exit(0);

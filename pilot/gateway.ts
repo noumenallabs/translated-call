@@ -1,6 +1,7 @@
 // The translator, inside the extension's service worker. It is the server's own CallSession with the same Sarvam
 // services, so every fix to how calls are translated reaches both editions. background.js talks to it as it talks to
 // the server's WebSocket. The shop's own Sarvam key is used, and a lease from the access service must be held.
+import { decodeAudioFrame } from "../src/audio-frame.ts";
 import store from "../config/store.example.json" with { type: "json" };
 import { sarvamTranslators } from "../src/candidates/sarvam.ts";
 import type { StoreConfig } from "../src/config.ts";
@@ -78,7 +79,14 @@ export class Gateway {
     });
   }
 
-  send(data: string): void {
+  /** Text is a message, as to the server. Bytes are a frame of sound. */
+  send(data: string | Uint8Array): void {
+    if (typeof data !== "string") {
+      const frame = decodeAudioFrame(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+      const current = this.session;
+      if (frame) queueMicrotask(() => void current?.handleAudioFrame(frame));
+      return;
+    }
     const message = JSON.parse(data) as ClientMessage | { type: "client.debug" | "computer.status" };
     if (message.type === "client.debug" || message.type === "computer.status") return;
     const session = this.session;

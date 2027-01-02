@@ -1,6 +1,7 @@
 // Manage who may use the hosted translator. Run `npm run access` for the list of commands.
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { hasEnded, newKey, readAccess, usageFile, writeAccess, type AccessFile, type Client, type Usage } from "../src/hosted/access.ts";
 
@@ -32,9 +33,16 @@ function client(): Client {
   return found;
 }
 
+function usageFiles(): string[] {
+  return [join(metricsDir, "usage.old.jsonl"), usageFile(metricsDir)].filter((p) => existsSync(p));
+}
+
+function readUsageFile(path: string): Usage[] {
+  return readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Usage);
+}
+
 function usage(): Usage[] {
-  if (!existsSync(usageFile(metricsDir))) return [];
-  return readFileSync(usageFile(metricsDir), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Usage);
+  return usageFiles().flatMap(readUsageFile);
 }
 
 function run(): void {
@@ -62,11 +70,12 @@ function run(): void {
   } else if (command === "remove" && id) {
     client();
     writeAccess(file, { clients: data.clients.filter((c) => c.id !== id) });
-    if (existsSync(usageFile(metricsDir))) {
-      const rest = usage().filter((u) => u.client !== id).map((u) => `${JSON.stringify(u)}\n`).join("");
-      writeFileSync(`${usageFile(metricsDir)}.tmp`, rest);
-      renameSync(`${usageFile(metricsDir)}.tmp`, usageFile(metricsDir));
+    for (const path of usageFiles()) {
+      const rest = readUsageFile(path).filter((u) => u.client !== id).map((u) => `${JSON.stringify(u)}\n`).join("");
+      writeFileSync(`${path}.tmp`, rest);
+      renameSync(`${path}.tmp`, path);
     }
+    rmSync(join(metricsDir, "clients", id), { recursive: true, force: true });
     console.log(`Removed ${id} and their usage records here. The host's logs keep their own copy until they expire.`);
   } else if (command === "list") {
     for (const c of data.clients) {

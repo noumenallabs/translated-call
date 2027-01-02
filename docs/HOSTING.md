@@ -10,7 +10,7 @@ need Hemanth's OK.
   else is read before it passes. Refused: `{type: 'auth.refused', reason}` with `bad_key`, `access_ended`, `not_set_up`, `update` or `in_use`.
 - One call per key. A newer connection replaces the older one.
 - A revoked key or an ended client stops a running call within 10 seconds.
-- Each client has their own shop words, records and, when `sarvamKeyEnv` is set, their own Sarvam key, so Sarvam bills them.
+- Each client has their own records, per-client vendor/circuit-breaker cache, optional `sarvamPlan`, and, when `sarvamKeyEnv` is set, their own Sarvam key, so Sarvam bills them. (`storeWords` is accepted for config/bake-off parity, though live Sarvam/Gemini engines do not inject store words into prompts.)
   If that variable is missing the call is refused; our key is never used in its place.
 - Gemini runs on our key, so a client gets it only with `--gemini`.
 - One connection can't send audio much faster than speech.
@@ -60,8 +60,8 @@ that, not of the command.
 
 ## Usage, monitoring and data
 
-- Call timings and per-request cost records (`requests.jsonl`) are written only by the server on the owner's computer. Hosted
-  calls do not write them yet.
+- Pre-auth connections are capped (`maxPendingAuth`) and rate-limited per IP (`maxAuthPerIp`), `access.json` is cached by `mtime`/size behind one shared recheck timer, and `usage.jsonl` rotates at 20 MB.
+- Per-client call timings and request records are written under `metrics/clients/<client>/` when `METRICS_DIR` is set, and each finished call also logs a non-PII `call_summary` JSON line to stdout for Cloud Run monitoring.
 - The server writes one JSON line per event: `usage` (client, key id, start, seconds), `call_problem`, `refused`, `call_too_fast`,
   `call_ended_by_server`. No words, audio, names of customers or keys.
 - `npm run access -- usage` adds up `metrics/usage.jsonl`. On Cloud Run that file is lost on restart: add up the `usage` log lines instead.
@@ -71,7 +71,7 @@ that, not of the command.
 
 ## Not done yet
 
-The store listing, a limit on connections per address, an admin website, and a spoken notice to the
+The store listing, an admin website, and a spoken notice to the
 person called (removed on 24 December 2026; bringing it back is Hemanth's decision).
 
 ## Audio sent twice

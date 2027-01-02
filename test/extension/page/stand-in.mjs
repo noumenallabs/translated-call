@@ -7,8 +7,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const require = createRequire(join(execSync('npm root -g').toString().trim(), 'x.js'));
-const { chromium } = require('playwright');
+function loadPlaywright() {
+  const localRequire = createRequire(import.meta.url);
+  try {
+    return localRequire('playwright');
+  } catch {
+    return localRequire(join(execSync('npm root -g').toString().trim(), 'playwright'));
+  }
+}
+const { chromium } = loadPlaywright();
 
 export const MIC = 500; // Hz, the owner's voice
 export const CUSTOMER = 900;

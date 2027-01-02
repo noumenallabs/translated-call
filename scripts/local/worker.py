@@ -24,6 +24,7 @@ for line in sys.stdin:
     request = json.loads(line)
     try:
         response = {"result": handle(request)}
-    except Exception:
-        response = {"failed": True}
+    except Exception as err:
+        # Expose only the exception class name (never message text, which could hold words or paths).
+        response = {"failed": True, "error": type(err).__name__}
     print(json.dumps({"id": request["id"], "usage": usage(), **response}, ensure_ascii=False), flush=True)

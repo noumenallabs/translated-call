@@ -163,6 +163,18 @@ test("passes on the page's messages, and nothing else's", async () => {
   assert.ok(await tab.evaluate(() => fromExt.some((m) => m.type === 'hello')));
 });
 
+test('every field and message the call page sends reaches the translator', async () => {
+  // The relay copies only what it knows, so a field it forgets is lost without any error.
+  const call = { type: 'call', state: 'connected', id: 'a', muted: false, raw: false, stuck: true,
+    peer: { id: '91999@c.us', name: 'Asha', group: false, video: true } };
+  await tab.evaluate((message) => {
+    postMessage({ __tc: 'page', ...message }, origin);
+    postMessage({ __tc: 'page', type: 'voice-lost' }, origin);
+  }, call);
+  await until(async () => (await chrome.got()).some((m) => m.type === 'voice-lost'), 'the lost voice');
+  assert.deepEqual((await chrome.got()).filter((m) => m.type !== 'window'), [call, { type: 'voice-lost' }]);
+});
+
 test('a short break is silent, a long one gives the own voice back', async () => {
   await setPlayer(player(300, 100, 500, 440));
   await chrome.tell(LIVE);

@@ -1,5 +1,6 @@
 """English ↔ IndicTrans2. Local files only, with one inference thread pool per graph."""
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -13,7 +14,7 @@ LANG = dict(en="eng_Latn", te="tel_Telu", hi="hin_Deva", ta="tam_Taml",
             gu="guj_Gujr", pa="pan_Guru", mr="mar_Deva")
 ROOT = Path(sys.argv[1]).resolve(strict=True)
 options = ort.SessionOptions()
-options.intra_op_num_threads = 2
+options.intra_op_num_threads = max(1, min(8, int(os.environ.get("ONNX_THREADS", "2"))))
 options.add_session_config_entry("session.intra_op.allow_spinning", "0")
 
 
