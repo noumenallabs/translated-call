@@ -103,13 +103,22 @@ Translating WhatsApp voice messages is separate from calls, and nothing in it ru
 - The WhatsApp modules used (`WAWebCollections`, `WAWebDownloadManager`, `WAWebMediaOpaqueData`, `WAWebPrepRawMedia`) and the
   `data-id` of a chat row were read from WhatsApp Web's code on 28 December 2026. They can change with any WhatsApp update.
 
+## When the browser pauses our audio
+
+The owner's voice reaches WhatsApp through the extension's `AudioContext`, with translation on or off. While the browser
+has it paused, the customer hears nothing. `page.js` starts it again at once and drops the translations that were waiting
+for the customer, so none is played late, and the popup says a line may be lost. If it won't start within 2 seconds the
+popup says to end the call and call again. This is an exception to rule 5: the owner's voice can't be moved to the real
+microphone during a call.
+
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
 
 From the page, `{ __tc: 'page', type, ... }`:
 
 | type | fields | meaning |
 |---|---|---|
-| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `peer?: { id, name, group, video }` (from `activeCall.peerJid` and its chat), `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed) | sent on every change and in answer to `hello` |
+| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `peer?: { id, name, group, video }` (from `activeCall.peerJid` and its chat), `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed), `stuck: boolean` (the browser paused our audio and it won't start, so the customer can't hear the owner) | sent on every change and in answer to `hello` |
+| `voice-lost` | | a translation for the customer was dropped because the browser paused our audio |
 | `debug` | `stats`: counts and levels, and `muteRead`: `whatsapp`, `unreadable` or `guess` | every 2 s during a call, for `metrics/debug.jsonl`; `call.muted` in it says what was read |
 | `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted (also while a translation plays: the server drops echoes) |
 | `level` | `value: 0..1`, `who?: 'owner' \| 'customer'` | loudest of all voices, about 15 a second while connected; `who` is the louder person, when one is loud enough to be speaking |

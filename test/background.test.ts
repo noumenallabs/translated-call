@@ -750,6 +750,24 @@ it("says so when WhatsApp has a microphone we can't switch", async () => {
   await until(() => tab.last("translate")!.on, "translating again");
 });
 
+it("tells the owner when paused sound loses a line or leaves them silent, also with translation off", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  const alerts = () => tab.of("tick").filter((m) => m.kind === "alert").length;
+  const before = alerts();
+  tab.send({ type: "voice-lost" });
+  tab.send({ type: "voice-lost" });
+  await until(() => tab.last("state")!.problem === "Sound paused. A line may be lost", "the note");
+  assert.equal(alerts(), before + 1, "one sound for one pause");
+
+  tab.send({ type: "set", on: false });
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false, raw: false, stuck: true });
+  await until(() => tab.last("state")!.problem === "Your mic stopped. End the call and call again", "the warning");
+  assert.equal(alerts(), before + 2);
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false, raw: false, stuck: false });
+  await until(() => tab.last("state")!.problem === null, "gone once it works");
+});
+
 it("gives a second drop the same patience as the first", async () => {
   const server = await startServer();
   const { worker, tab } = await startCall(server);

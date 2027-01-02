@@ -8,6 +8,7 @@
   const DUCKED = 0.3; // the customer's own voice under its translation
   const ECHO = 0.3; // seconds the customer's own voice stays lowered after a translation, and the longest gap inside one
   const HISS = 0.0012; // see hiss()
+  const PAUSED_TOO_LONG = 2000; // ms; see keepRunning()
 
   if (window[KEY] || window.top !== window) return;
 
@@ -24,7 +25,7 @@
   }
   Object.defineProperty(window, KEY, { value: hookMicrophone });
 
-  const none = { state: 'none', id: null, muted: false, raw: false };
+  const none = { state: 'none', id: null, muted: false, raw: false, stuck: false };
   let call = none;
   let on = false; // translation: the customer hears only the translated voice
   let mixer = null; // { ctx, voice, translated }, while there is a call
@@ -150,14 +151,65 @@
       translated.gain.value = on ? 1 : 0;
       voice.connect(translated);
       hiss(ctx).connect(translated);
-      mixer = { ctx, voice, translated };
+      const opened = { ctx, voice, translated, ran: false, announced: false, stuck: false, retry: 0, giveUp: 0 };
+      mixer = opened;
+      ctx.onstatechange = () => keepRunning(opened);
     }
     const { ctx } = mixer;
     if (ctx.state !== 'running') {
       await Promise.race([ctx.resume(), new Promise((resolve) => setTimeout(resolve, 500))]);
       if (ctx.state !== 'running') throw new Error('No audio');
     }
+    mixer.ran = true;
     return mixer;
+  }
+
+  /**
+   * The owner's voice goes to WhatsApp through this context, so while the browser has it paused the customer hears
+   * nothing, and Off can't change that. It is started again, and what was waiting to be said is dropped: said late, it
+   * would answer something else. If it won't start, the owner is told.
+   */
+  function keepRunning(opened) {
+    if (mixer !== opened) return; // closed
+    const running = opened.ctx.state === 'running';
+    // The first news of it running is its start. It may arrive before the microphone is added, so nothing is done.
+    if (running && !opened.announced) {
+      opened.announced = opened.ran = true;
+      return;
+    }
+    if (!opened.ran) return; // still starting: openMixer() waits for it
+    // Anything else is a pause, also one that is over by the time we hear of it.
+    opened.announced = true;
+    lose(toCustomer.stop());
+    if (running) {
+      stopRetrying(opened);
+      opened.stuck = false;
+    } else {
+      const resume = () => void opened.ctx.resume().catch(() => {});
+      opened.retry ||= setInterval(resume, 500);
+      opened.giveUp ||= setTimeout(() => {
+        opened.stuck = true;
+        update();
+      }, PAUSED_TOO_LONG);
+      resume();
+    }
+    apply();
+    update();
+  }
+
+  function stopRetrying(opened) {
+    clearInterval(opened.retry);
+    clearTimeout(opened.giveUp);
+    opened.retry = opened.giveUp = 0;
+  }
+
+  const isPaused = () => Boolean(mixer?.ran && mixer.ctx.state !== 'running');
+  const lostVoices = new Set(); // ids of lines the customer will not hear, so that no tail of one plays later
+
+  function lose(ids) {
+    if (!ids.length) return;
+    for (const id of ids) lostVoices.add(id);
+    post({ type: 'voice-lost' });
   }
 
   /**
@@ -182,10 +234,11 @@
     fade(translated.gain, on ? 1 : 0, ctx);
     for (const mic of mics) fade(mic.own.gain, ownVoice(mic), ctx);
     // Without a microphone, or muted in WhatsApp, the customer hears nothing. Translated voices wait instead of getting lost.
-    toCustomer.playInto(mics.size && !call.muted ? { ctx, node: voice } : null);
+    toCustomer.playInto(mics.size && !call.muted && ctx.state === 'running' ? { ctx, node: voice } : null);
     if (!mics.size && call.state === 'none') {
-      ctx.close();
+      stopRetrying(mixer);
       mixer = null;
+      ctx.close();
     }
   }
 
@@ -354,9 +407,12 @@
         queue.push(voice);
         if (place) plan(voice);
       },
+      /** Returns the ids of the voices that had not finished. */
       stop() {
         halt();
+        const dropped = queue.map((voice) => voice.id);
         queue = [];
+        return dropped;
       },
       playInto(next) {
         if (next?.node === place?.node) return;
@@ -579,7 +635,7 @@
     // Between two calls isInConnectedCall can still be about the first.
     const isConnected = calls.isInConnectedCall && !RINGING.includes(state);
     const peer = readPeer(model);
-    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw(), ...(peer && { peer }) };
+    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw(), stuck: isStuck(), ...(peer && { peer }) };
   }
 
   /**
@@ -599,6 +655,7 @@
   }
 
   const isRaw = () => raw?.readyState === 'live';
+  const isStuck = () => Boolean(mixer?.stuck && mics.size);
 
   /** How `call.muted` was come by, for the log: WhatsApp's own word, a field it no longer has, or no access at all. */
   const muteRead = () => (!calls ? 'guess' : typeof model?.selfMicMuted === 'boolean' ? 'whatsapp' : 'unreadable');
@@ -607,13 +664,13 @@
   function guessCall() {
     if (!(mics.size || isRaw()) || !outputs.size) return none;
     // Mute can't be read here, and a call that is silently not translated is worse: the owner is translated.
-    return { state: 'connected', id: null, muted: false, raw: isRaw() };
+    return { state: 'connected', id: null, muted: false, raw: isRaw(), stuck: isStuck() };
   }
 
   function update() {
     try {
       const next = readCall();
-      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw
+      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw && next.stuck === call.stuck
         && JSON.stringify(next.peer) === JSON.stringify(call.peer)) return;
       const isSame = next.state !== 'none' && (next.id === call.id || call.id === null);
       if (!isSame && call.state !== 'none') setCall(none);
@@ -659,8 +716,12 @@
           break;
         case 'voice':
           if (data.to === 'customer' || data.to === 'owner') stats.voiceMsgs[data.to]++;
-          if (on) (data.to === 'customer' ? toCustomer : toOwner).add(data);
-          else stats.voiceDropped++;
+          if (!on) stats.voiceDropped++;
+          else if (data.to !== 'customer') toOwner.add(data);
+          else if (isPaused() || lostVoices.has(data.id)) {
+            stats.voiceDropped++;
+            lose([data.id]);
+          } else toCustomer.add(data);
           break;
         case 'stop':
           toCustomer.stop();
