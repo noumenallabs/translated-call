@@ -90,12 +90,12 @@ describe("server on the owner's computer", () => {
 
   it("keeps WhatsApp's id for the call out of the technical log", async () => {
     const { ws } = await openWs();
-    ws.send(JSON.stringify({ type: "client.debug", stats: { call: { id: "SECRET-ID", state: "connected" } } }));
+    ws.send(JSON.stringify({ type: "client.debug", stats: { call: { id: "SECRET-ID", state: "connected", peer: { id: "919800000001@c.us", name: "Asha" } } } }));
     const file = join(metricsDir, "debug.jsonl");
     for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 10));
     const log = readFileSync(file, "utf8");
     assert.match(log, /"state":"connected"/);
-    assert.doesNotMatch(log, /SECRET-ID/);
+    assert.doesNotMatch(log, /SECRET-ID|919800000001|Asha|peer/);
     ws.close();
   });
 

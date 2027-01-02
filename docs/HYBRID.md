@@ -29,6 +29,24 @@ The check runs a Bengali greeting through English into Telugu, then sends a synt
 
 To use the experimental route for a real call set SARVAM_API_KEY in .env, disable mock mode and run `npm run start:hybrid`. **Real voice requests incur charges.** The normal 8080 gateway and extension setup apply. LOCAL_MODELS and LOCAL_PYTHON override the cache directory and Python executable, respectively. Set them in the shell for the offline check. Neither Python process receives the gateway API keys. The ordinary call metrics and privacy settings still apply. Speech recognition is recorded as tinyasr-local, translation as indictrans2-local, and voice usage separately.
 
+## Voice messages
+
+Voice messages (not calls) can use this computer with the normal `npm start` server. Choose it under "Voice messages use" in the
+voice reply sheet.
+
+```sh
+npm run setup:local                      # listening and translation, about 1.1 GB, once
+npm run setup:voices -- en te hi ta kn   # the free voices, about 90 MB a language
+```
+
+Name the owner's own language and every customer language. The codes are en hi ta te kn ml mr bn gu pa od. The voices are
+[Indic Tiny TTS](https://huggingface.co/sulabhkatiyar/indic-tiny-tts-hindi) by Sulabh Katiyar (CC BY 4.0 weights, MIT code),
+pinned by revision and SHA-256 in `scripts/local/voices.sha256`. They are plainer than Sarvam's, and only two exist: female
+and male. Setup downloads from Hugging Face, which may ask it to slow down; it waits and carries on.
+
+A recording is cut at a pause into pieces under 19 seconds, so the 20-second limit of a call does not apply. The first message
+after the server starts also loads the models and takes longer.
+
 ## Behavior and limits
 
 - Send 16 kHz mono PCM16 from the extension. Silero processes 32 ms windows, keeps 320 ms of onset context and waits for 640 ms of quiet. Recognition receives a complete utterance. No partial digits go to translation. Continuous speech beyond the 20-second buffer stops that stream with an error. The current implementation supports one active call as the intended workload.

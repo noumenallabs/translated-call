@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 export type LocalRequest = (data: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 
 // One outstanding job per worker. Cancelled queued work never reaches the model.
-export function localWorker(kind: "recognition" | "translation", root: string, python: string) {
+export function localWorker(kind: "recognition" | "translation" | "voice", root: string, python: string) {
   const script = fileURLToPath(new URL("../../scripts/local/worker.py", import.meta.url));
   const child = spawn(python, ["-B", script, root, kind], {
     stdio: ["pipe", "pipe", "ignore"],
@@ -84,5 +84,5 @@ export function localWorker(kind: "recognition" | "translation", root: string, p
     queue.push({ id: ++serial, data, signal, resolve, reject });
     pump();
   });
-  return { started, request, close, usage: () => usage, lastMs: () => lastMs };
+  return { started, request, close, stopped: () => stopped, usage: () => usage, lastMs: () => lastMs };
 }

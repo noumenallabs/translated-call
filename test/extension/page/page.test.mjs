@@ -359,6 +359,36 @@ describe('page.js', { concurrency: 1 }, () => {
     assert.deepEqual(await wa.run(() => wa.said), []);
   });
 
+  check('says who the call is with, as far as WhatsApp does', {}, async (wa) => {
+    await wa.run(() => {
+      wa.chats['91@c.us'] = { id: { _serialized: '12@lid' }, formattedTitle: 'Asha' };
+      wa.setCall('A', 6, false, { peerJid: '91@c.us', isGroup: false, isVideo: true });
+    });
+    await wait(100);
+    await wa.run(() => wa.setCall('B', 6, false, { peerJid: '92@c.us' }));
+    await wait(100);
+    await wa.run(() => wa.setCall('C', 6));
+    await wait(100);
+    const peers = (await wa.said('call')).filter((m) => m.state === 'connected').map((m) => [m.id, m.peer]);
+    assert.deepEqual(Object.fromEntries(peers), {
+      A: { id: '12@lid', name: 'Asha', group: false, video: true }, // the chat's own id, which voice messages use
+      B: { id: '92@c.us', name: '', group: false, video: false },
+      C: undefined,
+    });
+  });
+
+  check('keeps who the call is with out of the diagnostics', {}, async (wa) => {
+    await wa.run(() => {
+      wa.chats['919800000001@c.us'] = { id: { _serialized: '919800000001@c.us' }, formattedTitle: 'Asha' };
+      wa.setCall('A', 6, false, { peerJid: '919800000001@c.us' });
+    });
+    for (let i = 0; i < 60 && !(await wa.said('debug')).length; i++) await wait(100);
+    assert.equal((await wa.said('call')).at(-1).peer.name, 'Asha', 'the call is known');
+    const sent = JSON.stringify(await wa.said('debug'));
+    assert.match(sent, /"state":"connected"/);
+    assert.doesNotMatch(sent, /919800000001|Asha|"peer"/);
+  });
+
   check("without WhatsApp's call list, an open microphone and playback mean a call", { module: false }, async (wa) => {
     await wa.run(async () => { await wa.capture(); await wa.play(); });
     await wa.tell('translate', { on: true });
@@ -387,6 +417,56 @@ describe('page.js', { concurrency: 1 }, () => {
     await wa.run(async () => { const old = wa.stream; await wa.capture(); old.getTracks().forEach((t) => t.stop()); });
     await wait(1100);
     assert.equal((await wa.said('call')).at(-1).raw, false);
+  });
+
+  // The owner's voice goes to WhatsApp through our own context. This keeps a hold of it, to pause it.
+  const holdMixer = (wa) => wa.run(() => {
+    const create = AudioContext.prototype.createMediaStreamDestination;
+    AudioContext.prototype.createMediaStreamDestination = function () {
+      wa.mixer ??= this;
+      return create.call(this);
+    };
+  });
+
+  check('paused audio starts again, and what was waiting to be said is dropped', {}, async (wa) => {
+    await holdMixer(wa);
+    await wa.connected();
+    await wa.tell('translate', { on: true });
+    await wa.voice('customer', 'old', tone(VOICE, 3), 24000, false);
+    await wait(300);
+    near(steady(await wa.hear('customer'), VOICE), 0.4, 'translation');
+    await wa.run(() => wa.mixer.suspend());
+    await wait(300);
+    assert.equal(await wa.run(() => wa.mixer.state), 'running');
+    silent(loudness(await wa.hear('customer'), VOICE), 'old speech after the pause');
+    await wa.voice('customer', 'old', tone(VOICE, 0.5));
+    await wait(200);
+    silent(loudness(await wa.hear('customer'), VOICE), 'the rest of the old line');
+    await wa.voice('customer', 'new', tone(VOICE, 1));
+    await wait(200);
+    near(steady(await wa.hear('customer'), VOICE), 0.4, 'the next line');
+    assert.ok((await wa.said('voice-lost')).length, 'says a line was lost');
+    assert.ok((await wa.said('call')).every((m) => !m.stuck));
+  });
+
+  check('audio that will not start is reported, and Off brings the voice back once it does', {}, async (wa) => {
+    await holdMixer(wa);
+    await wa.connected();
+    await wa.tell('translate', { on: true });
+    await wa.run(async () => {
+      wa.mixer.resume = () => Promise.reject(new Error('not allowed'));
+      await wa.mixer.suspend();
+    });
+    await wa.voice('customer', 'during', tone(VOICE, 1));
+    await wa.tell('translate', { on: false });
+    await wait(2300);
+    assert.equal((await wa.said('call')).at(-1).stuck, true);
+    await wa.run(() => { delete wa.mixer.resume; });
+    await wait(800);
+    assert.equal((await wa.said('call')).at(-1).stuck, false);
+    const back = await wa.hear('customer');
+    near(steady(back, MIC), 0.3, 'owner');
+    silent(loudness(back, VOICE), 'speech from during the pause');
   });
 
   check('a voice note recorded while it rings keeps the voice, a call microphone does not', {}, async (wa) => {

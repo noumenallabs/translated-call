@@ -1,0 +1,41 @@
+name: Prepare Chrome Web Store submission
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node control/deploy-guard.mjs store
+        env:
+          GH_ENV_GUARD_TOKEN: ${{ secrets.GH_ENV_GUARD_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+  package:
+    needs: guard
+    environment: store
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run package:pilot -- production
+        env:
+          CONTROL_ORIGIN: ${{ vars.CONTROL_ORIGIN }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chrome-web-store-submission
+          path: dist/production.zip
+          if-no-files-found: error
+          retention-days: 30
+      - name: Submission handoff
+        run: echo 'Download the chrome-web-store-submission artifact, review it, and upload and submit it in the Chrome Web Store developer dashboard.' >> "$GITHUB_STEP_SUMMARY"

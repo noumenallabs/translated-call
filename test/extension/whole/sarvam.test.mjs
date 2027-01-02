@@ -93,11 +93,16 @@ async function subtitles() {
   const caps = find(root);
   return caps ? text(caps) : '';
 }
+/** The first time, the card asks what the customer speaks, and picking it starts translating. */
+const translate = async (code = 'hi') => {
+  await press('.sw');
+  await press(`[data-code=${code}]`);
+};
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 
 test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions', async () => {
   await open({ SARVAM_API_KEY: 'test-key' });
-  await press('.sw');
+  await translate();
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await until(() => sarvam.stream('auto')?.audioBytes > 3200 && sarvam.stream('hi-IN')?.audioBytes > 3200, 'both voices at Sarvam');
 
@@ -115,19 +120,19 @@ test('Sarvam only: chosen by itself, Gemini shown as not set up, both directions
   sarvam.stream('hi-IN').hear(PRICE_HI);
   await until(async () => rmsDb(await hear('owner', 100)) > -40, 'the translation to the owner');
 
-  await until(async () => (await subtitles()).includes('Customer hears'), 'the subtitles');
-  assert.equal(await subtitles(), `You|The price is ₹18,500.|Customer hears: “The price is ₹18,500.”|Customer|The price is ₹18,500.|${PRICE_HI}`);
+  await until(async () => (await subtitles()).includes('Means:'), 'the subtitles');
+  assert.equal(await subtitles(), `The price is ₹18,500.|Means: “The price is ₹18,500.”|The price is ₹18,500.|${PRICE_HI}`);
   await shot('subtitles');
   await press('.cc');
   await until(async () => (await subtitles()) === '', 'subtitles hidden');
   await press('.cc');
-  await until(async () => (await subtitles()).startsWith('You|'), 'subtitles back');
+  await until(async () => (await subtitles()).startsWith('The price'), 'subtitles back');
   await close();
 });
 
 test('Gemini key only: no translator to choose', async () => {
   await open({ GEMINI_API_KEY: 'g' });
-  await press('.sw');
+  await translate();
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await wait(500);
   await press('.lang');
@@ -141,7 +146,6 @@ test('both keys, Odia: Sarvam translates, and the backup is greyed out', async (
   await open({ SARVAM_API_KEY: 'test-key', GEMINI_API_KEY: 'g' });
   await press('.lang');
   await press('[data-code="od"]');
-  await press('.sw');
   await until(() => sarvam.stream('or-IN')?.audioBytes > 3200, 'the customer at Sarvam');
   await press('.lang');
   await until(async () => (await item('backup'))?.off, 'no backup for Odia');

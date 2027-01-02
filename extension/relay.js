@@ -1,7 +1,7 @@
 // Passes messages between page.js and background.js, and puts the popup where the call shows.
 
 (() => {
-  const FROM_PAGE = new Set(['call', 'audio', 'level', 'voice-end', 'debug', 'mic-quiet']);
+  const FROM_PAGE = new Set(['call', 'audio', 'level', 'voice-end', 'voice-lost', 'debug', 'mic-quiet']);
   const RETRY_MS = 500;
   const DOWN_MS = 2000; // without the extension's worker for this long, the owner's own voice comes back
   const LOOK_MS = 400;
@@ -111,7 +111,7 @@
     ownVoiceBack();
     if (state.call) {
       if (state.on) toPage({ type: 'tick', kind: 'alert' });
-      state = { ...state, on: false, status: 'off', problem: 'Stopped. Reload the tab later', lines: [] };
+      state = { ...state, on: false, status: 'off', problem: 'Reload WhatsApp after this call', final: true, lines: [] };
       return show();
     }
     leave();
@@ -148,7 +148,8 @@
       follow([]);
     }
     if (doc?.documentElement && !view) {
-      const popup = TcPopup.mount(doc, { onSet: choose });
+      // Only in the tab does the conversation sit beside the chats, and take their light or dark.
+      const popup = TcPopup.mount(doc, { onSet: choose, themed: kind === 'tab' && doc === document });
       const listeners = new AbortController();
       const { signal } = listeners;
       view = { doc, popup, since: Date.now(), listeners };
