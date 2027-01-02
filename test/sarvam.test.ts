@@ -269,6 +269,68 @@ describe("Sarvam speech to text", () => {
   });
 });
 
+describe("The quiet that is not sent to Sarvam", () => {
+  /** 40 ms of sound at one level, as the extension sends it. */
+  const frame = (level: number) => Buffer.from(new Int16Array(640).fill(level).buffer);
+  const NOISE = 80;
+  const SOFT_SPEECH = 300;
+
+  async function open() {
+    const sockets: FakeStt[] = [];
+    const levels: number[] = [];
+    class Recording extends FakeStt {
+      override send(data: string): void {
+        const m = JSON.parse(data);
+        if (m.event !== "audio_input") return;
+        const pcm = Buffer.from(m.audio, "base64");
+        for (let i = 0; i < pcm.length; i += 1280) levels.push(pcm.readInt16LE(i));
+      }
+    }
+    const stream = createSarvamSttProvider({
+      apiKey: "k",
+      createWebSocket: (url, protocols) => (sockets.push(new Recording(url, protocols)), sockets.at(-1)!),
+    }).openStream({ direction: "stylist", languageCode: "en-IN", onEvent: () => {} });
+    await new Promise((r) => setTimeout(r, 5));
+    const send = (level: number, frames: number) => {
+      for (let i = 0; i < frames; i++) stream.sendAudio(frame(level));
+    };
+    /** The levels of what reached the service, one per 40 ms. */
+    return { stream, send, got: () => levels };
+  }
+  const times = (level: number, n: number) => new Array(n).fill(level);
+
+  it("stops after 1.1 s of a quiet room, and sends the last half second before sound that comes back", async () => {
+    const { stream, send, got } = await open();
+    send(NOISE, 250);
+    assert.equal(got().length * 40, 1120, "1.1 s, to the next whole frame");
+    send(SOFT_SPEECH, 10);
+    const sent = [...got()];
+    assert.ok(sent.length * 40 <= 1120 + 500 + 400);
+    assert.deepEqual(sent.slice(-22), [...times(NOISE, 12), ...times(SOFT_SPEECH, 10)]);
+    stream.close();
+  });
+
+  it("sends speech and its short pauses whole", async () => {
+    const { stream, send, got } = await open();
+    for (let i = 0; i < 5; i++) {
+      send(SOFT_SPEECH, 20);
+      send(NOISE, 25);
+    }
+    assert.equal(got().length, 225);
+    stream.close();
+  });
+
+  it("keeps nothing from before a muted microphone", async () => {
+    const { stream, send, got } = await open();
+    send(NOISE, 100);
+    send(0, 100);
+    const before = got().length;
+    send(SOFT_SPEECH, 1);
+    assert.equal(got().length, before + 1);
+    stream.close();
+  });
+});
+
 describe("Sarvam text to speech", () => {
   it("holds one level over the pieces of a line and leaves pauses quiet", async () => {
     const tone = (peak: number) => Buffer.from(Int16Array.from({ length: 2400 }, (_, i) => Math.round(peak * Math.sin(i / 5))).buffer);

@@ -186,6 +186,8 @@ over the extension's own port, never to the page, and are drawn in a closed shad
 Each service says what it charged as it happens (`onCost`), at the prices in `src/prices.ts`, and the session adds it up per call,
 across reconnects and changes of language or model (`cost`, with the total so far). Rupees and dollars are never turned into each other.
 
+- Sarvam listening is charged by the second of sound sent, so a quiet stretch is not sent (`src/vendors/sarvam-stt.ts`): after
+  1.1 s below an RMS of 150 (16-bit samples) sending stops, and the last 0.5 s before the next sound goes first.
 - Sarvam: seconds of sound sent on each connection, corrected at its end to the `audio_duration_s` that Sarvam says it charges for
   (a connection that breaks off never says); the tokens in the chat model's reply; characters for Mayura and the voice, at the price
   of the voice model in use. `SARVAM_PLAN` sets the plan. Finding the language itself adds nothing: an older FAQ says 10%, the price

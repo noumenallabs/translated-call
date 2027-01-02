@@ -31,7 +31,7 @@ it("bounds sixty seconds of digital silence while preserving quiet speech", asyn
   const sockets: FakeStt[] = [];
   const stream = createSarvamSttProvider({ apiKey: "k", createWebSocket: (u, p) => { const s = new FakeStt(u, p); sockets.push(s); return s; } }).openStream({ direction: "stylist", languageCode: "en-IN", onEvent() {} });
   await new Promise((r) => setTimeout(r, 0));
-  const soft = Buffer.alloc(640); soft.writeInt16LE(1, 0);
+  const soft = Buffer.from(new Int16Array(320).fill(200).buffer); // quiet speech, above the room's noise
   stream.sendAudio(soft);
   for (let i = 0; i < 3000; i++) stream.sendAudio(Buffer.alloc(640));
   assert.equal(sockets[0]!.audioBytes, 640 + 35200);
