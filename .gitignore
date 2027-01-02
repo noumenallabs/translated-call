@@ -8,3 +8,5 @@ cache/
 debug.jsonl
 config/access.json
 __pycache__/
+dist/
+.wrangler/

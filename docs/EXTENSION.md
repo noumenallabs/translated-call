@@ -103,6 +103,10 @@ Translating WhatsApp voice messages is separate from calls, and nothing in it ru
 - The WhatsApp modules used (`WAWebCollections`, `WAWebDownloadManager`, `WAWebMediaOpaqueData`, `WAWebPrepRawMedia`) and the
   `data-id` of a chat row were read from WhatsApp Web's code on 28 December 2026. They can change with any WhatsApp update.
 
+## The extension-only edition
+
+`pilot/` packages this extension for shops with no program to install (`BROWSER-PILOT.md`). `page.js`, `relay.js`, `popup.js` and `background.js` are the same files. Voice messages are left out: they need the program. In place of the WebSocket, `background.js` uses `pilot/gateway.ts`: the server's `CallSession` and Sarvam vendors, bundled into the service worker. A change to any of them reaches both editions, so `CallSession` and what it imports must keep working without Node. `npm run check:pilot` shows that it does.
+
 ## When the browser pauses our audio
 
 The owner's voice reaches WhatsApp through the extension's `AudioContext`, with translation on or off. While the browser

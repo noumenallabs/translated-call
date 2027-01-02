@@ -26710,6 +26710,8 @@ var CUSTOMER_LANGS2 = ["hi", "ta", "kn", "ml", "mr", "bn", "gu", "pa", "od"];
 var OWNER_LANGS2 = ["en", "te"];
 var VOICES = ["female", "male"];
 var BACKUP_MODEL = "gemini-live-1";
+var NO_CREDIT = "Translation credit is used up. Tell whoever set this up";
+var NO_KEY = "The translation key doesn't work. Tell whoever set this up";
 var MOST_LINES = 200;
 var SECOND = 1e3;
 var MINUTE = 60 * SECOND;
@@ -26725,7 +26727,8 @@ var LOUD = 0.4;
 var RECONNECT_ANYWAY = 55 * MINUTE;
 var MAX_UNSENT = 1e5;
 var relays = /* @__PURE__ */ new Map();
-var langs = { customerLang: "hi", ownerLang: "en", voice: "female" };
+var langs = { ownerLang: "en", voice: "female" };
+var ownAsked = false;
 var captions = true;
 var lines = [];
 var unavailable = [];
@@ -26774,10 +26777,11 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   }
 });
 var loaded = Promise.all([
-  chrome.storage.local.get(["customerLang", "ownerLang", "voice", "captions", "hosted"]),
+  chrome.storage.local.get(["ownerLang", "voice", "captions", "hosted"]),
   chrome.storage.session.get("call")
 ]).then(([local, session]) => {
   setLangs(local);
+  ownAsked = OWNER_LANGS2.includes(String(local.ownerLang));
   if (!hostedChanged) setHosted(local.hosted);
   captions = local.captions !== false;
   saved = hostedChanged ? null : session.call ?? null;
@@ -26861,22 +26865,39 @@ function fromRelay(port, m) {
       break;
     case "set":
       {
+        const mine = call && (isCall || relay.kind === "popout");
         const changed = setLangs(m);
         if (changed) chrome.storage.local.set({ ...langs });
-        const switched = call && typeof m.backup === "boolean" && (isCall || relay.kind === "popout") && call.backup !== m.backup;
+        const picked = mine && CUSTOMER_LANGS2.includes(m.customerLang) ? m.customerLang : null;
+        const relanguaged = Boolean(picked) && call.lang !== picked;
+        if (picked) {
+          call.lang = picked;
+          rememberLang(call.peer, picked);
+          if (!ownAsked) chrome.storage.local.set({ ...langs });
+          ownAsked = true;
+          save();
+        }
+        if (OWNER_LANGS2.includes(m.ownerLang)) ownAsked = true;
+        const switched = mine && typeof m.backup === "boolean" && call.backup !== m.backup;
         if (switched) {
           call.backup = m.backup;
           save();
         }
-        if ((changed || switched) && call?.failed && !notSetUp()) Object.assign(call, { failed: "", on: true });
+        if ((changed || relanguaged || switched || picked) && call?.failed && !notSetUp()) {
+          Object.assign(call, { failed: "", final: false, on: Boolean(call.lang) });
+        }
       }
       if (typeof m.captions === "boolean") {
-        captions = m.captions;
-        chrome.storage.local.set({ captions });
+        if (call?.peer?.video) call.videoCaptions = m.captions;
+        else {
+          captions = m.captions;
+          chrome.storage.local.set({ captions });
+        }
       }
       if (call && typeof m.on === "boolean" && (isCall || relay.kind === "popout")) {
-        call.on = m.on;
+        call.on = m.on && Boolean(call.lang);
         call.failed = "";
+        call.final = false;
         call.back = false;
         if (!m.on) {
           call.context = [];
@@ -26891,9 +26912,8 @@ function fromRelay(port, m) {
       break;
   }
 }
-function setLangs({ customerLang, ownerLang, voice }) {
+function setLangs({ ownerLang, voice }) {
   const before = Object.values(langs).join();
-  if (CUSTOMER_LANGS2.includes(customerLang)) langs.customerLang = customerLang;
   if (OWNER_LANGS2.includes(ownerLang)) langs.ownerLang = ownerLang;
   if (VOICES.includes(voice)) langs.voice = voice;
   return before !== Object.values(langs).join();
@@ -26901,7 +26921,7 @@ function setLangs({ customerLang, ownerLang, voice }) {
 function model() {
   if (tiers) return call?.backup ? BACKUP_MODEL : "sarvam";
   if (noKey.includes("sarvam")) return BACKUP_MODEL;
-  return call?.backup && !noKey.includes(BACKUP_MODEL) && langs.customerLang !== "od" ? BACKUP_MODEL : "sarvam";
+  return call?.backup && !noKey.includes(BACKUP_MODEL) && call?.lang !== "od" ? BACKUP_MODEL : "sarvam";
 }
 function followCall() {
   const tabs = [...relays].filter(([, r]) => r.kind === "tab" && r.call && r.call.state !== "none");
@@ -26913,14 +26933,16 @@ function followCall() {
     call = null;
   }
   if (relay) {
-    const { id, state, muted, raw, stuck } = relay.call;
+    const { id, state, muted, raw, stuck, peer } = relay.call;
     if (!call) {
       const known = id && saved?.id === id ? saved : { on: false, serverId: void 0, backup: false };
+      const lang = CUSTOMER_LANGS2.includes(known.lang) ? known.lang : null;
       call = {
         port,
         id,
         connected: false,
-        on: known.on,
+        on: known.on && Boolean(lang),
+        lang,
         backup: Boolean(known.backup),
         context: [],
         serverId: known.serverId,
@@ -26938,6 +26960,7 @@ function followCall() {
     }
     call.port = port;
     call.id = id ?? call.id;
+    if (peer) meet(call, peer);
     call.connected = state === "connected";
     if (call.muted && muted === false) call.ownerAt = Date.now();
     call.muted = muted !== false;
@@ -26963,6 +26986,31 @@ function sayItIsOff() {
     show();
   }, NOTE_SHOWN);
 }
+function meet(current, { id, name, group, video }) {
+  const called = typeof name === "string" && !/^\+?[\d\s()-]+$/.test(name) ? name : "";
+  const key2 = !group && typeof id === "string" && id ? id : "";
+  const other = key2 !== (current.peer?.key ?? "");
+  current.peer = { key: key2, name: group ? "" : called, video: Boolean(video) };
+  if (!other || !key2) return;
+  if (current.lang) return void rememberLang(current.peer, current.lang);
+  savingLang.then(async () => (await chatLangs())[await chatKey(key2)]).then((lang) => {
+    if (call !== current || current.lang || !CUSTOMER_LANGS2.includes(lang)) return;
+    current.lang = lang;
+    save();
+    update();
+  }, () => {
+  });
+}
+function rememberLang(peer, lang) {
+  if (!peer?.key) return Promise.resolve(false);
+  const written = savingLang.then(async () => chrome.storage.local.set({ noteLangs: { ...await chatLangs(), [await chatKey(peer.key)]: lang } }));
+  savingLang = written.then(() => {
+  }, () => {
+  });
+  return written.then(() => true, () => false);
+}
+var them = () => call?.peer?.name || "the customer";
+var Them = () => call?.peer?.name || "The customer";
 function remember(id, on) {
   if (!id || translated2.includes(id) === on) return;
   translated2 = on ? [...translated2, id].slice(-5) : translated2.filter((other) => other !== id);
@@ -26970,7 +27018,7 @@ function remember(id, on) {
 function save() {
   if (!call.id) return;
   if (call.on) remember(call.id, true);
-  saved = { id: call.id, on: call.on, serverId: call.serverId, ...call.backup && { backup: true } };
+  saved = { id: call.id, on: call.on, lang: call.lang, serverId: call.serverId, ...call.backup && { backup: true } };
   chrome.storage.session.set({ call: saved });
 }
 function forget() {
@@ -27000,8 +27048,15 @@ function show() {
       call: mine,
       on: mine ? call.on : true,
       status: !mine || !translating ? "off" : link?.pair ? "live" : "connecting",
-      problem: !mine ? null : call.on || call.failed || call.stuck ? problem() : call.back ? "Translation is off. Switch it on" : null,
+      problem: !mine ? null : call.on || call.failed || call.stuck ? problem() : call.back ? "Translation is off. Tap Translate" : null,
       ...langs,
+      customerLang: mine && call.lang || null,
+      askOwn: !ownAsked,
+      person: mine && call.peer?.name || "",
+      known: Boolean(mine && call.peer?.key),
+      video: Boolean(mine && call.peer?.video),
+      ringing: Boolean(mine && !call.connected),
+      final: Boolean(mine && call.final),
       model: model(),
       backup: mine ? call.backup : false,
       unavailable,
@@ -27009,8 +27064,8 @@ function show() {
       tiers,
       computer: mine && call.on ? computer : null,
       popout,
-      captions,
-      lines: mine && call.on && captions ? lines : [],
+      captions: subtitled(),
+      lines: mine && call.on && subtitled() ? lines : [],
       cost: mine && call.cost || null
     };
     const key2 = JSON.stringify(state);
@@ -27020,8 +27075,9 @@ function show() {
     }
   }
 }
+var subtitled = () => call?.peer?.video ? Boolean(call.videoCaptions) : captions;
 function problem() {
-  return call.stuck && "Your mic stopped. End the call and call again" || call.failed || call.raw && "Can't use this microphone" || call.offline || call.muted && call.waits && "Unmute. The customer has not heard your last words" || call.muted && "Your microphone is muted or unavailable" || call.ownerGone && "Can't hear your microphone" || call.note || call.unheard && "Can't hear the customer" || call.micQuiet && "Can't hear your microphone" || computer?.slow && "This computer is busy. Translation is slow" || null;
+  return call.stuck && "Your mic stopped. End the call and call again" || call.failed || call.raw && "Can't use this microphone" || call.offline && `${call.offline}. ${Them()} hears your own voice. Trying again` || call.muted && call.waits && `Unmute. ${Them()} has not heard your last words` || call.muted && "Your microphone is muted or unavailable" || call.ownerGone && "Can't hear your microphone" || call.note || call.unheard && `Can't hear ${them()}` || call.micQuiet && "Can't hear your microphone" || computer?.slow && "This computer is busy. Translation is slow" || null;
 }
 function note(text) {
   call.note = text;
@@ -27034,8 +27090,9 @@ function note(text) {
   }
   show();
 }
-function fail(text) {
+function fail(text, final = false) {
   call.failed = text;
+  call.final = final;
   call.on = false;
   save();
   toPage({ type: "tick", kind: "alert" });
@@ -27191,11 +27248,14 @@ function send(m) {
 }
 function startSession() {
   const { pair } = link;
-  if (pair && pair.captions !== captions) {
-    pair.captions = captions;
-    send({ type: "call.captions", on: captions });
+  const shown = subtitled();
+  if (pair && pair.captions !== shown) {
+    pair.captions = shown;
+    send({ type: "call.captions", on: shown });
   }
-  const { customerLang, ownerLang, voice } = langs;
+  const { ownerLang, voice } = langs;
+  const customerLang = call.lang;
+  if (!customerLang) return;
   const chosen = model();
   if (pair?.customerLang === customerLang) {
     if (pair.ownerLang === ownerLang && pair.voice === voice && pair.model === chosen) return;
@@ -27208,7 +27268,7 @@ function startSession() {
     link.voices.clear();
     link.playing.clear();
   }
-  link.pair = { customerLang, ownerLang, voice, model: chosen, captions };
+  link.pair = { customerLang, ownerLang, voice, model: chosen, captions: shown };
   link.open = false;
   link.started = false;
   link.quiet = false;
@@ -27220,7 +27280,7 @@ function startSession() {
     pair: { shopper: customerLang, stylist: ownerLang },
     stylistGender: voice,
     model: chosen,
-    captions,
+    captions: shown,
     context: call.context,
     ...call.serverId && { parentCallId: call.serverId }
   });
@@ -27382,16 +27442,16 @@ function noticed({ code, direction, message, turnIds = [] }) {
       fail("Translation isn't working");
       break;
     case "no_key":
-      fail("Add your Sarvam key");
+      fail(NO_KEY, true);
       break;
     case "no_credit":
-      fail("Sarvam credit is used up");
+      fail(NO_CREDIT, true);
       break;
     case "bad_key":
-      fail("Check your Sarvam key");
+      fail(NO_KEY, true);
       break;
     case "live_unavailable":
-      note("Gemini failed. Using Sarvam");
+      note("Backup failed. Using the usual translator");
       break;
     case "not_heard":
       note("Didn't catch that. Say it again");
@@ -27400,7 +27460,7 @@ function noticed({ code, direction, message, turnIds = [] }) {
       if (link.pair && !link.started) fail("Update the translator");
       break;
     case "translation_failed":
-      if (direction === "shopper") note("Missed that. Ask them again");
+      if (direction === "shopper") note(`Missed that. Ask ${them()} again`);
       else missed();
       break;
     case "voice_failed": {
@@ -27408,7 +27468,7 @@ function noticed({ code, direction, message, turnIds = [] }) {
       closeVoices(link, to);
       lines = lines.map((line) => turnIds.includes(line.id) ? { ...line, problem: "voice" } : line);
       show();
-      if (to === "owner") note("Missed that. Ask them again");
+      if (to === "owner") note(`Missed that. Ask ${them()} again`);
       else missed();
       break;
     }
@@ -27421,8 +27481,8 @@ function noticed({ code, direction, message, turnIds = [] }) {
     }
     case "stt_error":
       if (message === "slow_upload") note("Your internet is slow");
-      else if (message === "invalid_subscription_key") fail("Check your Sarvam key");
-      else if (/quota|credit/.test(message)) fail("Sarvam credit is used up");
+      else if (message === "invalid_subscription_key") fail(NO_KEY, true);
+      else if (/quota|credit/.test(message)) fail(NO_CREDIT, true);
       else if (message.startsWith("ws_closed_") && !call.failed) fail("Speech service isn't working");
       break;
   }
@@ -27433,6 +27493,52 @@ function missed() {
   if (call.misses >= 3) fail("Translation isn't working");
   else note("Not translated. Say it another way");
 }
+var NOTE_ENGINES = ["sarvam", "computer", "offline"];
+async function chatKey(id) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(id)));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+var savingLang = Promise.resolve();
+var chatLangs = async () => (
+  /** @type {any} */
+  (await chrome.storage.local.get("noteLangs")).noteLangs ?? {}
+);
+var NOTE_URL = SERVER.replace("ws://", "http://").replace("/ws", "/note");
+chrome.runtime.onMessage?.addListener((m, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || !["note", "note.choices", "note.lang", "note.engine"].includes(m?.type)) return false;
+  if (m.type === "note.lang") {
+    if (!m.chat || !CUSTOMER_LANGS2.includes(m.lang)) return false;
+    rememberLang({ key: m.chat }, m.lang).then((ok) => reply({ ok }));
+    return true;
+  }
+  if (m.type === "note.engine") {
+    if (NOTE_ENGINES.includes(m.engine)) chrome.storage.local.set({ noteEngine: m.engine });
+    return false;
+  }
+  loaded.then(async () => {
+    const { ownerLang, voice } = langs;
+    const elsewhere = Boolean(hosted || badHosted || notSetUp());
+    const { noteEngine } = await chrome.storage.local.get("noteEngine");
+    const stored = NOTE_ENGINES.includes(String(noteEngine)) ? String(noteEngine) : "sarvam";
+    const engine = NOTE_ENGINES.includes(m.note?.engine) ? m.note.engine : stored;
+    if (m.type === "note.choices") {
+      await savingLang;
+      const lang = m.chat ? (await chatLangs())[await chatKey(m.chat)] : void 0;
+      return reply({ lang, ownerLang, voice, engine: stored, hosted: elsewhere });
+    }
+    if (elsewhere) return reply({ ok: false, code: "hosted" });
+    const awake = setInterval(() => chrome.runtime.getPlatformInfo?.(), 20 * SECOND);
+    try {
+      const res = await fetch(NOTE_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...m.note, engine }) });
+      reply(await res.json());
+    } catch {
+      reply({ ok: false, code: "not_running" });
+    } finally {
+      clearInterval(awake);
+    }
+  });
+  return true;
+});
 
 // pilot/worker.js
 var setup = () => chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") });

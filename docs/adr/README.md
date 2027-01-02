@@ -22,3 +22,8 @@ The original [call plan](../CALL-ARCHITECTURE-PLAN.md) describes the Sarvam-firs
 6. Switch translation off to resume ordinary speech. Stop the gateway with Ctrl+C before changing deployments. A restart loses in-memory spending history.
 
 Record changes by adding a superseding decision with links to the relevant tests, observed failures and operational consequences. Include the runtime and model revision when a change affects output.
+
+## Browser pilot decisions
+
+- [006 · Browser credentials and call lifecycle](006-browser-pilot.md)
+- [007 · Access, capacity and release controls](007-access-release.md)
