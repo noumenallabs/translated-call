@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Call translation · Set up</title>
+<link rel="stylesheet" href="setup.css">
+<script type="module" src="setup.js"></script>
+</head><body>
+<header><img src="icon48.png" alt="" width="32" height="32"><h1>Call translation</h1></header>
+<main>
+<p id="status" role="status">Checking this browser…</p>
+<form id="activate" hidden>
+<label>Shop invitation<input id="invite" type="password" required autocomplete="off" maxlength="64"></label>
+<button>Activate this computer</button>
+</form>
+<form id="save" hidden>
+<label id="keyLabel" for="key">Sarvam API key</label>
+<input id="key" type="password" required autocomplete="off" maxlength="512">
+<button>Save on this computer</button>
+</form>
+<p id="error" role="alert"></p>
+<p>On a call, switch translation on only when everyone agrees: both voices and their words go to Sarvam, and your Sarvam account pays.</p>
+<p>Use only a browser profile that is yours alone. Anyone with access to it may recover your key.</p>
+<button class="secondary" id="forget" hidden>Forget Sarvam key</button>
+<button class="secondary" id="revoke" hidden>Deactivate and erase</button>
+<p><a href="https://dashboard.sarvam.ai/" target="_blank" rel="noreferrer">Manage Sarvam credit ↗</a> · <a id="privacy" target="_blank" rel="noreferrer">Privacy and help ↗</a></p>
+</main></body></html>

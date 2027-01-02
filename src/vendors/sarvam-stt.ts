@@ -9,7 +9,6 @@ export const DEFAULT_SARVAM_STT_WS_URL = "wss://api.sarvam.ai/speech-to-text-rea
 export const STT_SAMPLE_RATE = 16000;
 const BYTES_PER_SAMPLE = 2;
 const MAX_AUDIO_FRAME_BYTES = 16000; // 500ms at 16kHz mono linear16 (Sarvam cap)
-const ZERO_FRAME = Buffer.alloc(MAX_AUDIO_FRAME_BYTES);
 const DEFAULT_SOFT_FLUSH_MS = 6000;
 const DEFAULT_PAUSE_FLUSH_MS = 250;
 const DEFAULT_HARD_CAP_MS = 12000;
@@ -26,6 +25,11 @@ const HELD_MS = 1000;
 /** Speech sent for this long without a word back: the connection is dead, though nothing says so. */
 const DEFAULT_DEAF_MS = 5000;
 const SPEECH_RMS = 650;
+/** Sound below this is a quiet room: half of what counts as silence above, so that soft speech is well over it. A longer
+ *  stretch of it is not sent, as every second sent is charged for. */
+const QUIET_RMS = 150;
+/** Quiet kept back and sent when sound returns, so that the start of a word is not cut. */
+const PRE_ROLL_BYTES = (STT_SAMPLE_RATE / 2) * BYTES_PER_SAMPLE;
 /** More than this waiting to go out (about 5 s of sound): the internet here is too slow. */
 const SLOW_BYTES = 215_000;
 const SAY_SLOW_EVERY_MS = 10_000;
@@ -160,9 +164,12 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       let openedAt: number | null = null;
       let lastErrorCode = "";
       let idle = false;
-      // Keep enough exact digital silence for server endpointing, then avoid streaming a muted mic indefinitely.
-      let zeroBytesSent = 0;
-      const zeroTailBytes = Math.ceil((silenceDurationMs + 500) * STT_SAMPLE_RATE / 1000) * BYTES_PER_SAMPLE;
+      // Keep enough quiet for the server to find the end of the line, then stop sending until there is sound again.
+      let quietBytesSent = 0;
+      const quietTailBytes = Math.ceil((silenceDurationMs + 500) * STT_SAMPLE_RATE / 1000) * BYTES_PER_SAMPLE;
+      /** The last of the quiet that was not sent. */
+      const preRoll: Buffer[] = [];
+      let preRollBytes = 0;
       const finalIds = new Set<number>();
 
       // Long turns (SPEC 7.2): after 6s of speech a 250ms pause ends the turn, after 12s it ends anyway.
@@ -197,6 +204,17 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
         } catch {
           // not ours to read
         }
+      };
+
+      const holdBack = (data: Buffer) => {
+        preRoll.push(Buffer.from(data));
+        preRollBytes += data.length;
+        while (preRollBytes > PRE_ROLL_BYTES) preRollBytes -= preRoll.shift()!.length;
+      };
+
+      const dropPreRoll = () => {
+        preRoll.length = 0;
+        preRollBytes = 0;
       };
 
       const emit = (event: SttEvent) => {
@@ -469,19 +487,25 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
             if (!closed && speechActive) endTurn();
           }, AUDIO_GAP_MS);
           gapTimer.unref?.();
-          const allZero = buf.length <= ZERO_FRAME.length
-            ? buf.equals(ZERO_FRAME.subarray(0, buf.length))
-            : buf.every((byte) => byte === 0);
-          if (allZero) {
-            const remaining = Math.max(0, zeroTailBytes - zeroBytesSent);
-            buf = buf.subarray(0, remaining);
-            zeroBytesSent += buf.length;
+          const rms = precomputedRms ?? computeRms(buf);
+          const ts = now();
+          if (rms < QUIET_RMS) {
+            const room = Math.max(0, quietTailBytes - quietBytesSent);
+            const rest = buf.subarray(room);
+            buf = buf.subarray(0, room);
+            quietBytesSent += buf.length;
+            // Exact digital silence, as of a muted microphone, holds no start of a word.
+            if (rest.length) rms === 0 ? dropPreRoll() : holdBack(rest);
             if (!buf.length) return;
           } else {
-            zeroBytesSent = 0;
+            quietBytesSent = 0;
+            for (const held of preRoll) {
+              pushReplayBuffer(held, ts);
+              if (ws) sendSound(ws, held);
+            }
+            dropPreRoll();
           }
 
-          const ts = now();
           pushReplayBuffer(buf, ts);
 
           if (ws && ws.readyState === 1) {
@@ -492,7 +516,6 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           }
 
           // Track continuous speech duration locally (SPEC 7.2).
-          const rms = precomputedRms !== undefined && !allZero ? precomputedRms : allZero ? 0 : computeRms(buf);
           const isSilent = rms < silenceRmsThreshold;
           if (rms >= SPEECH_RMS && ws?.readyState === 1) {
             if ((ws.bufferedAmount ?? 0) > SLOW_BYTES) {

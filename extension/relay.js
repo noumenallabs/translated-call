@@ -1,7 +1,7 @@
 // Passes messages between page.js and background.js, and puts the popup where the call shows.
 
 (() => {
-  const FROM_PAGE = new Set(['call', 'audio', 'level', 'voice-end', 'debug', 'mic-quiet']);
+  const FROM_PAGE = new Set(['call', 'audio', 'level', 'voice-end', 'voice-lost', 'debug', 'mic-quiet']);
   const RETRY_MS = 500;
   const DOWN_MS = 2000; // without the extension's worker for this long, the owner's own voice comes back
   const LOOK_MS = 400;
@@ -52,6 +52,10 @@
           id: data.id ?? null,
           ...(typeof data.muted === 'boolean' && { muted: data.muted }),
           ...(typeof data.raw === 'boolean' && { raw: data.raw }),
+          ...(typeof data.stuck === 'boolean' && { stuck: data.stuck }),
+          ...(data.peer && typeof data.peer === 'object' && typeof data.peer.id === 'string' && data.peer.id.length <= 200 && {
+            peer: { id: data.peer.id, name: String(data.peer.name ?? '').slice(0, 200), group: data.peer.group === true, video: data.peer.video === true },
+          }),
         };
       }
       case 'audio':
@@ -70,6 +74,8 @@
       case 'mic-quiet':
         if (typeof data.quiet !== 'boolean') return null;
         return { type: /** @type {const} */ ('mic-quiet'), quiet: data.quiet };
+      case 'voice-lost':
+        return { type: /** @type {const} */ ('voice-lost') };
       case 'debug':
         if (!data.stats || typeof data.stats !== 'object' || Array.isArray(data.stats)) return null;
         return { type: /** @type {const} */ ('debug'), stats: data.stats };
@@ -151,7 +157,7 @@
     ownVoiceBack();
     if (state.call) {
       if (state.on) toPage({ type: 'tick', kind: 'alert' });
-      state = { ...state, on: false, status: 'off', problem: 'Stopped. Reload the tab later', lines: [] };
+      state = { ...state, on: false, status: 'off', problem: 'Reload WhatsApp after this call', final: true, lines: [] };
       return show();
     }
     leave();
@@ -188,7 +194,8 @@
       follow([]);
     }
     if (doc?.documentElement && !view) {
-      const popup = TcPopup.mount(doc, { onSet: choose });
+      // Only in the tab does the conversation sit beside the chats, and take their light or dark.
+      const popup = TcPopup.mount(doc, { onSet: choose, themed: kind === 'tab' && doc === document });
       const listeners = new AbortController();
       const { signal } = listeners;
       view = { doc, popup, since: Date.now(), listeners };

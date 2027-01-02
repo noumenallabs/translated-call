@@ -457,7 +457,7 @@ describe("extension background.js silent-call and malformed-frame fixes", () => 
       await sleep(10);
       for (const fn of listeners) fn({ type: "window", kind: "tab" });
       for (const fn of listeners) fn({ type: "call", state: "connected", id: "call-1", muted: false });
-      for (const fn of listeners) fn({ type: "set", on: true });
+      for (const fn of listeners) fn({ type: "set", customerLang: "hi", on: true });
       for (let i = 0; i < 100 && !received.some((m) => m.type === "state" && m.status === "live"); i++) await sleep(10);
 
       // Malformed server JSON and malformed page base64 audio must not crash the worker.

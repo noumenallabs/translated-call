@@ -145,7 +145,8 @@ export function whatsApp({ module, CUSTOMER }) {
   }
 
   const calls = Object.assign(new Emitter(), { isInConnectedCall: false, pendingOutgoingCall: null });
-  if (module) setTimeout(() => { window.require = (name) => (name === 'WAWebCallCollection' ? calls : null); }, 300);
+  if (module) setTimeout(() => { window.require = (name) => (name === 'WAWebCallCollection' ? calls
+    : name === 'WAWebCollections' ? { Chat: { get: (jid) => wa.chats[jid] } } : null); }, 300);
 
   // Everything that reaches a speaker is also recorded. page.js never sees this.
   const connect = AudioNode.prototype.connect;
@@ -174,10 +175,10 @@ export function whatsApp({ module, CUSTOMER }) {
   }
 
   window.wa = {
-    calls, said: [], customer: [], owner: [], real: [], opened: 0,
+    calls, chats: {}, said: [], customer: [], owner: [], real: [], opened: 0,
     constraints: { video: false, audio: { sampleRate: 16000, channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } },
-    setCall(id, state = 6, muted = false) {
-      const call = Object.assign(new Emitter(), { id, selfMicMuted: muted, state, getState() { return this.state; } });
+    setCall(id, state = 6, muted = false, who = {}) {
+      const call = Object.assign(new Emitter(), { id, selfMicMuted: muted, state, getState() { return this.state; }, ...who });
       calls.activeCall = call;
       calls.trigger('change:activeCall', call);
       wa.setState(state);

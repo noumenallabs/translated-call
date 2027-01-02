@@ -1,0 +1,57 @@
+name: Deploy production
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node control/deploy-guard.mjs production
+        env:
+          GH_ENV_GUARD_TOKEN: ${{ secrets.GH_ENV_GUARD_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+  deploy:
+    needs: guard
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Build and deploy production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+          ACCESS_EMAIL_ALLOWLIST: ${{ vars.ACCESS_EMAIL_ALLOWLIST }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+          CONTROL_ORIGIN: ${{ vars.CONTROL_ORIGIN }}
+        run: |
+          set -eu
+          trap 'rm -f control/wrangler.deploy.toml' EXIT
+          node control/deploy-config.mjs production
+          npm run package:pilot -- production
+          npx wrangler d1 migrations apply translated-call-production --remote --env production --config control/wrangler.deploy.toml
+          npx wrangler deploy --env production --config control/wrangler.deploy.toml
+          node control/deploy-smoke.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pilot-production
+          path: dist/production.zip
+          if-no-files-found: error
+          retention-days: 30

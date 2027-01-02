@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,7 +7,9 @@ import { decodeAudioFrame, measurePcm16, type DecodedAudioFrame } from "./audio-
 import type { ComputerReport } from "./computer.ts";
 import { sarvamTranslators } from "./candidates/sarvam.ts";
 import { loadEnginesConfig, loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
-import { CUSTOMER_LANGS, greetingFor } from "./languages.ts";
+import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
+import { createLocalNotes } from "./local-notes.ts";
+import { handleNote, MAX_NOTE_BYTES, NoteSchema, type NoteResult } from "./note.ts";
 import { PREMIUM_MODEL } from "./engine-policy.ts";
 import { ClientMessageSchema, SARVAM_MODEL, type ClientMessage, type ServerEvent } from "./protocol.ts";
 import { CallRegistry, CallSession } from "./session.ts";
@@ -15,6 +17,7 @@ import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } f
 import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
 import type { SttEvent, SttProvider, TranslatorService, TtsProvider } from "./vendors/types.ts";
+import { createSarvamTranscriber, type Transcriber } from "./vendors/sarvam-file-stt.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { withLocalPhrases } from "./vendors/local-phrases.ts";
 import { createSarvamTtsProvider, DEFAULT_TTS_MODEL } from "./vendors/sarvam-tts.ts";
@@ -67,8 +70,9 @@ function writeDebug(metricsDir: string, stats: Record<string, unknown>): void {
   try {
     const dir = metricsDir || ".";
     const file = join(dir, "debug.jsonl");
-    // WhatsApp's own id for the call could lead back to it, and nothing here needs it.
-    const call = stats.call && typeof stats.call === "object" ? { ...stats.call, id: undefined } : undefined;
+    // WhatsApp's own id for the call could lead back to it, and who it is with is their name and number. Nothing here
+    // needs either, and an extension that sends them is not to be trusted to have left them out.
+    const call = stats.call && typeof stats.call === "object" ? { ...stats.call, id: undefined, peer: undefined } : undefined;
     const line = JSON.stringify({ ts: new Date().toISOString(), ...stats, call }) + "\n";
     if (Buffer.byteLength(line) > DEBUG_LINE_BYTES) return;
     mkdirSync(dir, { recursive: true });
@@ -90,6 +94,8 @@ export type VendorBundle = {
   tts: TtsProvider;
   translator: TranslatorService;
   live?: LiveTranslator;
+  /** Speech to text for voice messages. Without it they can't be translated. */
+  transcribe?: Transcriber;
   /** False when stt and translator are absent and only `live` translates. */
   pipeline?: boolean;
   tiers?: boolean;
@@ -148,6 +154,7 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
     return {
       stt: mock.stt,
       tts: mock.tts,
+      transcribe: async ({ direction }) => (direction === "stylist" ? "Yes, we have it in green." : "इसकी कीमत कितनी है?"),
       translator: createTranslator({
         primary: mock.primaryTranslator,
         fallback: mock.fallbackTranslator,
@@ -186,6 +193,7 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
   // Choosing Sarvam means Sarvam does every step, whatever other keys are set.
   return {
     stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey, plan: config.sarvamPlan }),
+    transcribe: createSarvamTranscriber({ apiKey: config.sarvamApiKey }),
     tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey, plan: config.sarvamPlan }),
     live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],
@@ -206,6 +214,11 @@ function safeSendWs(ws: WebSocket, event: ServerEvent): void {
   }
 }
 
+/** The Python that `npm run setup:local` sets up. */
+function localPython(): string {
+  return process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python";
+}
+
 export function createGatewayServer(opts: GatewayServerOptions = {}): GatewayServerHandle {
   const config = opts.config ?? loadConfig();
   const { hosted } = opts;
@@ -217,10 +230,45 @@ export function createGatewayServer(opts: GatewayServerOptions = {}): GatewaySer
     own.tts = withLocalPhrases(own.tts, "cache/local-phrases", approved);
   }
 
+  // Voice messages worked out on this computer. Nothing is loaded until one asks for it.
+  const localNotes = createLocalNotes(process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || localPython());
+
   const activeCallSessions = new Set<CallSession>();
   const activeSockets = new Set<WebSocket>();
 
+  /** A voice message from our extension. Only on the owner's computer: a hosted server has no way to take one yet. */
+  async function note(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const type = { "Content-Type": "application/json; charset=utf-8" };
+    const answer = (status: number, body: NoteResult) => {
+      if (!res.headersSent) res.writeHead(status, type);
+      res.end(JSON.stringify(body));
+    };
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      // Read to the end all the same, or the answer is lost with the connection.
+      if (size <= MAX_NOTE_BYTES) chunks.push(chunk);
+    }
+    if (size > MAX_NOTE_BYTES) return answer(413, { ok: false, code: "too_long" });
+    let parsed;
+    try {
+      parsed = NoteSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    } catch {
+      return answer(400, { ok: false, code: "failed" });
+    }
+    if (!parsed.success) return answer(400, { ok: false, code: "failed" });
+    // Sent ahead: Chrome stops an extension worker that waits over 30 s for the start of an answer.
+    res.writeHead(200, type);
+    res.flushHeaders();
+    answer(200, await handleNote(parsed.data, own!, config.store, localNotes));
+  }
+
   const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/note") {
+      if (!own || !isOurExtension(req)) return void res.writeHead(403).end();
+      return void note(req, res).catch(() => res.destroy());
+    }
     const found = req.method === "GET" && req.url === "/";
     res.writeHead(found ? 200 : 404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end(found ? RUNNING : "Not found\n");
@@ -415,6 +463,7 @@ export function createGatewayServer(opts: GatewayServerOptions = {}): GatewaySer
         });
       }),
     close: async () => {
+      localNotes.close();
       for (const s of activeCallSessions) {
         await s.dispose();
       }
@@ -447,10 +496,9 @@ async function main(): Promise<void> {
   const local = hybrid
     ? await (async () => {
         if (!config.sarvamApiKey) throw Error("SARVAM_API_KEY is required for local calls.");
-        const defaultPython = process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python";
         return (await import("./hybrid.ts")).hybridVendors(
           config.localModelsDir || "cache/hybrid",
-          config.localPython || defaultPython,
+          config.localPython || localPython(),
           createSarvamTtsProvider({ apiKey: config.sarvamApiKey, plan: config.sarvamPlan }),
           config.translatorTimeoutMs,
           config.localPhraseIds,

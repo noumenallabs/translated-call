@@ -35,7 +35,9 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 
 ## Rules that must hold
 
-1. Every call starts with translation off; the owner switches it on for a customer. On: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
+1. Every call starts with translation off; the owner switches it on for a customer. Nothing is translated until the
+   customer's language is known: it is the one last chosen for their chat, or the owner is asked. A language is never
+   carried from one person to another. For a group, or where WhatsApp doesn't say who is on the call, it is asked each time. On: the customer hears only the translated voice, never the owner's own. Off: they hear the owner as in a normal call.
    Coming back to a call that was being
    translated, after a second one, it says so ("Translation is off. Switch it on") with the alert sound.
 2. Off means off: no audio leaves the browser, and the server session for the call is ended.
@@ -47,9 +49,10 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
 5. If translation breaks (server gone or crashing, extension reloaded, a microphone we can't switch), the owner's
    own voice comes back after about 4 to 6 seconds at most and the popup says so. Never a silent call. It comes back by itself
    when the translator works again; after a lasting failure the switch turns off and the owner can switch it on again.
-6. No text, names or audio are stored or logged. Only the two languages, the owner's voice and whether subtitles
-   are shown are remembered (`chrome.storage.local`).
-   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, on/off and whether the backup translator is on, in case Chrome restarts the worker.
+6. No text, names, numbers or audio are stored or logged; who a call is with is left out of the diagnostics. Only the owner's language and voice, whether subtitles are shown and each
+   chat's language are remembered (`chrome.storage.local`; a chat is kept as a hash of its id).
+   While a call lasts, `chrome.storage.session` (memory only) holds its id, the server's id for it, the customer's
+   language, on/off and whether the backup translator is on, in case Chrome restarts the worker.
 7. Outside calls nothing is captured, and WhatsApp works as if the extension were not there.
 8. Sarvam only: a line that ends unfinished (on a bare number, a comma or a word like "and") waits 0.9 s for the rest,
    longer while the speaker goes on (`src/line.ts`). The pieces are put together as heard.
@@ -73,13 +76,53 @@ page.js  <-- window.postMessage --> relay.js <-- port --> background.js <-- WebS
    have heard it from us. A longer line in English that shares half its words with what the owner just said counts too. A single
    word, such as "hello", can still slip through.
 
+## Voice messages
+
+Translating WhatsApp voice messages is separate from calls, and nothing in it runs until the owner presses a button.
+
+| File | Job |
+|---|---|
+| `extension/notes-page.js` | Page world. Says which messages are voice messages, hands over their sound, and sends a reply with WhatsApp's own code, as Ogg Opus. |
+| `extension/notes.js` | Isolated world. The Translate button, the card under a message, and the reply: record, check, Send. Closed shadow roots. |
+| `src/note.ts` | `POST /note` on the translator: speech to text (in pieces), translation, and the voice when asked. |
+| `src/local-notes.ts` | The same work on this computer, for the two choices below. Models load at the first message that needs them. |
+
+- Each chat has its own customer language, asked for the first time and changed from "Translated from …" on a translation or the arrow beside the reply button. The call popup's language is
+  never carried into a chat: nothing is preselected for a chat that has none. It is kept by a SHA-256 fingerprint of the
+  chat's id (`noteLangs` in the extension's storage).
+- A reply is sent only by pressing Send, only into the chat it was recorded for, and never offered again after a failed send.
+- Voice replies are for one person, not groups. Voice messages need the translator on this computer: a hosted translator takes
+  calls only.
+- "Voice messages use", in the reply sheet, is remembered for both directions. **Sarvam** is the default and needs the key.
+  **This computer** listens and speaks here and has Sarvam translate. **Fully offline (experimental)** does all three here and
+  needs no key. The last two need `npm run setup:local` and `npm run setup:voices` ([HYBRID.md](HYBRID.md#voice-messages)).
+  Neither ever falls back to Sarvam for the part that was to happen here. Calls are not affected.
+- The preview shows the words heard from the owner's recording, then what the customer will hear, then that translated back.
+  Read the first to catch a mishearing and the last to catch a wrong translation.
+- No audio or words are stored or logged. They stay in the tab's memory until it is reloaded. Their cost is not shown.
+- The WhatsApp modules used (`WAWebCollections`, `WAWebDownloadManager`, `WAWebMediaOpaqueData`, `WAWebPrepRawMedia`) and the
+  `data-id` of a chat row were read from WhatsApp Web's code on 28 December 2026. They can change with any WhatsApp update.
+
+## The extension-only edition
+
+`pilot/` packages this extension for shops with no program to install (`BROWSER-PILOT.md`). `page.js`, `relay.js`, `popup.js` and `background.js` are the same files. Voice messages are left out: they need the program. In place of the WebSocket, `background.js` uses `pilot/gateway.ts`: the server's `CallSession` and Sarvam vendors, bundled into the service worker. A change to any of them reaches both editions, so `CallSession` and what it imports must keep working without Node. `npm run check:pilot` shows that it does.
+
+## When the browser pauses our audio
+
+The owner's voice reaches WhatsApp through the extension's `AudioContext`, with translation on or off. While the browser
+has it paused, the customer hears nothing. `page.js` starts it again at once and drops the translations that were waiting
+for the customer, so none is played late, and the popup says a line may be lost. If it won't start within 2 seconds the
+popup says to end the call and call again. This is an exception to rule 5: the owner's voice can't be moved to the real
+microphone during a call.
+
 ## Messages: page.js <-> relay.js (`window.postMessage` on the page's own origin)
 
 From the page, `{ __tc: 'page', type, ... }`:
 
 | type | fields | meaning |
 |---|---|---|
-| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed) | sent on every change and in answer to `hello` |
+| `call` | `state: 'none' \| 'ringing' \| 'connected'`, `id: string \| null`, `peer?: { id, name, group, video }` (from `activeCall.peerJid` and its chat), `muted: boolean`, `raw: boolean` (WhatsApp has the real microphone, because our mix failed), `stuck: boolean` (the browser paused our audio and it won't start, so the customer can't hear the owner) | sent on every change and in answer to `hello` |
+| `voice-lost` | | a translation for the customer was dropped because the browser paused our audio |
 | `debug` | `stats`: counts and levels, and `muteRead`: `whatsapp`, `unreadable` or `guess` | every 2 s during a call, for `metrics/debug.jsonl`; `call.muted` in it says what was read |
 | `audio` | `from: 'owner' \| 'customer'`, `pcm: base64` (16 kHz mono PCM16) | only while connected and translation is on; owner frames not while muted (also while a translation plays: the server drops echoes) |
 | `level` | `value: 0..1`, `who?: 'owner' \| 'customer'` | loudest of all voices, about 15 a second while connected; `who` is the louder person, when one is loud enough to be speaking |
@@ -103,7 +146,7 @@ and the popup's choices as `{ type: 'set', on?, customerLang?, ownerLang?, voice
 
 | type | fields |
 |---|---|
-| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `customerLang`, `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `backup: boolean`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the call's lines, at most 200, empty when subtitles are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
+| `state` | `call: boolean`, `on: boolean`, `status: 'off' \| 'connecting' \| 'live'`, `problem: string \| null`, `final` (another try can't fix it), `person` (their name, or empty), `known` (their chat is known), `video`, `ringing`, `askOwn`, `customerLang` (null until chosen), `ownerLang`, `voice` (`female` or `male`, sent in `call.start` as `stylistGender`), `model` (sent to the translator in `call.start`; it wins over `GEMINI_LIVE_MODEL`), `backup: boolean`, `popout: boolean` (a pop-out window is open), `unavailable?: string[]` (customer languages the keys given can't do), `noKey?: string[]` (models the keys given can't run), `captions: boolean`, `lines: []` (the call's lines, at most 200, empty when subtitles are off), `cost: { inr, usd } \| null` (what the call has cost so far) |
 | `level` | `value`, `who?` |
 
 `on` is what the owner chose. `status` and `problem` say what is really happening.
@@ -124,10 +167,12 @@ It draws in a shadow root in `doc`, so WhatsApp's styles and ours can't mix.
 
 ## Subtitles
 
-The CC button on the popup shows or hides the last 3 lines of the call, as bubbles over the card. The button beside it opens the whole
-conversation down the right side, where the window is at least 700 pixels wide and the call's buttons are at least 320 from its
-top; the card becomes its header, and the panel stops above the buttons. A menu or dialog of WhatsApp's there puts it away until it closes. A customer's line is the translation, with what
-was heard under it. The owner's line is what was heard, with "Customer hears" under it: the server translates what it spoke
+The CC button on the popup shows or hides the last 3 lines of the call, as bubbles over the card. On a video call they
+start hidden and show only the latest line, so as not to cover what is being shown. "Whole conversation", on the
+subtitles, opens it down the right side, where the window is at least 700 pixels wide and the call's buttons are at least
+320 from its top; the card becomes its header, and the panel stops above the buttons. A menu or dialog of WhatsApp's there
+puts it away until it closes. A customer's line is the translation, with what
+was heard under it. The owner's line is what was heard, with "Means" under it: the server translates what it spoke
 back into the owner's language (`turn.back`), one more text translation per line, only while subtitles are on. It uses the
 text translator even when a Gemini model does the voices, so with a Sarvam key that text goes to Sarvam. If it can't be
 translated back (for example with only a Gemini key), the line shows what was spoken as it is. A line shows once it is
@@ -141,6 +186,8 @@ over the extension's own port, never to the page, and are drawn in a closed shad
 Each service says what it charged as it happens (`onCost`), at the prices in `src/prices.ts`, and the session adds it up per call,
 across reconnects and changes of language or model (`cost`, with the total so far). Rupees and dollars are never turned into each other.
 
+- Sarvam listening is charged by the second of sound sent, so a quiet stretch is not sent (`src/vendors/sarvam-stt.ts`): after
+  1.1 s below an RMS of 150 (16-bit samples) sending stops, and the last 0.5 s before the next sound goes first.
 - Sarvam: seconds of sound sent on each connection, corrected at its end to the `audio_duration_s` that Sarvam says it charges for
   (a connection that breaks off never says); the tokens in the chat model's reply; characters for Mayura and the voice, at the price
   of the voice model in use. `SARVAM_PLAN` sets the plan. Finding the language itself adds nothing: an older FAQ says 10%, the price

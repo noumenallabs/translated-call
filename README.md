@@ -1,5 +1,7 @@
 # translated-call
 
+**Extension-only pilot** · See the [BYOK operator and distribution guide](docs/BROWSER-PILOT.md). The instructions below describe the separate desktop edition.
+
 Translates WhatsApp calls inside WhatsApp Web. A shop owner starts a normal call; a small popup on the call shows that translation is on,
 with a switch and a language list. The customer hears the owner in their own language and needs nothing but WhatsApp.
 

@@ -22,7 +22,7 @@ export type LocalWorkerOptions = {
 // One outstanding job per worker. Cancelled queued work never reaches the model.
 // Unexpected post-startup crashes/timeouts restart cleanly up to `maxRestarts` times.
 export function localWorker(
-  kind: "recognition" | "translation",
+  kind: "recognition" | "translation" | "voice",
   root: string,
   python: string,
   opts: LocalWorkerOptions = {},
@@ -272,6 +272,7 @@ export function localWorker(
     started,
     request,
     close,
+    stopped: () => closed,
     usage: () => usage,
     lastMs: () => lastMs,
   };

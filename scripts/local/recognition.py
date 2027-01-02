@@ -158,6 +158,12 @@ streams = {}
 
 
 def handle(msg):
+    if msg["op"] == "file":
+        # A whole recording, already cut into pieces no longer than a turn on a call.
+        audio = np.frombuffer(base64.b64decode(msg["pcm"], validate=True), dtype="<i2").astype(np.float32) / 32768
+        if len(audio) > 20 * 16000:
+            raise ValueError("Piece exceeds 20 s")
+        return recognize(audio, "or" if msg["lang"] == "od" else msg["lang"])["text"]
     key = msg["stream"]
     if msg["op"] == "open":
         if key not in streams and len(streams) >= 8:

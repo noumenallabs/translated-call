@@ -55,7 +55,9 @@ class Relay {
       setTimeout(() => this.send({ type: "voice-end", to: m.to, id: m.id }), 5);
     }
   }
+  /** Nothing is translated until the customer's language is said: where none is shown, the popup asks. Hindi here. */
   send(m: Msg) {
+    if (m.type === "set" && m.on === true && !this.last("state")?.customerLang) m = { customerLang: "hi", ...m };
     for (const fn of this.toWorker) fn(m);
   }
   call(state: string, id: string | null = "call-1") {
@@ -158,6 +160,8 @@ function startWorker(port: () => number, storage = noStorage(), hostedServer?: s
     },
     WebSocket: ExtensionWebSocket,
     atob: globalThis.atob,
+    crypto,
+    TextEncoder,
     setTimeout: schedule(setTimeout),
     setInterval: schedule(setInterval),
     clearTimeout: clear,
@@ -274,6 +278,8 @@ it("keeps its language codes, and the names in popup.js, equal to src/languages.
     assert.deepEqual(plain(list(SOURCE, name)), codes);
     assert.deepEqual(plain(list(popup, name)), codes.map((c) => [c, LANG_NAME[c]]));
   }
+  const notes = readFileSync("extension/notes.js", "utf8");
+  assert.deepEqual(plain(list(notes, "CUSTOMER")), CUSTOMER_LANGS);
 });
 
 it("plays each side's words to the other side only", async () => {
@@ -326,7 +332,7 @@ it("greets in a new customer language, once each, and not for a new owner langua
   await until(() => worker.count("call.greeting_done") === 4, "back to Hindi");
   assert.equal(tab.greetings().length, 0);
   assert.deepEqual(sessions(), ["hi-en", "hi-te", "ta-te", "hi-te"]);
-  assert.deepEqual(worker.storage.local, { customerLang: "hi", ownerLang: "te", voice: "female" }, "no model is stored");
+  assert.deepEqual(worker.storage.local, { ownerLang: "te", voice: "female" }, "no model is stored, and no language for a person not known");
 
   tab.send({ type: "set", customerLang: "klingon" });
   await sleep(50);
@@ -370,7 +376,7 @@ it("switches to the backup translator for this call only", async () => {
   assert.equal(models().at(-1), "gemini-live-1");
   tab.send({ type: "call", state: "none", id: null, muted: false });
   tab.send({ type: "call", state: "connected", id: "next", muted: false });
-  tab.send({ type: "set", on: true });
+  tab.send({ type: "set", customerLang: "hi", on: true });
   await until(() => models().length === 5, "the next call");
   assert.equal(models().at(-1), "sarvam");
 });
@@ -391,7 +397,7 @@ it("gives the owner's voice back when the server isn't running, and translates o
   const tab = worker.open();
   tab.call("connected");
   await until(() => tab.last("translate")?.on, "translate on");
-  await until(() => tab.last("state")!.problem === "Translator isn't running", "problem");
+  await until(() => tab.last("state")!.problem === "Translator isn't running. The customer hears your own voice. Trying again", "problem");
   assert.equal(tab.last("translate")!.on, false);
   assert.deepEqual([tab.last("state")!.on, tab.last("state")!.status], [true, "off"]);
   assert.equal(tab.sinceOn("translate").length, 2, "no flapping");
@@ -463,7 +469,7 @@ it("gives the voice back when the server stays away mid-call", async () => {
   const server = await startServer();
   const { tab } = await startCall(server);
   await server.stop();
-  await until(() => tab.last("state")!.problem === "Translator isn't running", "problem");
+  await until(() => tab.last("state")!.problem === "Translator isn't running. The customer hears your own voice. Trying again", "problem");
   assert.equal(tab.last("translate")!.on, false);
 });
 
@@ -474,7 +480,7 @@ it("picks the call up after Chrome restarts the worker, without greeting again",
   await until(() => worker.storage.session.call?.serverId, "the server's id for the call");
   worker.kill();
   assert.deepEqual(worker.storage.session, {
-    call: { id: "call-1", on: true, serverId: worker.storage.session.call.serverId },
+    call: { id: "call-1", on: true, lang: "hi", serverId: worker.storage.session.call.serverId },
   });
 
   const next = startWorker(server.port, worker.storage);
@@ -581,7 +587,7 @@ it("gives the voice back after three lines in a row that didn't reach the custom
   assert.equal(tab.last("translate")!.on, false);
 });
 
-for (const [status, says] of [[402, "Sarvam credit is used up"], [403, "Check your Sarvam key"]] as const) {
+for (const [status, says] of [[402, "Translation credit is used up. Tell whoever set this up"], [403, "The translation key doesn't work. Tell whoever set this up"]] as const) {
   it(`gives the voice back and says "${says}" on a ${status}`, async () => {
     const server = await startServer(() => ({
       tts: {
@@ -717,7 +723,7 @@ it("gives the voice back when the server keeps crashing", async () => {
       await server.start();
     }
   })();
-  await until(() => tab.last("state")!.problem === "Translator isn't running", "problem");
+  await until(() => tab.last("state")!.problem === "Translator isn't running. The customer hears your own voice. Trying again", "problem");
   assert.equal(tab.last("translate")!.on, false);
   const told = tab.of("translate").length;
   await sleep(600);
@@ -757,6 +763,24 @@ it("says so when WhatsApp has a microphone we can't switch", async () => {
   assert.deepEqual([tab.last("state")!.status, tab.last("state")!.problem], ["off", "Can't use this microphone"]);
   tab.call("connected");
   await until(() => tab.last("translate")!.on, "translating again");
+});
+
+it("tells the owner when paused sound loses a line or leaves them silent, also with translation off", async () => {
+  const server = await startServer();
+  const { tab } = await startCall(server);
+  const alerts = () => tab.of("tick").filter((m) => m.kind === "alert").length;
+  const before = alerts();
+  tab.send({ type: "voice-lost" });
+  tab.send({ type: "voice-lost" });
+  await until(() => tab.last("state")!.problem === "Sound paused. A line may be lost", "the note");
+  assert.equal(alerts(), before + 1, "one sound for one pause");
+
+  tab.send({ type: "set", on: false });
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false, raw: false, stuck: true });
+  await until(() => tab.last("state")!.problem === "Your mic stopped. End the call and call again", "the warning");
+  assert.equal(alerts(), before + 2);
+  tab.send({ type: "call", state: "connected", id: "call-1", muted: false, raw: false, stuck: false });
+  await until(() => tab.last("state")!.problem === null, "gone once it works");
 });
 
 it("gives a second drop the same patience as the first", async () => {
@@ -878,11 +902,11 @@ it("says translation is off on a call that comes back after a second one", async
   assert.equal(tab.of("tick").length, before, "a new call is off without a word");
   tab.call("none", null);
   tab.call("connected", "call-1");
-  await until(() => tab.last("state")!.problem === "Translation is off. Switch it on", "notice");
+  await until(() => tab.last("state")!.problem === "Translation is off. Tap Translate", "notice");
   assert.equal(tab.last("translate")!.on, false);
   assert.equal(tab.of("tick").length, before + 1);
   tab.send({ type: "set", on: true });
-  await until(() => tab.last("state")!.problem !== "Translation is off. Switch it on" && tab.last("translate")!.on, "on again");
+  await until(() => tab.last("state")!.problem !== "Translation is off. Tap Translate" && tab.last("translate")!.on, "on again");
 });
 
 it("says nothing on coming back to a call the owner had switched off", async () => {
@@ -1063,4 +1087,52 @@ it("advertises tiers and blocks a competing desktop call before opening workers"
   await until(() => liveModels.length === 2, "Premium opened");
   assert.deepEqual(liveModels, ["gemini-live-1", "gemini-live-1"]);
   assert.equal(server.opened(), 2);
+});
+
+const asha = { id: "919800000001@c.us", name: "Asha", group: false, video: false };
+const withPeer = (peer: Msg, id: string) => ({ type: "call", state: "connected", id, muted: false, peer });
+
+it("asks each person's language once, and never carries one over to someone else", async () => {
+  const server = await startServer();
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  tab.autoOn = false;
+  tab.send(withPeer(asha, "a"));
+  await until(() => tab.last("state")?.person === "Asha", "who it is");
+  assert.deepEqual([tab.last("state")!.customerLang, tab.last("state")!.askOwn], [null, true]);
+  // Without a language nothing is switched on.
+  for (const fn of tab.toWorker) fn({ type: "set", on: true });
+  await sleep(50);
+  assert.deepEqual([tab.last("state")!.on, worker.sockets.size], [false, 0]);
+
+  tab.send({ type: "set", customerLang: "ta", on: true });
+  await until(() => worker.count("call.greeting_done"), "translating");
+  assert.equal(Object.values(worker.storage.local.noteLangs)[0], "ta");
+  assert.equal(worker.storage.local.ownerLang, "en", "not asked again");
+  assert.equal(JSON.stringify(worker.storage.local).includes("9198"), false, "the number itself is not kept");
+
+  tab.send(withPeer({ ...asha, id: "919800000002@c.us", name: "+91 98000 00002" }, "b"));
+  await until(() => tab.last("state")!.customerLang === null && !tab.last("state")!.on, "someone else is asked");
+  assert.equal(tab.last("state")!.person, "", "a bare number is no name");
+
+  tab.send(withPeer(asha, "c"));
+  await until(() => tab.last("state")!.customerLang === "ta", "remembered");
+  assert.equal(tab.last("state")!.on, false, "and still starts off");
+});
+
+it("remembers nothing for a group, and keeps subtitles off a video call until asked", async () => {
+  const server = await startServer();
+  const worker = startWorker(server.port);
+  const tab = worker.open();
+  tab.autoOn = false;
+  tab.send(withPeer({ id: "1@g.us", name: "Family", group: true, video: true }, "g"));
+  await until(() => tab.last("state")?.video, "a video call");
+  assert.deepEqual([tab.last("state")!.captions, tab.last("state")!.person, tab.last("state")!.known], [false, "", false]);
+  tab.send({ type: "set", customerLang: "hi", on: true });
+  await until(() => worker.count("call.greeting_done"), "translating");
+  assert.equal(worker.sent.find((m) => m.type === "call.start")!.captions, false);
+  tab.send({ type: "set", captions: true });
+  await until(() => tab.last("state")!.captions, "shown");
+  assert.equal(worker.storage.local.noteLangs, undefined);
+  assert.equal(worker.storage.local.captions, undefined, "the choice for voice calls is untouched");
 });
