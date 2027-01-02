@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, it } from "node:test";
 import vm from "node:vm";
 import WebSocket from "ws";
+import { decodeAudioFrame } from "../src/audio-frame.ts";
 import { loadConfig } from "../src/config.ts";
 import { CUSTOMER_LANGS, OWNER_LANGS } from "../src/languages.ts";
 import { createGatewayServer, EXTENSION_ORIGIN, type GatewayServerHandle, type VendorBundle } from "../src/server.ts";
@@ -114,8 +115,21 @@ function startWorker(port: () => number, storage = noStorage(), hostedServer?: s
       super(`ws://127.0.0.1:${port()}/ws`, { headers: { Origin: EXTENSION_ORIGIN } });
       sockets.add(this);
     }
-    override send(data: string) {
-      sent.push(JSON.parse(data) as Msg);
+    override send(data: string | Uint8Array) {
+      if (typeof data === "string") {
+        sent.push(JSON.parse(data) as Msg);
+      } else {
+        const frame = decodeAudioFrame(data);
+        if (frame) {
+          sent.push({
+            type: "audio.chunk",
+            direction: frame.direction,
+            seq: frame.seq,
+            sampleRate: frame.sampleRate,
+            pcmBase64: frame.pcm.toString("base64"),
+          });
+        }
+      }
       super.send(data);
     }
   }
@@ -143,6 +157,7 @@ function startWorker(port: () => number, storage = noStorage(), hostedServer?: s
       storage: { local: area(storage.local), session: area(storage.session), onChanged: { addListener: (fn: typeof changeStorage) => { changeStorage = fn; if (changeOnStart) fn({ hosted: { newValue: null } }, "local"); } } },
     },
     WebSocket: ExtensionWebSocket,
+    atob: globalThis.atob,
     setTimeout: schedule(setTimeout),
     setInterval: schedule(setInterval),
     clearTimeout: clear,

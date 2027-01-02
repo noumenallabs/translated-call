@@ -2,10 +2,14 @@
 // access key. Keys and provider keys are never in it: a client's Sarvam key is named by the environment variable
 // that holds it.
 
-import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { SARVAM_PLANS } from "../prices.ts";
+
+/** A full usage file becomes `usage.old.jsonl`, in place of the one before it. */
+export const USAGE_FILE_BYTES = 20_000_000;
 
 const ClientSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]{1,40}$/),
@@ -15,6 +19,8 @@ const ClientSchema = z.object({
   endsOn: z.iso.date().optional(),
   /** Environment variable holding the client's own Sarvam key. Without it, ours is used. */
   sarvamKeyEnv: z.string().regex(/^[A-Z][A-Z0-9_]*$/).optional(),
+  /** Optional Sarvam plan for this client's account (for cost display). */
+  sarvamPlan: z.enum(SARVAM_PLANS).optional(),
   /** Gemini runs on our key, so a client gets it only when this says so. */
   gemini: z.boolean().optional(),
   storeWords: z.array(z.string().min(1)).max(200).optional(),
@@ -35,6 +41,12 @@ const hashKey = (key: string) => createHash("sha256").update(key).digest("hex");
 /** YYYY-MM-DD in India, where the clients are. */
 const indiaDate = (at: number) => new Date(at + 5.5 * 3_600_000).toISOString().slice(0, 10);
 
+function equalHash(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "hex");
+  const bufB = Buffer.from(b, "hex");
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
 export function readAccess(file: string): AccessFile {
   return FileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
 }
@@ -54,7 +66,7 @@ export function hasEnded(client: Client, now = Date.now()): boolean {
 export function findKey(data: AccessFile, key: string, now = Date.now()): Found {
   const hash = hashKey(key);
   for (const client of data.clients) {
-    const match = client.keys.find((k) => k.hash === hash && !k.revoked);
+    const match = client.keys.find((k) => !k.revoked && equalHash(k.hash, hash));
     if (!match) continue;
     if (hasEnded(client, now)) return { ok: false, reason: "access_ended" };
     return { ok: true, client, keyId: match.id };
@@ -75,7 +87,11 @@ export type Usage = { client: string; key: string; start: string; seconds: numbe
 
 export const usageFile = (dir: string) => join(dir, "usage.jsonl");
 
-export function appendUsage(dir: string, usage: Usage): void {
+export function appendUsage(dir: string, usage: Usage, maxBytes = USAGE_FILE_BYTES): void {
   mkdirSync(dir, { recursive: true });
-  appendFileSync(usageFile(dir), `${JSON.stringify(usage)}\n`);
+  const file = usageFile(dir);
+  if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > maxBytes) {
+    renameSync(file, join(dir, "usage.old.jsonl"));
+  }
+  appendFileSync(file, `${JSON.stringify(usage)}\n`);
 }

@@ -3,31 +3,22 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSy
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
-import { z } from "zod";
+import { decodeAudioFrame, measurePcm16, type DecodedAudioFrame } from "./audio-frame.ts";
 import type { ComputerReport } from "./computer.ts";
 import { sarvamTranslators } from "./candidates/sarvam.ts";
 import { loadEnginesConfig, loadSarvamConfig, loadConfig, renderTemplate, type AppConfig } from "./config.ts";
-import { CUSTOMER_LANGS, greetingFor, LANGS, OWNER_LANGS } from "./languages.ts";
+import { CUSTOMER_LANGS, greetingFor } from "./languages.ts";
 import { PREMIUM_MODEL } from "./engine-policy.ts";
-import {
-  CallSession,
-  SARVAM_MODEL,
-  type ClientMessage,
-  type ServerEvent,
-} from "./session.ts";
+import { ClientMessageSchema, SARVAM_MODEL, type ClientMessage, type ServerEvent } from "./protocol.ts";
+import { CallRegistry, CallSession } from "./session.ts";
 import { createGeminiLiveTranslator, GEMINI_LIVE_MODELS, type LiveTranslator } from "./vendors/gemini-live.ts";
 import { createGeminiTtsProvider } from "./vendors/gemini-tts.ts";
 import { createMockVendors } from "./vendors/mock.ts";
-import type { SttEvent } from "./vendors/types.ts";
+import type { SttEvent, SttProvider, TranslatorService, TtsProvider } from "./vendors/types.ts";
 import { createSarvamSttProvider } from "./vendors/sarvam-stt.ts";
 import { withLocalPhrases } from "./vendors/local-phrases.ts";
 import { createSarvamTtsProvider, DEFAULT_TTS_MODEL } from "./vendors/sarvam-tts.ts";
 import { createTranslator } from "./vendors/translator.ts";
-import type {
-  SttProvider,
-  TranslatorService,
-  TtsProvider,
-} from "./vendors/types.ts";
 
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
 
@@ -53,34 +44,22 @@ function countHeard(s: HeardStats, ev: SttEvent): void {
   }
 }
 
-/** Counts and levels of the audio the extension sends, per side. No audio is kept. */
-function countAudio(stats: AudioStats, msg: { direction: "stylist" | "shopper"; sampleRate?: number; pcmBase64?: string }): void {
-  const s = stats[msg.direction];
-  if (!s || !msg.pcmBase64) return;
-  const pcm = Buffer.from(msg.pcmBase64, "base64");
-  const n = Math.floor(pcm.length / 2);
-  if (!n) return;
-  let peak = 0;
-  let sum = 0;
-  for (let i = 0; i < n; i++) {
-    const v = pcm.readInt16LE(i * 2) / 32768;
-    peak = Math.max(peak, Math.abs(v));
-    sum += v * v;
-  }
-  const rate = msg.sampleRate ?? 16000;
+/** Counts and levels of the audio the extension sends, per side, using precomputed metrics. No audio is kept. */
+function countAudioFrame(stats: AudioStats, frame: DecodedAudioFrame): void {
+  const s = stats[frame.direction];
+  if (!s || frame.metrics.sampleCount === 0) return;
+  const rate = frame.sampleRate || 16000;
   if (!s.rates.includes(rate)) s.rates.push(rate);
   const now = Date.now();
   if (s.lastAt) s.maxGapMs = Math.max(s.maxGapMs, now - s.lastAt);
   s.lastAt = now;
   s.chunks++;
-  s.ms += Math.round((n / rate) * 1000);
-  s.peak = Math.max(s.peak, Math.round(peak * 1000) / 1000);
-  s.rmsSum += Math.sqrt(sum / n);
+  s.ms += Math.round((frame.metrics.sampleCount / rate) * 1000);
+  s.peak = Math.max(s.peak, Math.round(frame.metrics.peak * 1000) / 1000);
+  s.rmsSum += frame.metrics.rmsNorm;
 }
 
 /** Appends one line of the extension's diagnostics to debug.jsonl in the metrics folder (or the working folder). */
-// The page's diagnostics are counts and levels, a few hundred bytes every 2 s. Anything larger is not
-// written, and a full file becomes the old one, in place of the one before it, so it can't fill the disk.
 const DEBUG_LINE_BYTES = 8_000;
 const DEBUG_FILE_BYTES = 20_000_000;
 
@@ -106,65 +85,6 @@ const RUNNING = "Call translation is running.\n";
 /** Our extension. `key` in extension/manifest.json fixes this id, and a web page can't fake its origin. */
 export const EXTENSION_ORIGIN = "chrome-extension://klhghhmbmphpcbkaajfojcckhaaciffi";
 
-const ClientMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("ping"), ts: z.number().optional() }),
-  z.object({
-    type: z.literal("call.start"),
-    captions: z.boolean().optional(),
-    audioStreamId: z.uuid().optional(),
-    parentCallId: z.string().min(1).max(64).optional(),
-    shopperName: z.string().max(80).optional(),
-    shopperGender: z.enum(["female", "male"]).optional(),
-    stylistGender: z.enum(["female", "male"]).optional(),
-    model: z.enum([...GEMINI_LIVE_MODELS, SARVAM_MODEL]).optional(),
-    pair: z
-      .object({
-        shopper: z.enum(CUSTOMER_LANGS).optional(),
-        stylist: z.enum(OWNER_LANGS).optional(),
-      })
-      .optional(),
-    context: z
-      .array(
-        z.object({
-          role: z.enum(["shopper", "stylist"]),
-          lang: z.enum(LANGS),
-          text: z.string().max(1000),
-        }),
-      )
-      .max(3)
-      .optional(),
-  }),
-  z.object({
-    type: z.literal("call.greet"),
-    shopperName: z.string().max(80).optional(),
-  }),
-  z.object({ type: z.literal("call.greeting_done") }),
-  z.object({ type: z.literal("call.captions"), on: z.boolean() }),
-  z.object({ type: z.literal("call.repeat") }),
-  // Asked for by the popup where translation runs on this computer.
-  z.object({ type: z.literal("computer.status") }),
-  z.object({ type: z.literal("call.pause"), paused: z.boolean().optional() }),
-  z.object({ type: z.literal("call.stop_voice") }),
-  z.object({ type: z.literal("call.end") }),
-  // Diagnostics from the extension: counts and levels only, never audio or words. Written to debug.jsonl.
-  z.object({ type: z.literal("client.debug"), stats: z.record(z.string(), z.unknown()) }),
-  z.object({ type: z.literal("call.duck_original"), enabled: z.boolean() }),
-  z.object({
-    type: z.literal("audio.chunk"),
-    direction: z.enum(["shopper", "stylist"]),
-    seq: z.number().int().nonnegative(),
-    sampleRate: z.number().int().positive().max(48000),
-    pcmBase64: z.string().max(200_000),
-    codec: z.string().max(32).optional(),
-  }),
-  z.object({
-    type: z.literal("demo.inject"),
-    direction: z.enum(["shopper", "stylist"]),
-    text: z.string().min(1).max(1000),
-    final: z.boolean().optional(),
-  }),
-]);
-
 export type VendorBundle = {
   stt: SttProvider;
   tts: TtsProvider;
@@ -185,8 +105,12 @@ export type Seat = {
   store: AppConfig["store"];
   metricsDir: string;
   sharesWithGoogle: boolean;
-  /** Each message before it is handled: changed, or dropped with null. */
+  /** Optional scoped call registry for cross-reconnect cost/notice isolation. */
+  registry?: CallRegistry;
+  /** Each text message before it is handled: changed, or dropped with null. */
   allow?: (message: ClientMessage) => ClientMessage | null;
+  /** Each binary audio frame before it is handled: allowed or dropped. */
+  allowAudioFrame?: (frame: DecodedAudioFrame) => boolean;
   onEvent?: (event: ServerEvent) => void;
 };
 
@@ -195,7 +119,7 @@ export type GatewayServerOptions = {
   vendors?: VendorBundle;
   /** Set for a hosted server: it asks a new connection who it is, and turns it away by returning null. */
   hosted?: {
-    admit: (ws: WebSocket) => Promise<Seat | null>;
+    admit: (ws: WebSocket, req?: IncomingMessage) => Promise<Seat | null>;
     /** Where to listen. Without `hosted` it is this computer only. */
     host: string;
     origins: string[];
@@ -237,7 +161,9 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
     const absent = (): never => {
       throw new Error("no_pipeline_without_sarvam");
     };
-    const nameless = new Set(CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: false }), {})));
+    const nameless = new Set(
+      CUSTOMER_LANGS.map((lang) => renderTemplate(greetingFor(lang, { sharesWithGoogle: true, promiseNothingKept: false }), {})),
+    );
     return {
       pipeline: false,
       noKey: [SARVAM_MODEL],
@@ -247,7 +173,6 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
         apiKey: config.geminiLive.apiKey,
         model: config.geminiLive.ttsModel,
         cacheDir: "cache/notices",
-        // Only greetings with no name in them.
         mayStore: (text) => nameless.has(text),
       }),
       live: createGeminiLiveTranslator(config.geminiLive),
@@ -255,19 +180,17 @@ export function buildDefaultVendors(config: AppConfig): VendorBundle {
   }
 
   if (!config.sarvamApiKey) {
-    throw new Error(
-      "No key found. Put SARVAM_API_KEY or GEMINI_API_KEY in the .env file and start again.",
-    );
+    throw new Error("No key found. Put SARVAM_API_KEY or GEMINI_API_KEY in the .env file and start again.");
   }
 
   // Choosing Sarvam means Sarvam does every step, whatever other keys are set.
   return {
-    stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey }),
-    tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
+    stt: createSarvamSttProvider({ apiKey: config.sarvamApiKey, plan: config.sarvamPlan }),
+    tts: createSarvamTtsProvider({ apiKey: config.sarvamApiKey, plan: config.sarvamPlan }),
     live: config.geminiLive && createGeminiLiveTranslator(config.geminiLive),
     noKey: config.geminiLive ? [] : [...GEMINI_LIVE_MODELS],
     translator: createTranslator({
-      ...sarvamTranslators(config.sarvamApiKey),
+      ...sarvamTranslators(config.sarvamApiKey, { chatModel: config.sarvamChatModel, plan: config.sarvamPlan }),
       timeoutMs: config.translatorTimeoutMs,
       storeWords: config.store.storeWords,
     }),
@@ -283,14 +206,13 @@ function safeSendWs(ws: WebSocket, event: ServerEvent): void {
   }
 }
 
-export function createGatewayServer(
-  opts: GatewayServerOptions = {},
-): GatewayServerHandle {
+export function createGatewayServer(opts: GatewayServerOptions = {}): GatewayServerHandle {
   const config = opts.config ?? loadConfig();
   const { hosted } = opts;
+  const serverRegistry = new CallRegistry();
   // A hosted server makes these per client, when their key has been checked.
   const own = hosted ? null : (opts.vendors ?? buildDefaultVendors(config));
-  const approved = process.env.LOCAL_PHRASE_IDS;
+  const approved = config.localPhraseIds ?? process.env.LOCAL_PHRASE_IDS;
   if (own && !opts.vendors && !config.mockMode && own.tts.name === DEFAULT_TTS_MODEL && approved) {
     own.tts = withLocalPhrases(own.tts, "cache/local-phrases", approved);
   }
@@ -321,15 +243,15 @@ export function createGatewayServer(
     });
   });
 
-  wss.on("connection", (ws: WebSocket) => {
+  wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
     activeSockets.add(ws);
     ws.on("close", () => activeSockets.delete(ws));
     ws.on("error", () => activeSockets.delete(ws));
     if (own) {
       const { store, metricsDir, sharesWithGoogle } = config;
-      return serve(ws, { vendors: own, store, metricsDir, sharesWithGoogle });
+      return serve(ws, { vendors: own, store, metricsDir, sharesWithGoogle, registry: serverRegistry });
     }
-    void hosted!.admit(ws).then((seat) => {
+    void hosted!.admit(ws, req).then((seat) => {
       if (seat && ws.readyState === ws.OPEN) serve(ws, seat);
     });
   });
@@ -340,7 +262,14 @@ export function createGatewayServer(
     let heardStats = newHeardStats();
     const stt: VendorBundle["stt"] = {
       ...vendors.stt,
-      openStream: (o) => vendors.stt.openStream({ ...o, onEvent: (ev) => { countHeard(heardStats[o.direction], ev); o.onEvent(ev); } }),
+      openStream: (o) =>
+        vendors.stt.openStream({
+          ...o,
+          onEvent: (ev) => {
+            countHeard(heardStats[o.direction], ev);
+            o.onEvent(ev);
+          },
+        }),
     };
 
     const session = new CallSession({
@@ -355,11 +284,16 @@ export function createGatewayServer(
       callLimits: config.callLimits,
       sharesWithGoogle: seat.sharesWithGoogle,
       metricsDir: seat.metricsDir || undefined,
+      registry: seat.registry ?? serverRegistry,
       promiseNothingKept: config.promiseNothingKept,
       emit: (event) => {
         if (event.type === "turn.final") heardStats[event.direction].saidChars += event.translatedText.length;
         // A voice goes to the listener; it is counted with the side whose line it is.
-        else if (event.type === "tts.audio") heardStats[event.direction === "shopper" ? "stylist" : "shopper"].voiceMs += Math.round((Buffer.byteLength(event.pcmBase64, "base64") / 2 / event.sampleRate) * 1000);
+        else if (event.type === "tts.audio") {
+          heardStats[event.direction === "shopper" ? "stylist" : "shopper"].voiceMs += Math.round(
+            (Buffer.byteLength(event.pcmBase64, "base64") / 2 / event.sampleRate) * 1000,
+          );
+        }
         seat.onEvent?.(event);
         safeSendWs(ws, event);
       },
@@ -385,28 +319,27 @@ export function createGatewayServer(
     });
 
     ws.on("message", (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) {
+        const raw = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+        const frame = decodeAudioFrame(raw);
+        if (!frame) return;
+        if (seat.allowAudioFrame && !seat.allowAudioFrame(frame)) return;
+        countAudioFrame(audioStats, frame);
+        session.handleAudioFrame(frame);
+        return;
+      }
+
       let rawJson: unknown;
       try {
         rawJson = JSON.parse(data.toString("utf8"));
       } catch {
-        safeSendWs(ws, {
-          type: "notice",
-          level: "warn",
-          code: "invalid_message",
-          message: "Invalid JSON message.",
-        });
+        safeSendWs(ws, { type: "notice", level: "warn", code: "invalid_message", message: "Invalid JSON message." });
         return;
       }
 
       const parsed = ClientMessageSchema.safeParse(rawJson);
       if (!parsed.success) {
-        safeSendWs(ws, {
-          type: "notice",
-          level: "warn",
-          code: "invalid_message",
-          message: "Unsupported or malformed message.",
-        });
+        safeSendWs(ws, { type: "notice", level: "warn", code: "invalid_message", message: "Unsupported or malformed message." });
         return;
       }
 
@@ -415,21 +348,47 @@ export function createGatewayServer(
         return;
       }
 
-      const message = seat.allow ? seat.allow(parsed.data as ClientMessage) : (parsed.data as ClientMessage);
+      const message = seat.allow ? seat.allow(parsed.data) : parsed.data;
       if (!message) return;
-      if (vendors.tiers && message.type === "call.start" &&
-          [...activeCallSessions].some(other => other !== session && other.getState().callActive)) {
+
+      // Single-active-call protection for both --engines and --hybrid (local Python workers are single-call).
+      if (
+        (vendors.tiers || vendors.computer) &&
+        message.type === "call.start" &&
+        [...activeCallSessions].some((other) => other !== session && other.getState().callActive)
+      ) {
         safeSendWs(ws, { type: "notice", level: "error", code: "call_busy", message: "Another call is active." });
         return;
       }
-      if (parsed.data.type === "client.debug") {
-        writeDebug(seat.metricsDir, { ...parsed.data.stats, server: { audio: audioStats, live: session.takeLiveStats(), heard: heardStats } });
+
+      if (message.type === "client.debug") {
+        writeDebug(seat.metricsDir, {
+          ...message.stats,
+          server: { audio: audioStats, live: session.takeLiveStats(), heard: heardStats },
+        });
         audioStats = newAudioStats();
         heardStats = newHeardStats();
         return;
       }
-      if (parsed.data.type === "audio.chunk") countAudio(audioStats, parsed.data);
-      void session.handleMessage(message);
+
+      if (message.type === "audio.chunk") {
+        const pcm = Buffer.from(message.pcmBase64, "base64");
+        if (pcm.length === 0) return;
+        const frame: DecodedAudioFrame = {
+          direction: message.direction,
+          seq: message.seq,
+          sampleRate: message.sampleRate,
+          pcm,
+          metrics: measurePcm16(pcm),
+        };
+        countAudioFrame(audioStats, frame);
+        session.handleAudioFrame(frame);
+        return;
+      }
+
+      void session.handleMessage(message).catch(() => {
+        safeSendWs(ws, { type: "notice", level: "error", code: "internal_error", message: "Message handling failed." });
+      });
     });
 
     const cleanup = () => {
@@ -451,8 +410,7 @@ export function createGatewayServer(
         server.listen(config.port, hosted?.host ?? "127.0.0.1", () => {
           server.off("error", reject);
           const addr = server.address();
-          const port =
-            addr && typeof addr === "object" ? addr.port : config.port;
+          const port = addr && typeof addr === "object" ? addr.port : config.port;
           resolvePromise({ port });
         });
       }),
@@ -486,14 +444,19 @@ async function main(): Promise<void> {
     throw Error("Choose one of --sarvam-only, --hybrid and --engines.");
   }
   const config = tiers ? loadEnginesConfig() : sarvamOnly || hybrid ? loadSarvamConfig() : loadConfig();
-  const local = hybrid ? await (async () => {
-    if (!config.sarvamApiKey) throw Error("SARVAM_API_KEY is required for local calls.");
-    return (await import("./hybrid.ts")).hybridVendors(
-      process.env.LOCAL_MODELS || "cache/hybrid", process.env.LOCAL_PYTHON || (process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python"),
-      createSarvamTtsProvider({ apiKey: config.sarvamApiKey }),
-      config.translatorTimeoutMs, process.env.LOCAL_PHRASE_IDS,
-    );
-  })() : undefined;
+  const local = hybrid
+    ? await (async () => {
+        if (!config.sarvamApiKey) throw Error("SARVAM_API_KEY is required for local calls.");
+        const defaultPython = process.platform === "win32" ? "cache/hybrid/venv/Scripts/python.exe" : "cache/hybrid/venv/bin/python";
+        return (await import("./hybrid.ts")).hybridVendors(
+          config.localModelsDir || "cache/hybrid",
+          config.localPython || defaultPython,
+          createSarvamTtsProvider({ apiKey: config.sarvamApiKey, plan: config.sarvamPlan }),
+          config.translatorTimeoutMs,
+          config.localPhraseIds,
+        );
+      })()
+    : undefined;
   let vendors: VendorBundle | undefined = local?.vendors;
   if (tiers) {
     if (!local || !config.geminiLive) throw Error("Both local and Premium providers are required for dual-engine calls.");
@@ -501,7 +464,7 @@ async function main(): Promise<void> {
       ...local.vendors,
       tiers: true,
       live: createGeminiLiveTranslator({ ...config.geminiLive, allowModelFallback: false }),
-      noKey: GEMINI_LIVE_MODELS.filter(model => model !== PREMIUM_MODEL),
+      noKey: GEMINI_LIVE_MODELS.filter((model) => model !== PREMIUM_MODEL),
     };
   }
   const gateway = createGatewayServer({ config, vendors });
@@ -561,7 +524,8 @@ export async function whyPortIsTaken(port: number): Promise<string> {
 
 if (isStarted()) {
   main().catch(async (err: NodeJS.ErrnoException & { port?: number }) => {
-    const why = err?.code === "EADDRINUSE" ? await whyPortIsTaken(err.port ?? 8080) : err instanceof Error ? err.message : String(err);
+    const why =
+      err?.code === "EADDRINUSE" ? await whyPortIsTaken(err.port ?? 8080) : err instanceof Error ? err.message : String(err);
     console.error(JSON.stringify({ event: "server_fatal", error: why }));
     process.exit(1);
   });

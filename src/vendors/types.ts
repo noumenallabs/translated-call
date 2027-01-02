@@ -22,7 +22,7 @@ export type SttEvent = {
 
 export type SttStream = {
   reset?(): void;
-  sendAudio(pcm16: Buffer | Int16Array): void;
+  sendAudio(pcm16: Buffer | Int16Array, rmsInt16?: number): void;
   flush(): void;
   close(): void;
 };

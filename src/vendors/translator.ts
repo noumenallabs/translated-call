@@ -163,7 +163,7 @@ export function createTranslator(opts: CreateTranslatorOptions): TranslatorServi
 
       const attempt = async (candidate: Candidate, signal: AbortSignal): Promise<Attempt> => {
         try {
-          const left = timeoutMs - (Date.now() - startMs);
+          const left = Math.max(1, timeoutMs - (Date.now() - startMs));
           const output = await callWithTimeout(candidate, input, left, signal, req.onCost, req.onRequest);
           if (candidate === primary) health.ok();
           return { output };

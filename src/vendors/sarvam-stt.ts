@@ -1,7 +1,8 @@
 // Sarvam Saaras v4 Realtime Streaming STT provider (SPEC 7.2).
 // Uses Node 22 global WebSocket with subprotocol auth so no `ws` dependency is needed.
 // Privacy: never logs transcript text or raw audio.
-import { heardSeconds } from "../prices.ts";
+import { measurePcm16 } from "../audio-frame.ts";
+import { heardSeconds, type SarvamPlan } from "../prices.ts";
 import type { SttEvent, SttProvider, SttStream } from "./types.ts";
 
 export const DEFAULT_SARVAM_STT_WS_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws";
@@ -52,6 +53,7 @@ export type WebSocketLike = {
 
 export type CreateSarvamSttOptions = {
   apiKey: string;
+  plan?: SarvamPlan;
   wsUrl?: string;
   model?: string;
   /** Words to listen for. The service takes 50. */
@@ -84,14 +86,7 @@ function toPcmBuffer(pcm16: Buffer | Int16Array): Buffer {
 }
 
 function computeRms(buf: Buffer): number {
-  const sampleCount = Math.floor(buf.length / BYTES_PER_SAMPLE);
-  if (sampleCount === 0) return 0;
-  let sumSq = 0;
-  for (let i = 0; i < sampleCount; i++) {
-    const s = buf.readInt16LE(i * BYTES_PER_SAMPLE);
-    sumSq += s * s;
-  }
-  return Math.sqrt(sumSq / sampleCount);
+  return measurePcm16(buf).rmsInt16;
 }
 
 function sendAudioFrame(ws: WebSocketLike, data: Buffer): void {
@@ -124,6 +119,7 @@ function buildSttUrl(baseUrl: string, languageCode: string, opts: CreateSarvamSt
 export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvider {
   const {
     apiKey,
+    plan,
     wsUrl = DEFAULT_SARVAM_STT_WS_URL,
     softFlushMs = DEFAULT_SOFT_FLUSH_MS,
     pauseFlushMs = DEFAULT_PAUSE_FLUSH_MS,
@@ -183,7 +179,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       const sent = new WeakMap<WebSocketLike, { bytes: number; seconds: number }>();
       const countSeconds = (count: { seconds: number }, seconds: number) => {
         if (seconds === count.seconds) return;
-        onCost?.(heardSeconds(seconds - count.seconds));
+        onCost?.(heardSeconds(seconds - count.seconds, plan));
         count.seconds = seconds;
       };
       const sendSound = (socket: WebSocketLike, data: Buffer) => {
@@ -364,6 +360,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
             // It answers with what is left and the bill, and leaves the closing to us.
             socket.send(JSON.stringify({ event: "end" }));
             const timer = setTimeout(shut, BILL_MS);
+            timer.unref?.();
             socket.addEventListener("message", (ev: { data?: unknown }) => {
               if (typeof ev?.data !== "string" || !ev.data.includes('"session.end"')) return;
               clearTimeout(timer);
@@ -463,7 +460,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
       connect();
 
       return {
-        sendAudio(pcm16: Buffer | Int16Array): void {
+        sendAudio(pcm16: Buffer | Int16Array, precomputedRms?: number): void {
           if (closed) return;
           let buf = toPcmBuffer(pcm16);
           if (buf.length === 0) return;
@@ -495,7 +492,7 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           }
 
           // Track continuous speech duration locally (SPEC 7.2).
-          const rms = computeRms(buf);
+          const rms = precomputedRms !== undefined && !allZero ? precomputedRms : allZero ? 0 : computeRms(buf);
           const isSilent = rms < silenceRmsThreshold;
           if (rms >= SPEECH_RMS && ws?.readyState === 1) {
             if ((ws.bufferedAmount ?? 0) > SLOW_BYTES) {
@@ -526,9 +523,9 @@ export function createSarvamSttProvider(opts: CreateSarvamSttOptions): SttProvid
           // The 6 s and 12 s are of speech without a real pause. Counted from any earlier sound, such as a click that
           // brought no words, they would cut the next sentence into pieces.
           if (!isSilent) lastLoudMs = ts;
-          else if (speechActive && ts - lastLoudMs >= silenceDurationMs) {
-            resetTurnState();
-            setShortPause(false);
+          else if (ts - lastLoudMs >= silenceDurationMs) {
+            if (speechActive) resetTurnState();
+            if (shortPause) setShortPause(false);
           }
 
           if (!speechActive) {

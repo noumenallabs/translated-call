@@ -2,8 +2,11 @@
 // Only numeric, ID, direction, pair, and boolean flag fields are ever written.
 // Names, phone numbers, transcripts, text, and audio are strictly excluded.
 
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
+
+/** A full file becomes `metrics.old.jsonl`, in place of the one before it. */
+export const METRICS_FILE_BYTES = 20_000_000;
 
 export type MetricsDirection = "shopper" | "stylist";
 
@@ -173,10 +176,19 @@ function sanitizeRecord(record: MetricsRecord): CallMetrics | (TurnMetrics & { t
  * Append a strictly whitelisted metrics record as a single JSON line to `<dir>/metrics.jsonl`.
  * Any non-whitelisted properties (names, phone numbers, transcripts, text, audio) are stripped.
  */
-export function appendMetricsJsonl(dir: string, record: MetricsRecord): string {
+export function appendMetricsJsonl(dir: string, record: MetricsRecord, maxBytes = METRICS_FILE_BYTES): string {
+  return appendMetricsBatch(dir, [record], maxBytes);
+}
+
+/** Append multiple sanitized metrics records in one synchronous write, rotating at `maxBytes`. */
+export function appendMetricsBatch(dir: string, records: MetricsRecord[], maxBytes = METRICS_FILE_BYTES): string {
   mkdirSync(dir, { recursive: true });
   const filePath = join(dir, "metrics.jsonl");
-  const clean = sanitizeRecord(record);
-  appendFileSync(filePath, JSON.stringify(clean) + "\n", "utf8");
+  if ((statSync(filePath, { throwIfNoEntry: false })?.size ?? 0) > maxBytes) {
+    renameSync(filePath, join(dir, "metrics.old.jsonl"));
+  }
+  if (records.length === 0) return filePath;
+  const payload = records.map((r) => JSON.stringify(sanitizeRecord(r))).join("\n") + "\n";
+  appendFileSync(filePath, payload, "utf8");
   return filePath;
 }

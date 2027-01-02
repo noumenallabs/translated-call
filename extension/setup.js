@@ -36,7 +36,13 @@ function check(key) {
     const timer = setTimeout(answer, WAIT, UNREACHABLE);
     ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', key, version: chrome.runtime.getManifest().version, check: true }));
     ws.onmessage = (e) => {
-      const message = JSON.parse(e.data);
+      let message;
+      try {
+        message = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      if (!message || typeof message !== 'object') return;
       if (message.type === 'auth.ok') answer();
       else if (message.type === 'auth.refused') answer(PROBLEMS[message.reason] ?? UNREACHABLE);
     };

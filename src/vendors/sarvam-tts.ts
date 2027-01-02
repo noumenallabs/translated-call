@@ -1,8 +1,8 @@
 // Sarvam Bulbul v4 Flash HTTP Streaming TTS provider (SPEC 7.5).
-// Linear PCM 24kHz mono with loudness normalization targeting -16 LUFS without clipping.
+// Linear PCM 24kHz mono with unweighted RMS loudness levelling (targeting -16 dBFS RMS, not K-weighted BS.1770 LUFS) without clipping.
 // Privacy: never logs synthesized text content.
 import { retryAfterMs } from "./health.ts";
-import { spokenText } from "../prices.ts";
+import { spokenText, type SarvamPlan } from "../prices.ts";
 import type { TtsChunk, TtsProvider } from "./types.ts";
 
 export const DEFAULT_SARVAM_TTS_URL = "https://api.sarvam.ai/text-to-speech/stream";
@@ -19,9 +19,11 @@ const MIN_GAIN_LINEAR = 0.05;
 
 export type CreateSarvamTtsOptions = {
   apiKey: string;
+  plan?: SarvamPlan;
   apiUrl?: string;
   model?: string;
   sampleRate?: number;
+  /** Target unweighted RMS level in dBFS (named `targetLufs` for backward compatibility). */
   targetLufs?: number;
   pingTimeoutMs?: number;
   pingVoice?: string;
@@ -122,6 +124,7 @@ function int16ToBuffer(samples: Int16Array): Buffer {
 export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvider {
   const {
     apiKey,
+    plan,
     apiUrl = DEFAULT_SARVAM_TTS_URL,
     model = DEFAULT_TTS_MODEL,
     sampleRate = DEFAULT_TTS_SAMPLE_RATE,
@@ -168,7 +171,7 @@ export function createSarvamTtsProvider(opts: CreateSarvamTtsOptions): TtsProvid
         throw Object.assign(error, { retryAfterMs: retryAfterMs(res.headers.get("retry-after")) });
       }
 
-      const cost = spokenText(text, model);
+      const cost = spokenText(text, model, plan);
       if (cost) onCost?.(cost);
       if (!res.body) {
         const arr = new Uint8Array(await res.arrayBuffer());

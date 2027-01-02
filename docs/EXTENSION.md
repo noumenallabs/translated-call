@@ -134,7 +134,7 @@ translated back (for example with only a Gemini key), the line shows what was sp
 translated, so it can't stop a mistake before it is heard.
 
 The words stay in `background.js`'s memory until the call ends or translation is switched off. They go to the popup
-over the extension's own port, never to the page, and are drawn in a closed shadow root that WhatsApp's page can't read.
+over the extension's own port, never to the page, and are drawn in a closed shadow root nested inside the popup's open shadow host so WhatsApp's page can't read the transcripts.
 
 ## Cost
 
@@ -157,8 +157,7 @@ Neither has been compared with a real bill yet.
 "Your voice" in the popup is the voice the customer hears for the owner. It also sets the speaker's gender in the
 translation, so that verb forms match it. Gemini 4 Live Translate takes the voice but has no way to be told the gender.
 
-A line it holds back because a number doesn't match comes as the notice
-`translation_failed` with `reason: 'number'`; the owner is asked to say it again, and it doesn't count as a broken service.
+A line that timed out comes as `translation_failed` with `reason: 'slow'`. Fatal speech errors (including local recognition stopping) switch translation off and restore the owner's own voice so a call never goes silent.
 
 `call.start` carries a `model`: `sarvam` (speech to text, translation and speech all by Sarvam), or `gemini-live-1` where the
 owner switched "Use backup translator" on. The switch is for that call only, and is offered only where the program has both keys.

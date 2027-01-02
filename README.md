@@ -49,11 +49,11 @@ that includes it. See the [release checks](docs/adr/005-release.md) first.
 | `src/server.ts` | The server on the owner's computer. Listens on `127.0.0.1:8080` and accepts only this extension |
 | `src/session.ts` | One call: turn-taking, echo guard |
 | `src/languages.ts` | Languages, voices and fixed lines |
-| `src/numbers.ts` | Keeps prices and sizes intact |
+| `src/numbers.ts` | Reads numbers for line-joining, echo normalization and offline bake-off/scoring (not runtime translation checks) |
 | `src/prices.ts` | What the services charge, for the cost in the popup |
 | `src/vendors/`, `src/candidates/` | Speech and translation services, and mocks of them |
 | `src/hosted/` | The same server for several clients, with access keys ([`docs/HOSTING.md`](docs/HOSTING.md)) |
-| `config/store.example.json` | Voices, speaking speeds, words to keep untranslated |
+| `config/store.example.json` | Voices, speaking speeds, and bake-off store words (not sent to live Sarvam, Gemini, or local translators) |
 | `scripts/`, `test-set/` | Comparing translators (below) |
 
 In the code, `stylist` is the owner and `shopper` is the customer.

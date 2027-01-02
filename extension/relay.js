@@ -39,9 +39,49 @@
   // --- messages ---
   const toPage = (message) => window.postMessage({ ...message, __tc: 'ext' }, origin);
 
+  /** Validates messages from the untrusted page world before forwarding to the service worker. */
+  function sanitizePageMessage(data) {
+    if (!data || typeof data !== 'object') return null;
+    switch (data.type) {
+      case 'call': {
+        if (data.state !== 'none' && data.state !== 'ringing' && data.state !== 'connected') return null;
+        if (data.id !== null && data.id !== undefined && (typeof data.id !== 'string' || data.id.length > 200)) return null;
+        return {
+          type: /** @type {const} */ ('call'),
+          state: data.state,
+          id: data.id ?? null,
+          ...(typeof data.muted === 'boolean' && { muted: data.muted }),
+          ...(typeof data.raw === 'boolean' && { raw: data.raw }),
+        };
+      }
+      case 'audio':
+        if ((data.from !== 'owner' && data.from !== 'customer') || typeof data.pcm !== 'string' || data.pcm.length > 200_000) return null;
+        return { type: /** @type {const} */ ('audio'), from: data.from, pcm: data.pcm };
+      case 'level':
+        if (typeof data.value !== 'number' || !Number.isFinite(data.value)) return null;
+        return {
+          type: /** @type {const} */ ('level'),
+          value: Math.max(0, Math.min(1, data.value)),
+          ...(data.who === 'owner' || data.who === 'customer' ? { who: data.who } : {}),
+        };
+      case 'voice-end':
+        if ((data.to !== 'owner' && data.to !== 'customer') || typeof data.id !== 'string' || data.id.length > 128) return null;
+        return { type: /** @type {const} */ ('voice-end'), to: data.to, id: data.id };
+      case 'mic-quiet':
+        if (typeof data.quiet !== 'boolean') return null;
+        return { type: /** @type {const} */ ('mic-quiet'), quiet: data.quiet };
+      case 'debug':
+        if (!data.stats || typeof data.stats !== 'object' || Array.isArray(data.stats)) return null;
+        return { type: /** @type {const} */ ('debug'), stats: data.stats };
+      default:
+        return null;
+    }
+  }
+
   function onPageMessage(e) {
     if (e.source !== window || e.origin !== origin || e.data?.__tc !== 'page' || !FROM_PAGE.has(e.data.type)) return;
-    const { __tc, ...message } = e.data;
+    const message = sanitizePageMessage(e.data);
+    if (!message) return;
     if (!send(message) && message.type === 'call' && message.state === 'none') {
       state = { ...state, call: false };
       if (gone) leave();

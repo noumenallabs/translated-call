@@ -38,8 +38,8 @@ const HAS_WORDS = /[\p{L}\p{N}]/u;
 /** None of our languages uses these; on noise the model transcribes Spanish and then answers it. */
 const FOREIGN_MARKS = /[¿¡ñáíóú]/i;
 const reallyHeard = (text: string) => HAS_WORDS.test(text) && !FOREIGN_MARKS.test(text);
-/** The model talking about its translation: arrows, brackets, or "the user said". No spoken line has these. */
-const COMMENTARY = /->|→|[()[\]]|\bthe user\b/i;
+/** The model talking about its translation: arrows, brackets, meta-notes, or "the user". */
+const COMMENTARY = /->|→|\[[^\]]*\]|\bthe user\b|\(\s*(?:note|translation|translated|speaker|no speech|silence|inaudible|music|background|whisper|pause|laughs?|laughter|sighs?|cough|clears throat)\b[^)]*\)/i;
 const VOICES: Record<Gender, string> = { female: "Kore", male: "Puck" };
 /** How long after the model says it has finished for trailing transcript text to arrive. */
 const AFTER_COMPLETE_MS = 400;
@@ -207,10 +207,34 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
       baseUrl: opts.url?.replace(/^ws/, "http") ?? "https://generativelanguage.googleapis.com",
     },
   });
-  const live = client.live as unknown as { webSocketFactory: SocketFactory };
-  const factory = live.webSocketFactory;
-  let opening: Socket | undefined;
-  live.webSocketFactory = { create: (...args) => (opening = factory.create(...args)) };
+  const live = client.live as unknown as { webSocketFactory?: SocketFactory };
+  const baseFactory = live.webSocketFactory;
+  /**
+   * Captures the underlying WebSocket synchronously created during `client.live.connect(...)`
+   * so stalled setups can be terminated before the SDK promise settles, restoring the factory
+   * immediately afterwards so concurrent connections cannot race.
+   */
+  function connectCapturingSocket(args: Parameters<typeof client.live.connect>[0]): {
+    connecting: ReturnType<typeof client.live.connect>;
+    socket: Socket | undefined;
+  } {
+    let captured: Socket | undefined;
+    if (baseFactory) {
+      live.webSocketFactory = {
+        create: (...factoryArgs) => {
+          const created = baseFactory.create(...factoryArgs);
+          captured = created;
+          return created;
+        },
+      };
+    }
+    try {
+      const connecting = client.live.connect(args);
+      return { connecting, socket: captured };
+    } finally {
+      if (baseFactory) live.webSocketFactory = baseFactory;
+    }
+  }
   // Real calls showed 900 ms cutting Telugu sentences in two.
   const turnGapMs = opts.turnGapMs ?? 1500;
   const setupTimeoutMs = opts.setupTimeoutMs ?? 5000;
@@ -657,8 +681,7 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
 
         // The SDK delivers setupComplete before its promise returns the writable session.
         const early: LiveServerMessage[] = [];
-        opening = undefined;
-        const connecting = client.live.connect({
+        const { connecting, socket } = connectCapturingSocket({
           model,
           config: setupFor(model, options),
           callbacks: {
@@ -682,8 +705,6 @@ export function createGeminiLiveTranslator(opts: GeminiLiveOptions): LiveTransla
             },
           },
         });
-        // `connect` has made its socket by now: it does so before it first waits.
-        const socket = opening as Socket | undefined;
         sock.abort = () => (socket?.ws ? socket.ws.terminate() : sock.session?.close());
         void connecting.then(session => {
           if (ws !== sock || closed) return session.close();
