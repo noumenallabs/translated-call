@@ -19,8 +19,6 @@ export type LocalWorkerOptions = {
   command?: { exe: string; args: string[] };
 };
 
-const MAX_STDERR_BYTES = 2048;
-
 // One outstanding job per worker. Cancelled queued work never reaches the model.
 // Unexpected post-startup crashes/timeouts restart cleanly up to `maxRestarts` times.
 export function localWorker(
@@ -174,11 +172,8 @@ export function localWorker(
     child = proc;
     ready = false;
 
-    let stderrBytes = 0;
-    proc.stderr?.on("data", (chunk: Buffer) => {
-      // Keep stderr drained so the child never blocks on a full pipe; never log raw text in case anything echoes input.
-      stderrBytes = Math.min(MAX_STDERR_BYTES, stderrBytes + chunk.length);
-    });
+    // Drain stderr so the child never blocks on a full pipe; never log raw text in case anything echoes input.
+    proc.stderr?.resume();
 
     timer = setTimeout(() => handleCrash(proc, "startup_timeout"), startupTimeoutMs);
     timer.unref?.();
@@ -231,10 +226,32 @@ export function localWorker(
 
   spawnWorker();
 
+  const maxQueue = kind === "recognition" ? 384 : 8;
+
   const request: LocalRequest = (data, signal) =>
     new Promise((resolve, reject) => {
-      if (closed || signal?.aborted || queue.length >= (kind === "recognition" ? 384 : 8)) return reject(failure);
-      queue.push({ id: ++serial, data, signal, resolve, reject });
+      // Prune aborted queued jobs before checking the queue cap so stale work during restart never blocks fresh turns.
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (queue[i]!.signal?.aborted) {
+          queue.splice(i, 1)[0]!.reject(failure);
+        }
+      }
+      if (closed || signal?.aborted || queue.length >= maxQueue) return reject(failure);
+      const job: Job = { id: ++serial, data, signal, resolve, reject };
+      if (signal) {
+        signal.addEventListener(
+          "abort",
+          () => {
+            const idx = queue.indexOf(job);
+            if (idx >= 0) {
+              queue.splice(idx, 1);
+              job.reject(failure);
+            }
+          },
+          { once: true },
+        );
+      }
+      queue.push(job);
       pump();
     });
 

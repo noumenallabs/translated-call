@@ -273,19 +273,20 @@ describe("hosted gate hardening", () => {
       }
       assert.equal(await c2.closed, 1008, "binary audio flood closes with 1008");
 
-      // Third auth attempt from the same IP within the window is rate-limited immediately.
-      const bad1 = connectFrom("203.0.113.50");
+      // Third auth attempt from the same rightmost (edge-proxy) IP within the window is rate-limited
+      // even when the attacker spoofs random leftmost X-Forwarded-For values.
+      const bad1 = connectFrom("10.0.0.1, 203.0.113.50");
       await once(bad1.ws, "open");
       bad1.ws.send(JSON.stringify({ type: "auth", key: "tc_bad", version: "1.0.0" }));
       assert.equal(await bad1.closed, 4003);
 
-      const bad2 = connectFrom("203.0.113.50");
+      const bad2 = connectFrom("10.0.0.2, 203.0.113.50");
       await once(bad2.ws, "open");
       bad2.ws.send(JSON.stringify({ type: "auth", key: "tc_bad", version: "1.0.0" }));
       assert.equal(await bad2.closed, 4003);
 
-      const bad3 = connectFrom("203.0.113.50");
-      assert.equal(await bad3.closed, 1008, "third pre-auth attempt from same IP is rejected with 1008");
+      const bad3 = connectFrom("10.0.0.3, 203.0.113.50");
+      assert.equal(await bad3.closed, 1008, "third pre-auth attempt from same proxy-appended IP is rejected with 1008");
     } finally {
       gate.close();
       await server.close();
@@ -295,7 +296,7 @@ describe("hosted gate hardening", () => {
 });
 
 describe("log rotation for metrics.jsonl and usage.jsonl", () => {
-  it("rotates metrics.jsonl and usage.jsonl past maxBytes", () => {
+  it("rotates metrics.jsonl and usage.jsonl past maxBytes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tc-rotate-"));
     try {
       const sample = {
@@ -320,6 +321,24 @@ describe("log rotation for metrics.jsonl and usage.jsonl", () => {
       appendUsage(dir, { client: "b", key: "k", start: "2026-01-01T00:01:00Z", seconds: 20 }, 20);
       assert.equal(existsSync(join(dir, "usage.old.jsonl")), true);
       assert.match(readFileSync(usageFile(dir), "utf8"), /"client":"b"/);
+
+      // scripts/access.ts reads rotated usage.old.jsonl and deletes both rotated records & per-client metrics on remove.
+      const { execFileSync } = await import("node:child_process");
+      const accessPath = join(dir, "access.json");
+      writeAccess(accessPath, { clients: [{ id: "a", name: "Asha", keys: [] }, { id: "b", name: "Bina", keys: [] }] });
+      appendMetricsBatch(join(dir, "clients", "a"), [sample]);
+      const usageOut = execFileSync(process.execPath, ["scripts/access.ts", "usage", "2026-01"], {
+        env: { ...process.env, ACCESS_FILE: accessPath, METRICS_DIR: dir },
+        encoding: "utf8",
+      });
+      assert.match(usageOut, /\ba\s+1\b/);
+      assert.match(usageOut, /\bb\s+1\b/);
+      execFileSync(process.execPath, ["scripts/access.ts", "remove", "a"], {
+        env: { ...process.env, ACCESS_FILE: accessPath, METRICS_DIR: dir },
+        encoding: "utf8",
+      });
+      assert.equal(existsSync(join(dir, "clients", "a")), false);
+      assert.doesNotMatch(readFileSync(join(dir, "usage.old.jsonl"), "utf8"), /"client":"a"/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -441,8 +460,9 @@ describe("extension background.js silent-call and malformed-frame fixes", () => 
       for (const fn of listeners) fn({ type: "set", on: true });
       for (let i = 0; i < 100 && !received.some((m) => m.type === "state" && m.status === "live"); i++) await sleep(10);
 
-      // Malformed server JSON must not crash the worker.
+      // Malformed server JSON and malformed page base64 audio must not crash the worker.
       serverSocket.send("{not valid json");
+      for (const fn of listeners) fn({ type: "audio", from: "owner", pcm: "%%%not-base64%%%" });
       await sleep(20);
       assert.equal(received.findLast((m) => m.type === "state")?.status, "live");
 

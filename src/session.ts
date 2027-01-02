@@ -155,7 +155,7 @@ export class CallSession {
   private seq = 0;
   private turnMetrics: TurnMetrics[] = [];
   private shopperSpeaking = false;
-  private activeDirectionTurns = 0;
+  private activeTurns = new Set<symbol>();
 
   private pendingShopperWait: {
     texts: string[];
@@ -468,7 +468,7 @@ export class CallSession {
         this.turnMetrics = [];
         this.voice.clearCache();
         this.shopperSpeaking = false;
-        this.activeDirectionTurns = 0;
+        this.activeTurns = new Set();
 
         this.shopperLang = msg.pair?.shopper ?? this.store.pair.shopper.language;
         this.stylistLang = msg.pair?.stylist ?? this.store.pair.stylist.language;
@@ -709,7 +709,7 @@ export class CallSession {
     this.held = {};
     this.pendingQueue = { shopper: [], stylist: [] };
     this.flushingDirection = { shopper: false, stylist: false };
-    this.activeDirectionTurns = 0;
+    this.activeTurns = new Set();
   }
 
   private persistCallMetrics(metrics: CallMetrics, turns: TurnMetrics[]): boolean {
@@ -983,7 +983,7 @@ export class CallSession {
       this.emitState();
       return;
     }
-    if (this.activeDirectionTurns > 0) return;
+    if (this.activeTurns.size > 0) return;
     this.status = idleStatus;
     this.emitState();
   }
@@ -1034,7 +1034,9 @@ export class CallSession {
       return;
     }
 
-    this.activeDirectionTurns += 1;
+    const turns = this.activeTurns;
+    const token = Symbol();
+    turns.add(token);
     try {
       // 2. Emit chime IMMEDIATELY when stylist turn ends and translation starts (SPEC 7.5).
       if (direction === "stylist") {
@@ -1093,9 +1095,8 @@ export class CallSession {
           fallbackUsed: false,
           ts: this.now(),
         });
-        this.activeDirectionTurns = Math.max(0, this.activeDirectionTurns - 1);
+        turns.delete(token);
         this.settleStatus("your_turn");
-        this.activeDirectionTurns += 1;
         return;
       } finally {
         this.activeTranslateAborts.delete(translateAbort);
@@ -1136,9 +1137,8 @@ export class CallSession {
           fallbackUsed: result.fallbackUsed,
           ts: this.now(),
         });
-        this.activeDirectionTurns = Math.max(0, this.activeDirectionTurns - 1);
+        turns.delete(token);
         this.settleStatus("your_turn");
-        this.activeDirectionTurns += 1;
         return;
       }
 
@@ -1172,9 +1172,8 @@ export class CallSession {
           ts: this.now(),
         });
         this.emit({ type: "notice", level: "warn", code: "loop_dropped", message: "Possible audio loop detected and dropped.", direction });
-        this.activeDirectionTurns = Math.max(0, this.activeDirectionTurns - 1);
+        turns.delete(token);
         this.settleStatus("your_turn");
-        this.activeDirectionTurns += 1;
         return;
       }
 
@@ -1286,11 +1285,10 @@ export class CallSession {
       if (playbackDirection === "shopper" && !this.paused) {
         this.emit({ type: "tick", kind: "your_turn" });
       }
-      this.activeDirectionTurns = Math.max(0, this.activeDirectionTurns - 1);
+      turns.delete(token);
       this.settleStatus(playbackDirection === "shopper" ? "your_turn" : "listening");
-      this.activeDirectionTurns += 1;
     } finally {
-      this.activeDirectionTurns = Math.max(0, this.activeDirectionTurns - 1);
+      turns.delete(token);
     }
   }
 

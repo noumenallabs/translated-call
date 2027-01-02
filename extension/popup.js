@@ -387,7 +387,7 @@ hr{border:0;border-top:1px solid #3a4141;margin:0;width:100%}
       }
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const sig = `${line.who}\0${line.heard ?? ''}\0${line.said ?? ''}\0${line.back ?? ''}\0${line.problem ?? ''}`;
+        const sig = `${line.who}\0${line.heard ?? ''}\0${line.said ?? ''}\0${line.back === undefined ? '0' : `1${line.back}`}\0${line.problem ?? ''}`;
         let entry = rowCache.get(line.id);
         if (!entry) {
           const el = doc.createElement('div');

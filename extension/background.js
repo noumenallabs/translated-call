@@ -239,14 +239,21 @@ function model() {
 }
 
 function decodeBase64(b64) {
+  if (typeof b64 !== 'string' || !b64) return null;
   if (typeof atob === 'function') {
-    const bin = atob(b64);
+    let bin;
+    try {
+      bin = atob(b64);
+    } catch {
+      return null;
+    }
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const clean = b64.replace(/=+$/, '');
+  if (clean.length % 4 === 1) return null;
   const out = new Uint8Array((clean.length * 3) >> 2);
   let p = 0;
   for (let i = 0; i < clean.length; i += 4) {
@@ -254,6 +261,7 @@ function decodeBase64(b64) {
     const b = chars.indexOf(clean[i + 1]);
     const c = i + 2 < clean.length ? chars.indexOf(clean[i + 2]) : 0;
     const d = i + 3 < clean.length ? chars.indexOf(clean[i + 3]) : 0;
+    if (a < 0 || b < 0 || c < 0 || d < 0) return null;
     out[p++] = (a << 2) | (b >> 4);
     if (i + 2 < clean.length) out[p++] = ((b & 15) << 4) | (c >> 2);
     if (i + 3 < clean.length) out[p++] = ((c & 3) << 6) | d;
@@ -262,8 +270,7 @@ function decodeBase64(b64) {
 }
 
 /** Encodes a 16 kHz PCM16 chunk as a compact binary WebSocket frame (12-byte header + raw PCM). */
-function encodeAudioFrame(direction, seq, sampleRate, pcmBase64) {
-  const pcm = decodeBase64(pcmBase64);
+function encodeAudioFrame(direction, seq, sampleRate, pcm) {
   const frame = new Uint8Array(12 + pcm.length);
   frame[0] = 0x54; // 'T'
   frame[1] = 0x43; // 'C'
@@ -664,11 +671,13 @@ function sendAudio({ from, pcm }) {
     audioStats.held[side]++;
     return;
   }
-  audioStats.sent[side]++;
+  const pcmBytes = decodeBase64(pcm);
+  if (!pcmBytes || pcmBytes.length === 0 || pcmBytes.length % 2 !== 0) return;
   const direction = from === 'customer' ? 'shopper' : 'stylist';
   const seq = call.input ? ++call.input.seq : ++link.seq;
+  audioStats.sent[side]++;
   if (link.ws.readyState === 1) {
-    link.ws.send(encodeAudioFrame(direction, seq, 16000, pcm));
+    link.ws.send(encodeAudioFrame(direction, seq, 16000, pcmBytes));
   }
 }
 

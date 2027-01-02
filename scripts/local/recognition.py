@@ -162,7 +162,11 @@ def handle(msg):
     if msg["op"] == "open":
         if key not in streams and len(streams) >= 8:
             raise ValueError("Too many streams")
-        streams[key] = Stream(msg["lang"])
+        stream = Stream(msg["lang"])
+        # Pre-load only the active stream's language group(s) on open so cold load never runs during the first turn.
+        for code in (("en", "te") if stream.lang == "auto" else (stream.lang,)):
+            get_model(code)
+        streams[key] = stream
         return []
     if msg["op"] == "close":
         streams.pop(key, None)

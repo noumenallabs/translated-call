@@ -83,9 +83,10 @@ export function isOlderVersion(version: string, than: string): boolean {
 function ipOf(req?: IncomingMessage): string {
   if (!req) return "unknown";
   const forwarded = req.headers["x-forwarded-for"];
-  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  const first = raw?.split(",")[0]?.trim();
-  return first || req.socket?.remoteAddress || "unknown";
+  const raw = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
+  const parts = raw?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
+  // Behind edge proxies (Cloud Run/GFE), the rightmost entry is appended by the trusted proxy; leftmost is client-spoofable.
+  return parts.at(-1) || req.socket?.remoteAddress || "unknown";
 }
 
 export function createGate(opts: GateOptions) {
@@ -95,18 +96,18 @@ export function createGate(opts: GateOptions) {
   const maxAuthPerIp = opts.maxAuthPerIp ?? DEFAULT_MAX_AUTH_PER_IP;
   const authWindowMs = opts.authWindowMs ?? DEFAULT_AUTH_WINDOW_MS;
 
+  const initialStat = statSync(opts.accessFile);
   let access: AccessFile = readAccess(opts.accessFile);
-  let accessMtimeMs = statSync(opts.accessFile, { throwIfNoEntry: false })?.mtimeMs ?? -1;
-  let accessSize = statSync(opts.accessFile, { throwIfNoEntry: false })?.size ?? -1;
+  let accessStamp = `${initialStat.ino}:${initialStat.size}:${initialStat.mtimeMs}:${initialStat.ctimeMs}`;
 
-  /** Re-reads access.json only when mtime or size changed, avoiding sync file reads on every poll. */
+  /** Re-reads access.json whenever inode, size, mtime, or ctime changed (catches same-size atomic replacements). */
   function current(): AccessFile {
     try {
       const st = statSync(opts.accessFile);
-      if (st.mtimeMs !== accessMtimeMs || st.size !== accessSize) {
+      const stamp = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      if (stamp !== accessStamp) {
         access = readAccess(opts.accessFile);
-        accessMtimeMs = st.mtimeMs;
-        accessSize = st.size;
+        accessStamp = stamp;
       }
     } catch {
       log({ event: "access_file_unreadable", severity: "ERROR" }); // the last good one stays in force
