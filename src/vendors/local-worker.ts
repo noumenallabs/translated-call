@@ -42,6 +42,7 @@ export function localWorker(
     id: number;
     data: Record<string, unknown>;
     signal?: AbortSignal;
+    onAbort?: () => void;
     resolve: (result: unknown) => void;
     reject: (error: Error) => void;
   };
@@ -76,10 +77,20 @@ export function localWorker(
     }
   }
 
+  function detachAbort(job: Job): void {
+    if (job.signal && job.onAbort) {
+      job.signal.removeEventListener("abort", job.onAbort);
+      job.onAbort = undefined;
+    }
+  }
+
   function rejectPending(): void {
     current?.reject(failure);
     current = undefined;
-    for (const job of queue.splice(0)) job.reject(failure);
+    for (const job of queue.splice(0)) {
+      detachAbort(job);
+      job.reject(failure);
+    }
   }
 
   function killChild(proc: ChildProcess | null): void {
@@ -140,6 +151,7 @@ export function localWorker(
   function pump(): void {
     if (!ready || closed || current || !child?.stdin) return;
     while ((current = queue.shift())) {
+      detachAbort(current);
       if (current.signal?.aborted) {
         current.reject(failure);
         continue;
@@ -233,23 +245,24 @@ export function localWorker(
       // Prune aborted queued jobs before checking the queue cap so stale work during restart never blocks fresh turns.
       for (let i = queue.length - 1; i >= 0; i--) {
         if (queue[i]!.signal?.aborted) {
-          queue.splice(i, 1)[0]!.reject(failure);
+          const stale = queue.splice(i, 1)[0]!;
+          detachAbort(stale);
+          stale.reject(failure);
         }
       }
       if (closed || signal?.aborted || queue.length >= maxQueue) return reject(failure);
       const job: Job = { id: ++serial, data, signal, resolve, reject };
       if (signal) {
-        signal.addEventListener(
-          "abort",
-          () => {
-            const idx = queue.indexOf(job);
-            if (idx >= 0) {
-              queue.splice(idx, 1);
-              job.reject(failure);
-            }
-          },
-          { once: true },
-        );
+        const onAbort = () => {
+          job.onAbort = undefined;
+          const idx = queue.indexOf(job);
+          if (idx >= 0) {
+            queue.splice(idx, 1);
+            job.reject(failure);
+          }
+        };
+        job.onAbort = onAbort;
+        signal.addEventListener("abort", onAbort, { once: true });
       }
       queue.push(job);
       pump();

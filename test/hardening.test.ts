@@ -1,7 +1,7 @@
 // Regression tests for security, reliability, performance, hosted-mode, local-worker, and extension fixes.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -517,7 +517,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
     try {
       await w.started;
-      assert.equal(await w.request({ op: "hello" }), "ok:hello");
+      const shared = new AbortController();
+      for (let i = 0; i < 10; i++) {
+        assert.equal(await w.request({ op: `hello-${i}` }, shared.signal), `ok:hello-${i}`);
+      }
+      assert.equal(getEventListeners(shared.signal, "abort").length, 0, "abort listeners must detach when jobs leave queue");
 
       // Job failure reports only exception class name via onDiagnostic, never secret text.
       await assert.rejects(w.request({ op: "boom", text: "SECRET_PRICE_99999" }), /unavailable/);
