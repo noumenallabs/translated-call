@@ -75,6 +75,11 @@ const press = async (selector) => {
   const at = await inPopup((root, s) => { const b = root.querySelector(s).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }, selector);
   await page.mouse.click(...at);
 };
+/** The first time, the card asks what the customer speaks, and picking it starts translating. */
+const translate = async (code = 'hi') => {
+  await press('.sw');
+  await press(`[data-code=${code}]`);
+};
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 const opened = () => page.evaluate(() => wa.said.filter((m) => m.type === 'voice-end' && m.to === 'customer').length);
 
@@ -82,7 +87,7 @@ test('a nearly silent microphone: the popup says so', async () => {
   await page.evaluate(async () => { wa.setCall('call-q', 3); await wa.capture(); });
   await until(() => pill(page), 'popup while ringing');
   await page.evaluate(async () => { wa.setState(6); await wa.play(); });
-  await press('.sw');
+  await translate();
   await until(async () => (await label()) === "Can't hear your microphone", 'the warning', 20000);
   await page.evaluate(() => wa.endCall());
   await until(async () => !(await pill(page)), 'popup gone');

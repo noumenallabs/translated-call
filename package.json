@@ -21,6 +21,7 @@
     "start:hybrid": "node --env-file-if-exists=.env src/server.ts --hybrid",
     "start:engines": "node --env-file-if-exists=.env src/server.ts --engines",
     "setup:local": "node scripts/local/install.ts",
+    "setup:voices": "node scripts/local/voices.ts",
     "check:hybrid": "node scripts/check-hybrid.ts",
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev:mock": "MOCK_MODE=1 node src/server.ts",

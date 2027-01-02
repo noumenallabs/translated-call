@@ -1,7 +1,7 @@
 // What the extension's scripts use that TypeScript's libraries don't describe.
 
 /** popup.js puts it there for relay.js. */
-declare var TcPopup: { mount(doc: Document, handlers: { onSet: (change: object) => void }): any };
+declare var TcPopup: { mount(doc: Document, handlers: { onSet: (change: object) => void; themed?: boolean }): any };
 
 /** WhatsApp's own module loader. */
 interface Window {

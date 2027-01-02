@@ -119,6 +119,8 @@ const stream = (language) => worker.evaluate((l) => self.sarvam.stream(l)?.audio
 const say = (language, text) => worker.evaluate(([l, t]) => self.sarvam.stream(l).hear(t), [language, text]);
 
 test('set up with an invitation and the shop\'s key, a call is translated both ways until access is taken away', { timeout: 90000 }, async () => {
+  const manifest = await worker.evaluate(() => chrome.runtime.getManifest());
+  assert.deepEqual(manifest.content_scripts.flatMap((script) => script.js).filter((file) => file.startsWith('notes')), [], 'no voice messages without the program');
   await page.evaluate(async () => { wa.setCall('private-wa-id', 3); await wa.capture(); });
   await until(() => pill(page), 'popup while ringing');
   await page.evaluate(async () => { wa.setState(6); await wa.play(); });
@@ -126,6 +128,7 @@ test('set up with an invitation and the shop\'s key, a call is translated both w
 
   // Not set up: switching on says so, opens the setup page, and the owner keeps their voice.
   await press('.sw');
+  await press('[data-code=hi]'); // the first time, the card asks what the customer speaks
   await until(async () => (await label()) === "Translation isn't set up yet", 'why it stayed off');
   const setup = await until(() => context.pages().find((p) => p.url().endsWith('/setup.html')), 'the setup page');
   assert.ok((await ownVoice()) > 0.2);

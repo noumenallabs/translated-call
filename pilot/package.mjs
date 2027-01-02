@@ -38,6 +38,8 @@ await build({ ...options, entryPoints: { setup: 'pilot/setup.js' } });
 
 const desktop = JSON.parse(readFileSync('extension/manifest.json'));
 const icons = Object.fromEntries([16, 32, 48, 128].map((size) => [size, 'icon' + size + '.png']));
+// Voice messages are sent to the program on the computer, which this edition doesn't have.
+const scripts = desktop.content_scripts.filter((script) => !script.js.some((file) => file.startsWith('notes')));
 const manifest = {
   manifest_version: 3, version: '1.1.0', minimum_chrome_version: desktop.minimum_chrome_version,
   name: 'Call translation' + (environment === 'production' ? '' : ' · ' + environment),
@@ -47,11 +49,11 @@ const manifest = {
   permissions: desktop.permissions,
   host_permissions: [origin + '/*', 'https://api.sarvam.ai/*'],
   content_security_policy: { extension_pages: "default-src 'self'; object-src 'none'; connect-src " + origin + ' https://api.sarvam.ai wss://api.sarvam.ai' },
-  content_scripts: desktop.content_scripts,
+  content_scripts: scripts,
 };
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
 // The same scripts in WhatsApp's page as the desktop edition.
-for (const file of desktop.content_scripts.flatMap((script) => script.js)) cpSync(join('extension', file), join(out, file));
+for (const file of scripts.flatMap((script) => script.js)) cpSync(join('extension', file), join(out, file));
 for (const file of ['setup.html', 'setup.css']) cpSync(join('pilot', file), join(out, file));
 for (const file of Object.values(icons)) cpSync(join('pilot/icons', file), join(out, file));
 
