@@ -53,6 +53,8 @@ export async function launch() {
   const dir = mkdtempSync(join(tmpdir(), 'tc-popup-'));
   const manifest = JSON.parse(readFileSync(join(EXTENSION, 'manifest.json'), 'utf8'));
   manifest.background = { service_worker: 'background.js' };
+  // The call's scripts only: voice messages have their own test.
+  manifest.content_scripts = manifest.content_scripts.filter((s) => !s.js.some((file) => file.startsWith('notes')));
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
   writeFileSync(join(dir, 'background.js'), BACKGROUND);
   writeFileSync(join(dir, 'page.js'), PAGE);

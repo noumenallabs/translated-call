@@ -55,16 +55,15 @@ On that first call, check that:
 
 The popup appears by itself.
 
-- **The card:** before you switch on, it says which language the customer speaks, so you can check it. Under it, one line says
-  what is happening: listening, who is speaking, or what is wrong.
-- **Languages:** click them to choose what the customer speaks (Hindi, Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati,
-  Punjabi or Odia), what you speak (English or Telugu) and **Your voice** (Female or Male), in which the customer hears you.
-  It remembers your choices. If you can, choose before the customer answers.
-- **CC:** shows or hides the last few lines of what was said.
-- **Arrows:** open the whole conversation down the side. It is not saved, and is cleared when translation goes off.
-- **Switch:** turns translation off and on. When it is off, it is a normal call and nothing is sent anywhere.
+- **The card:** says what the customer speaks, with one line under it on what is happening. The first time you translate a
+  chat it asks which language they speak; after that the chat's own language is remembered, for calls and voice messages.
+- **Sheet:** click the language to change it, what you speak (English or Telugu) and **Your voice** (Female or Male), in
+  which the customer hears you. It also shows what the call has cost.
+- **CC:** shows or hides the last few lines of what was said. They start hidden on a video call.
+- **Translate and the switch:** press **Translate** to start. The switch then turns translation off and on. When it is
+  off, it is a normal call and nothing is sent anywhere.
 
-**Every call starts with translation off.** Switch it on in the popup for a customer. Calls with family or suppliers stay normal calls,
+**Every call starts with translation off.** Press **Translate** for a customer. Calls with family or suppliers stay normal calls,
 and nothing from them is sent anywhere.
 
 When you switch it on, both sides are translated straight away; there is no spoken greeting (removed 24 Dec 2026). Tell the customer
@@ -104,17 +103,17 @@ Every request to a service is noted in `metrics/requests.jsonl`, with its outcom
 |---|---|
 | Translator isn't running | Restart the program with the same command you used to start it. The customer hears your own voice until it is back; then translation goes on by itself, unless you have switched it off. |
 | Can't hear the customer | Ask if they are there. If they are, switch off and carry on as a normal call. |
-| Add your Sarvam key, Check your Sarvam key | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
-| Sarvam credit is used up | Add credit in the Sarvam dashboard, then switch on. |
+| The translation key doesn't work | Put a working key after `SARVAM_API_KEY=` in `.env`, restart the translator and switch on. |
+| Translation credit is used up | Add credit in the Sarvam dashboard, then press Translate or choose the language again. |
 | Gemini failed. Using Sarvam | Nothing to do. The call goes on with Sarvam. |
 | Can't hear your microphone | Your microphone gives nothing, or next to nothing. Choose another one in Windows sound settings or WhatsApp's call settings. |
 | Your microphone is muted or unavailable, Unmute. The customer has not heard your last words | Unmute in WhatsApp. What was already translated is then played to them. |
 | Your internet is slow | Your voice arrives late. Turn off the video, or move closer to the Wi-Fi. |
 | Update the translator | The program and the extension are from different versions. See "Getting a new version". |
 | Didn't catch that. Say it again | Your last sentence brought no words back. |
-| Translation is off. Switch it on | You are back on a call that was being translated. |
+| Translation is off. Tap Translate | You are back on a call that was being translated. |
 | Language not available | The service in use doesn't do that language. Choose another, or switch the backup translator off. |
-| Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then switch on. |
+| Speech service isn't working, Translation isn't working | Translation has switched off. Check the internet connection and your Sarvam credit, then press Translate or choose the language again. |
 | Can't use this microphone | The customer hears your own voice. Choose another microphone in WhatsApp's call settings. |
 | Reconnecting | Wait a few seconds, then say it again. |
 | Connection dropped. A line may be lost | The translator was cut off in the middle of a line. Say your last line again, or ask the customer to. |

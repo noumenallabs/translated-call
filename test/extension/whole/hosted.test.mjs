@@ -80,6 +80,11 @@ const press = async (selector) => {
   const at = await inPopup((root, s) => { const b = root.querySelector(s).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }, selector);
   await page.mouse.click(...at);
 };
+/** The first time, the card asks what the customer speaks, and picking it starts translating. */
+const translate = async (code = 'hi') => {
+  await press('.sw');
+  await press(`[data-code=${code}]`);
+};
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 const opened = () => page.evaluate(() => wa.said.filter((m) => m.type === 'voice-end' && m.to === 'customer').length);
 
@@ -88,7 +93,7 @@ test('with a key the call is translated; once the key is revoked the owner is to
   await until(() => pill(page), 'popup while ringing');
   await page.evaluate(async () => { wa.setState(6); await wa.play(); });
   await until(async () => (await ownVoice()) > 0.2, 'own voice while translation is off');
-  await press('.sw');
+  await translate();
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await wait(1500);
   mock.inject('stylist', 'The price is ₹18,500.');

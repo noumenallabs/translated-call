@@ -6,6 +6,8 @@ import psutil
 
 if sys.argv[2] == "recognition":
     from recognition import handle
+elif sys.argv[2] == "voice":
+    from voice import handle
 else:
     from translation import handle
 

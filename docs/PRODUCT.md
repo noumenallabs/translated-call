@@ -10,7 +10,9 @@ Points marked (assumed) were inferred from the code and need the owner to confir
 - What the translation vendor returns is spoken. The app does not check numbers or meaning; prices can be sent in the chat.
 - Only what was said is translated. Nothing is added, on either side.
 - If translation fails, the call goes on in the owner's own voice within seconds. Never a silent call.
-- The owner controls it with one switch, which starts off on every call.
+- The owner controls it with one button, which becomes a switch. Translation starts off on every call.
+- Voice messages are translated when the owner asks, one at a time, and a reply is read over before it is sent.
+- Sarvam does voice messages unless the owner chooses this computer. Fully offline is marked experimental.
 
 **What it does not do**
 

@@ -75,6 +75,11 @@ const press = async (selector) => {
   const at = await inPopup((root, s) => { const b = root.querySelector(s).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }, selector);
   await page.mouse.click(...at);
 };
+/** The first time, the card asks what the customer speaks, and picking it starts translating. */
+const translate = async (code = 'hi') => {
+  await press('.sw');
+  await press(`[data-code=${code}]`);
+};
 const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }); };
 const opened = () => page.evaluate(() => wa.said.filter((m) => m.type === 'voice-end' && m.to === 'customer').length);
 
@@ -86,7 +91,7 @@ test('a call: off at first, both directions once on (no greeting), off, language
 
   // Every call starts with translation off: a normal call, no greeting, until the owner switches it on.
   await until(async () => (await ownVoice()) > 0.2, 'own voice while translation is off');
-  await press('.sw');
+  await translate();
   await until(async () => (await ownVoice()) < 0.02, 'own voice gone once on');
   await until(async () => (await label()) === 'Hindi', 'languages in the popup');
   assert.equal(await opened(), 0, 'no greeting');
@@ -117,7 +122,7 @@ test('a call: off at first, both directions once on (no greeting), off, language
   const gone = Date.now();
   await until(async () => (await ownVoice()) > 0.2, 'own voice when the server is gone', 9000);
   assert.ok(Date.now() - gone < 6500);
-  assert.equal(await label(), "Translator isn't running");
+  assert.equal(await label(), "Translator isn't running. The customer hears your own voice. Trying again");
   await shot('4-problem');
   await startServer();
   await until(async () => (await ownVoice()) < 0.02, 'translation back by itself', 15000);

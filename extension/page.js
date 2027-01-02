@@ -634,7 +634,24 @@
     modelId ??= model.id ? String(model.id) : null; // it can change when an outgoing call meets an incoming one
     // Between two calls isInConnectedCall can still be about the first.
     const isConnected = calls.isInConnectedCall && !RINGING.includes(state);
-    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw(), stuck: isStuck() };
+    const peer = readPeer(model);
+    return { state: isConnected ? 'connected' : 'ringing', id: modelId, muted: Boolean(model.selfMicMuted), raw: isRaw(), stuck: isStuck(), ...(peer && { peer }) };
+  }
+
+  /**
+   * Who the call is with: their chat's id, the name WhatsApp shows for it, and whether it is a group or has video.
+   * Nothing where WhatsApp doesn't say, and then the language is asked on each call.
+   */
+  function readPeer({ peerJid, isGroup, isVideo }) {
+    if (!peerJid) return null;
+    let chat = null;
+    try {
+      chat = window.require('WAWebCollections').Chat.get(peerJid);
+    } catch {
+      // Not there: the id alone still remembers the language for calls
+    }
+    const id = chat?.id ?? peerJid;
+    return { id: id?._serialized ?? String(id), name: String(chat?.formattedTitle ?? chat?.name ?? ''), group: Boolean(isGroup), video: Boolean(isVideo) };
   }
 
   const isRaw = () => raw?.readyState === 'live';
@@ -653,7 +670,8 @@
   function update() {
     try {
       const next = readCall();
-      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw && next.stuck === call.stuck) return;
+      if (next.state === call.state && next.id === call.id && next.muted === call.muted && next.raw === call.raw && next.stuck === call.stuck
+        && JSON.stringify(next.peer) === JSON.stringify(call.peer)) return;
       const isSame = next.state !== 'none' && (next.id === call.id || call.id === null);
       if (!isSame && call.state !== 'none') setCall(none);
       if (next.state !== 'none') setCall(next);
@@ -731,7 +749,8 @@
     if (call.state === 'none') return;
     try {
       post({ type: 'debug', stats: {
-        ...stats, on, call, muteRead: muteRead(), mics: mics.size, outputs: outputs.size, raw: isRaw(),
+        // Who the call is with stays out: these go into the translator's log.
+        ...stats, on, call: { ...call, peer: undefined }, muteRead: muteRead(), mics: mics.size, outputs: outputs.size, raw: isRaw(),
         mixer: mixer && { state: mixer.ctx.state, rate: mixer.ctx.sampleRate, t: Math.round(mixer.ctx.currentTime),
           translatedGain: Math.round(mixer.translated.gain.value * 100) / 100 },
         micList: [...mics].map((m) => ({ own: Math.round(m.own.gain.value * 100) / 100, plain: m.plain, peak: m.maxPeak ?? 0,

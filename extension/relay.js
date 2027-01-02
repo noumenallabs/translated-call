@@ -111,7 +111,7 @@
     ownVoiceBack();
     if (state.call) {
       if (state.on) toPage({ type: 'tick', kind: 'alert' });
-      state = { ...state, on: false, status: 'off', problem: 'Stopped. Reload the tab later', lines: [] };
+      state = { ...state, on: false, status: 'off', problem: 'Reload WhatsApp after this call', final: true, lines: [] };
       return show();
     }
     leave();
@@ -148,7 +148,8 @@
       follow([]);
     }
     if (doc?.documentElement && !view) {
-      const popup = TcPopup.mount(doc, { onSet: choose });
+      // Only in the tab does the conversation sit beside the chats, and take their light or dark.
+      const popup = TcPopup.mount(doc, { onSet: choose, themed: kind === 'tab' && doc === document });
       const listeners = new AbortController();
       const { signal } = listeners;
       view = { doc, popup, since: Date.now(), listeners };
